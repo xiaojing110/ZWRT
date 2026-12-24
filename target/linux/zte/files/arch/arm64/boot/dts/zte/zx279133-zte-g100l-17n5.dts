@@ -454,10 +454,17 @@
 			#address-cells = <1>;
 			#size-cells = <1>;
 
+			/* Stock U-Boot env lives at absolute 0x280000.  Keep u-boot RO and
+			 * carve out a writable u-boot-env MTD so fw_setenv works in Linux. */
 			partition@0 {
 				label = "u-boot";
-				reg = <0x00000000 0x00300000>;
+				reg = <0x00000000 0x00280000>;
 				read-only;
+			};
+
+			partition@280000 {
+				label = "u-boot-env";
+				reg = <0x00280000 0x00080000>;
 			};
 
 			partition@300000 {
