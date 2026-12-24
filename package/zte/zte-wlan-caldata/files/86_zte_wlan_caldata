@@ -42,7 +42,7 @@ do_zte_wlan_caldata_preinit() {
 			0x7993)
 				[ "$has_7993" -eq 1 ] || continue
 				stage="/tmp/zte-wlan/mt7993_eeprom.bin"
-				fws="mediatek/mt7996/g100s-17n3-eeprom.bin"
+				fws="mediatek/mt7996/g100s-17n3-eeprom.bin mediatek/mt7996/g100l-17n5-eeprom.bin"
 				jffs_arg="caldata"
 				fallback="/lib/firmware/mediatek/mt7996/mt7990_eeprom_2i5i.bin"
 				;;
