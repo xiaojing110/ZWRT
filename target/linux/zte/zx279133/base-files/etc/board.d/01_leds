@@ -42,6 +42,15 @@ zte,zx279133-sr1010|zte,zx279133-sr1010-max)
 	ucidef_set_led_netdev "lan3" "LAN3" "sr1010:lan3" "$lan3_dev" "link"
 	ucidef_set_led_netdev "lan4" "LAN4" "sr1010:lan4" "$lan4_dev" "link"
 	;;
+zte,g100l-17n5)
+	# 2.5G port is LuCI lan1; physical lan1..lan4 are LuCI lan2..lan5.
+	# The stock LED names sit on the physical ports, so bind each LED
+	# explicitly to the matching netdev instead of the default name match.
+	ucidef_set_led_netdev "lan1" "LAN1" "green:25g" "lan1" "link tx rx"
+	ucidef_set_led_netdev "lan2" "LAN2" "green:lan3" "lan2" "link tx rx"
+	ucidef_set_led_netdev "lan3" "LAN3" "green:lan4" "lan3" "link tx rx"
+	ucidef_set_led_netdev "lan4" "LAN4" "green:lan2" "lan4" "link tx rx"
+	;;
 *)
 	# Board-agnostic Ethernet socket LED discovery for direct-GE / PON ONUs:
 	# discover any DT-declared LED classdev whose function is lan1..lan5

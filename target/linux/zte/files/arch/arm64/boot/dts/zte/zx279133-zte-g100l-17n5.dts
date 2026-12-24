@@ -296,7 +296,7 @@
 		 * GPIO3/GPIO4 outputs high for the UX3326S path, inherited from
 		 * the verified G100S/G100P-17N3 table; Candidate for vid=3.
 		 */
-		zte,gpio-init = <0x00180018 0x00000018>;
+		zte,gpio-init = <0x001a001a 0x0000001a>;
 
 		ports {
 			#address-cells = <1>;
