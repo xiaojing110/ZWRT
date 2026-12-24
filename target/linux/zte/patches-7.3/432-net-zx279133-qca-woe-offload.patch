@@ -3351,7 +3351,7 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
  	bool wifi_woe_hw_active;
  	bool wifi_woe_ppu_armed;
  	bool wifi_red_relaxed;
-@@ -1277,6 +1280,7 @@
+@@ -1278,6 +1281,7 @@
  	atomic64_t wifi_trap63_rx_packets;
  	atomic64_t wifi_trap64_tx_packets;
  	const struct zte_woe_ops *woe_ops;
@@ -3504,7 +3504,7 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
  				rx_ndev = zx279133_wifi_vport_ndev_rcu(
  					eth, source_port);
  				if (!rx_ndev || !netif_running(rx_ndev)) {
-@@ -2302,6 +2358,8 @@
+@@ -2343,6 +2399,8 @@
  
  bool zx279133_idm_rls_wanted(const struct zx279133_eth *eth)
  {

@@ -101,7 +101,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  	rcu_read_unlock();
  }
  EXPORT_SYMBOL_GPL(__mt76_tx_complete_skb);
-@@ -619,6 +632,13 @@ out:
+@@ -664,6 +677,13 @@ out:
  	return n_frames;
  }
  
@@ -115,7 +115,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  static int
  mt76_txq_schedule_list(struct mt76_phy *orig_phy, enum mt76_txq_id qid)
  {
-@@ -666,15 +686,18 @@ mt76_txq_schedule_list(struct mt76_phy *
+@@ -711,15 +731,18 @@ mt76_txq_schedule_list(struct mt76_phy *
  		q = tx_phy->q_tx[qid];
  
  		if (test_bit(MT_WCID_FLAG_PS, &wcid->flags)) {
@@ -137,7 +137,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  			/*
  			 * Keep the station in the airtime scheduler only while it
  			 * makes progress or the shared queue is stopped. A PS
-@@ -685,9 +708,13 @@ mt76_txq_schedule_list(struct mt76_phy *
+@@ -730,9 +753,13 @@ mt76_txq_schedule_list(struct mt76_phy *
  			 * unscheduled instead and let mt76_tx_complete_skb() re-arm
  			 * it once a buffered frame completes.
  			 */
