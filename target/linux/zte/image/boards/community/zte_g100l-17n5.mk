@@ -14,16 +14,19 @@
 #  - 5 LAN: companion UNI57 2.5G (JL4201 @ MDIO0 PHY1) + 3x 1G internal
 #    (SMAC0..2, PHY 0xa..0xc) + 1x 2.5G SMAC3/hw port 4 (RTL8226B, Candidate).
 #
-# Flash persistence and sysupgrade are not verified on hardware yet, so the
-# first PR ships initramfs only (IMAGES :=). Boot it over U-Boot TFTP.
-# KERNEL_SIZE 5504k = 0x560000, the kernel2 window before stock rootfs2.
+# Produces both initramfs.itb (U-Boot TFTP RAM boot) and
+# squashfs-sysupgrade.bin (persistent write: kernel 16 MiB @0x4700000 +
+# ubi 169 MiB @0x5700000). U-Boot needs the one-time bootcmd change:
+#   setenv bootcmd 'mtd read kernel2 0x88000000 0 0x1000000; bootm 0x88000000#config-1'
+#   saveenv
+# KERNEL_SIZE 16384k = 0x1000000 (kernel FIT is ~7.2 MiB).
 
 define Device/zte_g100l-17n5
   $(Device/zte-xgpon-onu-nand-ubi)
   DEVICE_VENDOR := ZTE
   DEVICE_MODEL := ZXEN G100L-17N5
   DEVICE_DTS := zx279133-zte-g100l-17n5
-  KERNEL_SIZE := 5504k
+  KERNEL_SIZE := 16384k
   DEVICE_PACKAGES += \
 	kmod-zte-zx279201 \
 	kmod-mt7996e \
@@ -35,7 +38,6 @@ define Device/zte_g100l-17n5
 	zte-fttrd \
 	luci-app-zte-fttr \
 	$(ZTE_WIFI_MESH_PACKAGES)
-  IMAGES :=
   SUPPORTED_DEVICES := zte,g100l-17n5 zte,zxen-g100l-17n5
 endef
 TARGET_DEVICES += zte_g100l-17n5

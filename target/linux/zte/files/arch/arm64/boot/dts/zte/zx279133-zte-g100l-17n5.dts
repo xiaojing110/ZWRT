@@ -15,8 +15,8 @@
  *  - 2.5G:    UNI57 / ZX279201 companion XMAC3 -> MDIO0 PHY1 (JL4201,
  *             C45, 0x937c:0x4050, 2500BASE-X + SGMII) -> lan1
  *  - 1G:      3x internal GE PHY 0xa/0xb/0xc on SMAC0..2 (hw ports 1..3)
- *  - 2.5G #2: SMAC3 / hw port 4, "XFI_CAB" 2500Mbps, RTL8226B init done
- *             by stock rlt8226b.ko (Candidate: mapped to MDIO1 PHY1)
+ *  - 2.5G #2: SMAC3 / hw port 4, "XFI_CAB" 2500Mbps, ZX279051 2.5G PHY at
+ *             MDIO0 PHY 0xd (stock mdio scan: addr=13 ID=84b9:5032)
  *  - Upstream: XG-PON (portinfo wan=512) GN28L95 BoB on hardware I2C0
  *             (0x50/0x51 DDM + 0x54 EEPROM), TX power-down gpio2.2
  *  - FTTR:    ZX279201 GPON mini-OLT + UX3326S BoB on I2C 0x60
@@ -39,15 +39,18 @@
  *   0x0a300000 0x02c00000 osgi2
  *   0x0cf00000 0x03100000 plugin_data
  *
- * ZWRT layout keeps the stock boot/calibration partitions read-only and
- * uses the active slot B as raw FIT kernel + shared linux,ubi:
- *   kernel @ 0x04700000 (0x00560000 = 5504 KiB, the kernel2 window before
- *           stock rootfs2 at 0x04c60000)
- *   ubi    @ 0x04c60000 (0x02aa0000 = 42.625 MiB)
- * osgi1/osgi2/plugin_data stay mapped read-only so nothing touches them.
- *
- * First PR: flash persistence and sysupgrade are NOT verified, so the image
- * recipe keeps IMAGES := (initramfs.itb only, U-Boot TFTP RAM boot).
+ * ZWRT layout keeps the stock boot/calibration partitions read-only, leaves
+ * slot A (0x01700000..0x04700000, stock kernel1/rootfs1) untouched, and uses
+ * the active slot B as bare FIT kernel + shared linux,ubi:
+ *   kernel @ 0x04700000 (0x01000000 = 16 MiB; kernel FIT is ~7.2 MiB, which
+ *           does not fit the stock 0x00560000 window)
+ *   ubi    @ 0x05700000 (0x0a900000 = 169 MiB; merges stock rootfs2 +
+ *           osgi1 + osgi2 + plugin_data)
+ * U-Boot needs a one-time bootcmd change to boot this layout:
+ *   setenv bootcmd 'mtd read kernel2 0x88000000 0 0x1000000; bootm 0x88000000#config-1'
+ *   saveenv
+ * Both initramfs.itb (TFTP RAM boot) and squashfs-sysupgrade.bin (persistent
+ * flash write) are produced.
  */
 /dts-v1/;
 
@@ -109,19 +112,71 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&fttr_i2c_pins>;
 	};
-};
 
-/*
- * Fixed Vcore rail: G100 family stock does not expose cpu-supply in DT and
- * Heroicus saw 1300 MHz brown out on a G100S; keep the high OPPs off.
- */
-&cpu_opp_table {
-	opp-1300000000 {
-		status = "disabled";
-	};
+	gpio-leds {
+		compatible = "gpio-leds";
 
-	opp-1400000000 {
-		status = "disabled";
+		led_usb: led-usb {
+			label = "green:usb";
+			gpios = <&gpio0 13 GPIO_ACTIVE_LOW>;
+		};
+
+		led_wps: led-wps {
+			label = "green:wps";
+			gpios = <&gpio0 14 GPIO_ACTIVE_LOW>;
+		};
+
+		led_wlan: led-wlan {
+			label = "green:wlan";
+			gpios = <&gpio0 1 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "phy0radio";
+		};
+
+		led_wan: led-wan {
+			label = "green:wan";
+			gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;
+		};
+
+		led_los: led-los {
+			label = "red:los";
+			gpios = <&gpio1 11 GPIO_ACTIVE_LOW>;
+		};
+
+		led_phone: led-phone {
+			label = "green:phone";
+			gpios = <&gpio1 13 GPIO_ACTIVE_LOW>;
+		};
+
+		led_lan3: led-lan3 {
+			label = "green:lan3";
+			gpios = <&gpio1 14 GPIO_ACTIVE_LOW>;
+		};
+
+		led_lan4: led-lan4 {
+			label = "green:lan4";
+			gpios = <&gpio1 10 GPIO_ACTIVE_LOW>;
+		};
+
+		led_25g: led-25g {
+			label = "green:25g";
+			gpios = <&gpio2 15 GPIO_ACTIVE_LOW>;
+		};
+
+		led_lan2: led-lan2 {
+			label = "green:lan2";
+			gpios = <&gpio3 0 GPIO_ACTIVE_LOW>;
+		};
+
+		led_pon: led-pon {
+			label = "green:pon";
+			gpios = <&gpio3 1 GPIO_ACTIVE_LOW>;
+		};
+
+		led_power: led-power {
+			label = "green:power";
+			gpios = <&gpio3 2 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
 	};
 };
 
@@ -302,21 +357,24 @@
 		compatible = "ethernet-phy-ieee802.3-c22";
 		reg = <0xc>;
 	};
+
+	/*
+	 * Port 4 (hw port 4 / SMAC3, lan5): ZX279051 2.5G PHY at MDIO0 0xd.
+	 * Stock mdio scan: "PHY addr=13 ID=84b9:5032" (ZX279051 2.5G PHY);
+	 * stock drives it as XFI_CAB 2500Mbps (SGMII / 2500base-x auto-rate).
+	 * Use c22 like phy10/11/12: ZX279051 does not implement the standard
+	 * C45 Devices-In-Package registers (it only exposes 0x84b9 at MMD7),
+	 * so a c45 node fails enumeration and the ge-ports probe loops.
+	 */
+	phy13: ethernet-phy@d {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <0xd>;
+	};
 };
 
-/*
- * Candidate: second 2.5G port (hw port 4 / SMAC3, stock "eth4 2500Mbps
- * XFI_CAB", rlt8226b.ko init done). Its PHY is not visible in stock DT;
- * mapped here to MDIO1 PHY1. If the port stays dead, move phy2g5_b to the
- * bus/address the stock driver actually probes.
- */
+/* No PHY on MDIO1 on this board (stock: mdio_sel=0); keep it disabled. */
 &mdio1 {
-	status = "okay";
-
-	phy2g5_b: ethernet-phy@1 {
-		compatible = "ethernet-phy-ieee802.3-c45";
-		reg = <0x1>;
-	};
+	status = "disabled";
 };
 
 /*
@@ -360,18 +418,16 @@
 		label = "lan4";
 	};
 
-	/* Candidate: SMAC3/hw port 4, 2.5G XFI_CAB port (stock eth4). */
+	/* SMAC3/hw port 4, 2.5G XFI_CAB port (stock eth4), ZX279051 @ MDIO0 0xd. */
 	port@3 {
 		reg = <3>;
-		phy-handle = <&phy2g5_b>;
+		phy-handle = <&phy13>;
 		phy-mode = "2500base-x";
 		label = "lan5";
 	};
 };
 
-/* GN28L95 laser TX power-down: gpio2.2 (raw GPIO 34), active-low. */
 &pon_port {
-	txp-gpios = <&gpio2 2 GPIO_ACTIVE_LOW>;
 	/delete-property/ opsd-gpios;
 };
 
@@ -434,35 +490,17 @@
 				read-only;
 			};
 
-			/* Active slot B kernel window (stock kernel2). */
+			/* Active slot B: 16 MiB kernel (bare FIT, config-1). */
 			partition@4700000 {
 				label = "kernel";
-				reg = <0x04700000 0x00560000>;
+				reg = <0x04700000 0x01000000>;
 			};
 
-			/* Stock rootfs2 becomes the shared UBI. */
-			g100l_ubi_part: partition@4c60000 {
+			/* Shared UBI over stock rootfs2 + osgi1/osgi2/plugin_data. */
+			g100l_ubi_part: partition@5700000 {
 				compatible = "linux,ubi";
 				label = "ubi";
-				reg = <0x04c60000 0x02aa0000>;
-			};
-
-			partition@7700000 {
-				label = "osgi1";
-				reg = <0x07700000 0x02c00000>;
-				read-only;
-			};
-
-			partition@a300000 {
-				label = "osgi2";
-				reg = <0x0a300000 0x02c00000>;
-				read-only;
-			};
-
-			partition@cf00000 {
-				label = "plugin_data";
-				reg = <0x0cf00000 0x03100000>;
-				read-only;
+				reg = <0x05700000 0x0a900000>;
 			};
 		};
 	};
