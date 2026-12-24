@@ -4812,7 +4812,18 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	struct mutex telem_lock;
  	wait_queue_head_t telem_wq;
  	atomic_t telem_readers;
-@@ -79,8 +89,12 @@
+@@ -59,7 +69,10 @@
+ 	bool telem_hw_open;
+ 	bool telem_cached;
+ 	u8 telem_cache[96];
++	struct notifier_block oc_nb;
+ };
++
++int zx279133_qos_oc_register(struct zx279133_eth *eth);
+ 
+ struct zte_npu_qos_status;
+ struct zte_npu_qos_op_req;
+@@ -79,8 +92,12 @@
  				  struct zte_npu_qos_telemetry *out);
  int zx279133_qos_set(struct zx279133_eth *eth, struct net_device *dev, u8 queue,
  		     u64 owner, const struct zte_nppt_shaper_request *request);
