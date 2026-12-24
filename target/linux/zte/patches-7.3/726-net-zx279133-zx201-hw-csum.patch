@@ -94,7 +94,7 @@
  		if (ndev == eth->ndev ||
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
-@@ -8576,6 +8576,8 @@
+@@ -8616,6 +8616,8 @@
  	}
  	if (!zx279133_spa_indirect_read(eth, 15, 13, &value)) {
  		value = (value & ~GENMASK(23, 0)) | 0x8008;
@@ -103,7 +103,7 @@
  		zx279133_spa_indirect_write(eth, 15, 13, value);
  	}
  
-@@ -8585,6 +8587,46 @@
+@@ -8625,6 +8627,46 @@
  		value = (value & ~GENMASK(23, 21)) | 7 << 21;
  		zx279133_spa_indirect_write(eth, mem_id, 0, value);
  	}
