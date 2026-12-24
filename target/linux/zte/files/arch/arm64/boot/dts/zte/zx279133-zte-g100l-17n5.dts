@@ -429,6 +429,8 @@
 
 &pon_port {
 	/delete-property/ opsd-gpios;
+	/* 原厂 OP_TXPOWER_ON = gpio2.2（raw 34），低有效：拉低打开激光器 TX */
+	txp-gpios = <&gpio2 2 GPIO_ACTIVE_LOW>;
 };
 
 /*
