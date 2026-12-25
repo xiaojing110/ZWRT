@@ -144,6 +144,10 @@ if [ -e "$DT_ROOT/soc/ethernet@19000000/zte,woe-ext-desc-32b" ] || \
    [ -e "$DT_ROOT/soc/nppt@19000000/zte,woe-ext-desc-32b" ] || \
    find "$DT_ROOT" -name 'zte,woe-ext-desc-32b' 2>/dev/null | grep -q .; then
 	WIFI_CLASS="ath12k-qcn9224"
+elif [ -e "$DT_ROOT/soc/ethernet@19000000/zte,woe-rx-connac3" ] || \
+     [ -e "$DT_ROOT/soc/nppt@19000000/zte,woe-rx-connac3" ] || \
+     find "$DT_ROOT" -name 'zte,woe-rx-connac3' 2>/dev/null | grep -q .; then
+	WIFI_CLASS="mt76-mt7993"
 elif [ -r "$DBG/zx279133_wifi" ]; then
 	if grep -q "d16=1" "$DBG/zx279133_wifi" 2>/dev/null; then
 		WIFI_CLASS="mt76-mt7916"
@@ -237,13 +241,22 @@ test_2_zfp_wifi_woe() {
 		else
 			record_result "2.zfp-wifi-woe-overlay" "FAIL" "0-WOE board unexpectedly loaded WOE overlay: $_line"
 		fi
-	elif [ "$WIFI_CLASS" = "mt76-mt7916" ]; then
+	elif [ "$WIFI_CLASS" = "mt76-mt7916" ] || [ "$WIFI_CLASS" = "mt76-mt7993" ]; then
+		_zones="ZoneG 76/72 + ZoneE2 204/192"
+		# Variant C (d16c): the same slots, 2 + 82 RX words in use
+		[ "$WIFI_CLASS" = "mt76-mt7993" ] && _zones="Variant C, RX 5704..5705 + 10924..11005"
 		if [ -z "$_line" ]; then
 			record_result "2.zfp-wifi-woe-overlay" "FAIL" "missing $_st_file on mt76 board"
 			return
 		fi
+		# Variant C is in the slots only while WOE is on
+		if [ "$WIFI_CLASS" = "mt76-mt7993" ] &&
+		   ! echo "$_line" | grep -q 'woe_enabled=\([01]\) .*d16c=\1 '; then
+			record_result "2.zfp-wifi-woe-overlay" "FAIL" "d16c does not follow woe_enabled: $_line"
+			return
+		fi
 		if echo "$_line" | grep -q "d15=1" && echo "$_line" | grep -q "d16=1" && echo "$_line" | grep -q "d17=1"; then
-			record_result "2.zfp-wifi-woe-overlay" "PASS" "zfp-woe-mtk+zfp-wmm overlay (ZoneG 76/72 + ZoneE2 204/192): $_line"
+			record_result "2.zfp-wifi-woe-overlay" "PASS" "zfp-woe-mtk+zfp-wmm overlay ($_zones): $_line"
 		else
 			record_result "2.zfp-wifi-woe-overlay" "FAIL" "zfp-woe-mtk incomplete: $_line"
 		fi

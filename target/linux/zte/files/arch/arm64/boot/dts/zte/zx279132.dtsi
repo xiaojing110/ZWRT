@@ -120,6 +120,11 @@
 			opp-hz = /bits/ 64 <1500000000>;
 			clock-latency-ns = <50000>;
 		};
+
+		opp-1600000000 {
+			opp-hz = /bits/ 64 <1600000000>;
+			clock-latency-ns = <50000>;
+		};
 	};
 
 	cpus {

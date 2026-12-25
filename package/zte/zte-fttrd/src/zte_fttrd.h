@@ -527,6 +527,8 @@ struct fttr_onu {
 	uint8_t prov_resends;
 	bool prov_failed;	/* a request the service depends on was rejected */
 	bool mib_counts;	/* the ONU maintains its MIB data sync counter */
+	bool mib_check;		/* asked for its data GEM port, because the counter is 0 */
+	bool mib_zero_logged;	/* the answer to that is in the log */
 	uint8_t telemetry_turn;
 	bool omci_has_veip;
 	bool omci_tcont_seen;
@@ -561,6 +563,7 @@ struct fttr_onu {
 	uint8_t sync_unanswered;	/* ME 2 polls since its last answer to one */
 	bool auth_lost;		/* a request of this LOID check timed out */
 	uint8_t reregs;		/* registered again for that since it was provisioned */
+	uint8_t omci_relocks;	/* solo-OMCI laser relocks since it was provisioned */
 	int64_t rereg_mono;	/* the last time */
 	/* LOID authentication; until it succeeds only the OMCC is open */
 	uint8_t auth_state;	/* enum fttr_auth_state */

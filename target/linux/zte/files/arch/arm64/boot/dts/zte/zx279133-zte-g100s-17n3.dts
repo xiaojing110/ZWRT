@@ -61,6 +61,19 @@
 	};
 
 	reserved-memory {
+		/*
+		 * Hardware WOE DDR (woe@19200000): TX buffer pools, rings,
+		 * TKPLA, and the 18 MiB stock TCF queue descriptor pool.
+		 * 64 MiB at the G7615AV5 base: stock G100P band sizes (8192 +
+		 * 16384 x 1600 B TX buffers) plus TCF need 64 MiB.
+		 * Free in the G100P map (fixed: ipsec 0x8f800000, secmon
+		 * 0x9ff70000; FIT load window 0x88000000 is U-Boot only).
+		 */
+		woe_ddr_reserved: buffer@93000000 {
+			reg = <0x0 0x93000000 0x0 0x04000000>;
+			no-map;
+		};
+
 		/* cmdline patch=9ff70000: EL3 Secure Monitor / PSCI resident region */
 		secmon_reserved: buffer@9ff70000 {
 			reg = <0x0 0x9ff70000 0x0 0x00090000>;
@@ -468,12 +481,38 @@
 	zte,companion-lan = <&zx201_lan>;
 	zte,companion-miniolt;
 	zte,companion-fttr;
+	/* MT7993 behind WOE: PPU overlay Variant C (connac3 RX) */
+	zte,woe-rx-connac3;
 	phy-mode = "10gbase-r";
 
 	fixed-link {
 		speed = <10000>;
 		full-duplex;
 	};
+};
+
+/*
+ * Hardware Wi-Fi forwarding for the MT7993 (ZTE WOE adapter of mt7996e):
+ * WOE0 = RRO 3.1 RXDMAD_C + TX ring 18, WOE1 = TX ring 19.
+ * mt7996e.zte_woe_en=0 keeps Wi-Fi on the CPU.
+ */
+&woe {
+	memory-region = <&woe_ddr_reserved>;
+	/*
+	 * Stock woe_global_cfg.dat band sizes + TCF queue mode.
+	 * 64 MiB woe_ddr layout (0x93000000..0x97000000):
+	 *   band0   0x00000000..0x00d80000 (13.50 MiB: rings + 8192 x 1600 B)
+	 *   band1   0x00d80000..0x02780000 (26.00 MiB: rings + 16384 x 1600 B, BP +0x60000)
+	 *   TKPLA   0x02780000..0x027c0000 (256 KiB: 4096 x 8 B)
+	 *   TCF     0x027c0000..0x039c0000 (18.00 MiB: 15 sections, 384 queues, 16.84 MiB used)
+	 *   reorder 0x039c0000..0x04000000 (6.25 MiB tail, unused on MT7993 RRO 3.1)
+	 * npu.woe_tcf_mode=0 forces EXT mode for A/B comparison.
+	 */
+	zte,woe-band-tokens = <2048 7168>, <9216 16384>;
+	zte,woe-band-buffers = <8192 16384>;
+	zte,woe-tx-buf-size = <1600>;
+	zte,woe-tcf-queue-mode;
+	status = "okay";
 };
 
 &direct_ge_ports {

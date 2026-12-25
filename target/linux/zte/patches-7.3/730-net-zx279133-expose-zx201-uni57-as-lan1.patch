@@ -16,7 +16,7 @@ routing, and indirect flowtable / WAN vport ownership.
  	u8 primary_xmac_index;
  	u8 primary_hw_port;
  	struct zx279133_phys_port phys_ports[ZX279133_MAX_PHYS_PORTS];
-@@ -1670,6 +1671,7 @@
+@@ -1680,6 +1681,7 @@
  void zx279133_shutdown(struct zx279133_eth *eth);
  void zx279133_miniolt_update_carrier(struct zx279133_eth *eth);
  int zx279133_miniolt_register(struct zx279133_eth *eth);
@@ -316,7 +316,7 @@ routing, and indirect flowtable / WAN vport ownership.
  			} else if (!eth->multi_port_mode && !has_pon_slave &&
  				   !(svi_vid > 0 && !vf_bridge) &&
  				   (!vf_bridge || lan_vid > 0)) {
-@@ -2194,10 +2198,25 @@
+@@ -2198,10 +2202,25 @@
  		return dev_err_probe(dev, ret,
  				     "failed to populate LAN child devices\n");
  

@@ -24,7 +24,21 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 ---
 --- a/drivers/phy/zte/phy-zx279133-uni-serdes.c
 +++ b/drivers/phy/zte/phy-zx279133-uni-serdes.c
-@@ -55,42 +55,51 @@
+@@ -41,6 +41,13 @@
+ #define ZX279132_UNI_SERDES_CFG0		0x00
+ #define ZX279132_UNI_SERDES_CFG0_EN		BIT(12)
+ #define ZX279132_UNI_SERDES_LANE1_REG58_VAL	0x08b80050U
++/*
++ * Lane 1 10GBASE-R RX word (+0x258): with the 0x08b80050/0x28b80050 OEM
++ * value the CDR locks (+0x26c=0x5) but XPCS1 never gets block lock
++ * (3.32=0xc, 3.8 TX/RX fault). The idle lane-0 boot value 0x06b00110
++ * gives block lock + link at 10G on ZTE G100 (Hisense LTF1303-BH+).
++ */
++#define ZX279132_UNI_SERDES_LANE1_10G_REG58_VAL	0x06b00110U
+ #define ZX279132_UNI_SERDES_RX_STATUS		0x6c
+ #define ZX279132_UNI_SERDES_READY_MASK		(BIT(2) | BIT(0))
+ #define ZX279132_UNI_SERDES_PLL_STATUS		0x94
+@@ -55,42 +62,51 @@
  #define ZX279132_UNI_SERDES_STEP_US		1000
  #define ZX279132_UNI_SERDES_CDR_WAIT_US		20000
  
@@ -105,7 +119,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  }
  
  /* Vendor uni_mode_eth_10gbase_r_cfg(), used for Uni mode 1. */
-@@ -216,13 +225,14 @@
+@@ -216,13 +232,14 @@
  	return 0;
  }
  
@@ -123,7 +137,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  		       priv->serdes + ZX279132_UNI_SERDES_LANE_CTRL);
  		writel(readl(priv->serdes + lane_off + ZX279132_UNI_SERDES_CFG0) &
  		       ~ZX279132_UNI_SERDES_CFG0_EN,
-@@ -234,16 +244,17 @@
+@@ -234,16 +251,17 @@
  	}
  }
  
@@ -145,7 +159,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  		case PHY_INTERFACE_MODE_2500BASEX:
  			profile = zx279132_uni_2500_profile;
  			break;
-@@ -257,7 +268,7 @@
+@@ -257,7 +275,7 @@
  		}
  	} else {
  		count = ZX279133_UNI_SERDES_PROFILE_WORDS;
@@ -154,7 +168,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  		case PHY_INTERFACE_MODE_2500BASEX:
  			profile = zx279133_uni_2500_profile;
  			break;
-@@ -274,15 +285,19 @@
+@@ -274,15 +292,21 @@
  	for (i = 0; i < count; i++) {
  		u32 val = profile[i];
  
@@ -168,15 +182,18 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  		 * 0x28b80050 for lane 0).
  		 */
 -		if (priv->is_zx279132 && priv->lane == 1 && i == 22)
+-			val = ZX279132_UNI_SERDES_LANE1_REG58_VAL;
 +		if (priv->is_zx279132 && l->lane == 1 && i == 22)
- 			val = ZX279132_UNI_SERDES_LANE1_REG58_VAL;
++			val = l->interface == PHY_INTERFACE_MODE_10GBASER ?
++			      ZX279132_UNI_SERDES_LANE1_10G_REG58_VAL :
++			      ZX279132_UNI_SERDES_LANE1_REG58_VAL;
  		else if (!priv->is_zx279132 && i == 6 &&
 -			 priv->interface == PHY_INTERFACE_MODE_10GBASER)
 +			 l->interface == PHY_INTERFACE_MODE_10GBASER)
  			val = 0x0b016000;
  		writel(val, priv->serdes + base_off + i * 4);
  	}
-@@ -291,7 +306,8 @@
+@@ -291,7 +315,8 @@
  static int zx279133_uni_serdes_set_mode(struct phy *phy, enum phy_mode mode,
  					int submode)
  {
@@ -186,7 +203,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  
  	if (mode != PHY_MODE_ETHERNET)
  		return -EOPNOTSUPP;
-@@ -304,9 +320,9 @@
+@@ -304,9 +329,9 @@
  		return -EOPNOTSUPP;
  
  	mutex_lock(&priv->lock);
@@ -199,7 +216,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  	}
  	mutex_unlock(&priv->lock);
  
-@@ -315,42 +331,53 @@
+@@ -315,42 +340,53 @@
  
  static int zx279133_uni_serdes_power_on(struct phy *phy)
  {
@@ -270,7 +287,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  		       priv->serdes + ZX279132_UNI_SERDES_LANE_CTRL);
  		usleep_range(ZX279132_UNI_SERDES_STEP_US,
  			     ZX279132_UNI_SERDES_STEP_US + 200);
-@@ -362,7 +389,7 @@
+@@ -362,7 +398,7 @@
  			     ZX279132_UNI_SERDES_STEP_US + 200);
  
  		status = readl(priv->serdes + ZX279132_UNI_SERDES_LANE_CTRL);
@@ -279,7 +296,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  		       priv->serdes + ZX279132_UNI_SERDES_LANE_CTRL);
  		usleep_range(ZX279132_UNI_SERDES_STEP_US,
  			     ZX279132_UNI_SERDES_STEP_US + 200);
-@@ -389,12 +416,12 @@
+@@ -389,12 +425,12 @@
  				   ZX279132_UNI_SERDES_READY_MASK,
  				   1000, ZX279132_UNI_SERDES_CDR_WAIT_US);
  	} else {
@@ -294,7 +311,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  			pll_reg = ZX279133_UNI_SERDES_SC_PLL_STATUS;
  			pll_mask = ZX279133_UNI_SERDES_SC_PLL_LOCK;
  		} else {
-@@ -427,31 +454,41 @@
+@@ -427,31 +463,41 @@
  			if (ret)
  				dev_warn(priv->dev,
  					 "Uni SerDes %s CDR not yet locked (rx_status=%#x); deferring to peer rate switch\n",
@@ -345,7 +362,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  out_unlock:
  	mutex_unlock(&priv->lock);
  	return ret;
-@@ -459,13 +496,16 @@
+@@ -459,13 +505,16 @@
  
  static int zx279133_uni_serdes_power_off(struct phy *phy)
  {
@@ -367,7 +384,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  	}
  	mutex_unlock(&priv->lock);
  
-@@ -479,12 +519,34 @@
+@@ -479,12 +528,34 @@
  	.owner = THIS_MODULE,
  };
  
@@ -405,7 +422,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  }
  
  static int zx279133_uni_serdes_probe(struct platform_device *pdev)
-@@ -492,7 +554,7 @@
+@@ -492,7 +563,7 @@
  	struct device *dev = &pdev->dev;
  	struct zx279133_uni_serdes *priv;
  	struct phy_provider *provider;
@@ -414,7 +431,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  	int ret;
  
  	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
-@@ -504,11 +566,11 @@
+@@ -504,11 +575,11 @@
  						     "zte,zx279132-uni-serdes");
  	if (priv->is_zx279132) {
  		of_property_read_u32(dev->of_node, "zte,serdes-lane",
@@ -429,7 +446,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  	}
  	mutex_init(&priv->lock);
  	priv->serdes = devm_platform_ioremap_resource(pdev, 0);
-@@ -529,19 +591,26 @@
+@@ -529,19 +600,26 @@
  	if (ret)
  		return dev_err_probe(dev, ret, "failed to get Uni SerDes resets\n");
  
@@ -552,7 +569,21 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  		writel(gate & ~BIT(4), eth->base + 0x00b8);
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -1998,8 +1998,8 @@
+@@ -1924,9 +1924,13 @@
+ 	}
+ 	__set_bit(PHY_INTERFACE_MODE_2500BASEX,
+ 		  eth->phylink_config.supported_interfaces);
++	__set_bit(PHY_INTERFACE_MODE_1000BASEX,
++		  eth->phylink_config.supported_interfaces);
+ 	__set_bit(PHY_INTERFACE_MODE_SGMII,
+ 		  eth->phylink_config.supported_interfaces);
+ 	__set_bit(PHY_INTERFACE_MODE_2500BASEX,
++		  eth->phylink_config.lpi_interfaces);
++	__set_bit(PHY_INTERFACE_MODE_1000BASEX,
+ 		  eth->phylink_config.lpi_interfaces);
+ 	__set_bit(PHY_INTERFACE_MODE_SGMII,
+ 		  eth->phylink_config.lpi_interfaces);
+@@ -1998,8 +2002,8 @@
  	ndev->netdev_ops = &zx279133_netdev_ops;
  	ndev->ethtool_ops = &zx279133_ethtool_ops;
  	ndev->priv_flags |= IFF_LIVE_ADDR_CHANGE;
@@ -615,21 +646,31 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  
  #include <dt-bindings/clock/zte,zx279133-lsp.h>
  #include <dt-bindings/clock/zte,zx279133-topcrm.h>
-@@ -142,6 +144,35 @@
+@@ -151,6 +153,45 @@
   */
  static DEFINE_SPINLOCK(zx279133_topcrm_lock);
  static DEFINE_MUTEX(zx279133_cpu_pll_lock);
 +static DEFINE_MUTEX(zx279133_oc_lock);
 +static BLOCKING_NOTIFIER_HEAD(zx279133_p1376_notifier_list);
 +static unsigned long zx279133_p1376_vco_hz = ZX279133_P1376_STOCK_HZ;
++static unsigned long zx279133_p1376_stock_hz = ZX279133_P1376_STOCK_HZ;
 +static unsigned long zx279133_nppt_cur_hz = ZX279133_NPPT_STOCK_HZ;
 +static bool zx279133_oc_is_132;
++static bool zx279133_oc_cci_fixed;
++static u32 zx279132_p2458_boot_c0;
++static u32 zx279132_p2458_boot_c1;
 +
 +unsigned long zx279133_p1376_rate_get(void)
 +{
 +	return READ_ONCE(zx279133_p1376_vco_hz);
 +}
 +EXPORT_SYMBOL_GPL(zx279133_p1376_rate_get);
++
++unsigned long zx279133_p1376_stock_rate_get(void)
++{
++	return READ_ONCE(zx279133_p1376_stock_hz);
++}
++EXPORT_SYMBOL_GPL(zx279133_p1376_stock_rate_get);
 +
 +unsigned long zx279133_nppt_rate_get(void)
 +{
@@ -651,7 +692,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  
  void zx279133_cpu_pll_transition_lock(void)
  {
-@@ -177,6 +208,7 @@
+@@ -186,6 +227,7 @@
  struct zx279133_topcrm_clk {
  	void __iomem *base;
  	void __iomem *cpu_pll_base;
@@ -659,21 +700,39 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  	struct clk_hw cpu_pll_hw;
  	struct clk_init_data cpu_pll_init;
  	struct clk_mux a53_mux;
-@@ -666,6 +698,13 @@
+@@ -681,6 +723,14 @@
  	int ret;
  
  	zx279133_cpu_pll_transition_lock();
 +	/*
-+	 * When ZX279133 pll_1376m is overclocked, parent 5 (clk688m = pll_1376m/2)
-+	 * exceeds the 850 mV OPP voltage ceiling; safely redirect to parent 4 (500 MHz).
++	 * When 0x10e100a0 (133 pll_1376m or 132 pll_2458m) is overclocked,
++	 * parent 5 (clk688m on 133 / clk615m on 132) tracks that PLL and must
++	 * not be selected by cpufreq; safely redirect to parent 4 (500 MHz).
 +	 */
-+	if (!zx279133_oc_is_132 && index == 5 &&
-+	    READ_ONCE(zx279133_p1376_vco_hz) != ZX279133_P1376_STOCK_HZ)
++	if (index == 5 &&
++	    READ_ONCE(zx279133_p1376_vco_hz) != READ_ONCE(zx279133_p1376_stock_hz))
 +		index = 4;
  	ret = clk_mux_ops.set_parent(hw, index);
  	zx279133_cpu_pll_transition_unlock();
  
-@@ -880,6 +919,384 @@
+@@ -750,7 +800,7 @@
+  */
+ #define ZX279132_CPU_PLL_ENABLE		BIT(28)	/* CONFIG1 active-high EN */
+ #define ZX279132_CPU_PLL_LOCK		BIT(30)	/* CONFIG0 LOCK */
+-#define ZX279132_CPU_PLL_SAFE_PARENT	5U	/* clk615m (614.4 MHz) */
++#define ZX279132_CPU_PLL_SAFE_PARENT	4U	/* clk500m (pll_lsp, unaffected by 0x10e100a0 OC) */
+ 
+ static const struct zx279133_cpu_pll_rate zx279132_cpu_pll_rates[] = {
+ 	{ 1800000000UL, 0x00102411U, 0x0f000000U },	/* 900 MHz */
+@@ -759,6 +809,7 @@
+ 	{ 2600000000UL, 0x00103411U, 0x0f000000U },	/* 1300 MHz */
+ 	{ 2800000000UL, 0x00103811U, 0x0f000000U },	/* 1400 MHz (overclock) */
+ 	{ 3000000000UL, 0x00103c11U, 0x0f000000U },	/* 1500 MHz (overclock) */
++	{ 3200000000UL, 0x00104011U, 0x0f000000U },	/* 1600 MHz (overclock) */
+ };
+ 
+ static unsigned long zx279132_cpu_pll_recalc_rate(struct clk_hw *hw,
+@@ -895,6 +946,793 @@
  	.determine_rate = zx279132_cpu_pll_determine_rate,
  	.set_rate = zx279132_cpu_pll_set_rate,
  };
@@ -694,6 +753,91 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +	{ 1100, 2200000000UL, 0x00105874U, 0x04000000U },
 +	{ 1200, 2400000000UL, 0x00106074U, 0x04000000U },
 +};
++
++struct zx279132_p2458_entry {
++	u32 ppu_mhz;
++	unsigned long vco_hz;
++	u32 fbdiv;
++	u32 frac;
++};
++
++/*
++ * ZX279132 0x10e100a0 (pll_2458m) + 0x0c[5:4] (PPU core mux) table indexed by
++ * NPU PPU frequency (VCO / 2), aligned 1:1 with ZX279133 npu_freq_mhz:
++ * - 1000 MHz: factory stock (0x0c[5:4]=3 pll_lsp/2 + boot 0x10e100a0)
++ * - 1180..1600 MHz: 0x0c[5:4]=2 (pll_2458m/2 = PPU) & 0x04[5:4]=3 (VCO/4 = CCI 590..800 MHz)
++ * - >1600 MHz (VCO > 3200 MHz) hangs live G100 silicon and is intentionally excluded.
++ */
++static const struct zx279132_p2458_entry zx279132_p2458_table[] = {
++	{ 1180, 2359296000UL, 47U, 0x2f9874U }, /* CCI 590 MHz, SE 472 MHz */
++	{ 1229, 2457600000UL, 49U, 0x26e978U }, /* CCI 614 MHz, SE 492 MHz */
++	{ 1300, 2600000000UL, 52U, 0x000000U }, /* CCI 650 MHz, SE 520 MHz */
++	{ 1400, 2800000000UL, 56U, 0x000000U }, /* CCI 700 MHz, SE 560 MHz */
++	{ 1500, 3000000000UL, 60U, 0x000000U }, /* CCI 750 MHz, SE 600 MHz */
++	{ 1600, 3200000000UL, 64U, 0x000000U }, /* CCI 800 MHz, SE 640 MHz */
++};
++
++static unsigned long zx279132_p2458_recalc_hz(u32 cfg0, u32 cfg1)
++{
++	u32 refdiv = (cfg0 >> 20) & 0x3fU;
++	u32 fbdiv = (cfg0 >> 8) & 0xfffU;
++	u32 frac = cfg1 & 0xffffffU;
++	u64 num;
++
++	if (!refdiv || !fbdiv)
++		return 2359296000UL;
++	num = 50000000ULL * (((u64)fbdiv << 24) + frac);
++	return (unsigned long)div64_u64(num + ((u64)refdiv << 23),
++					(u64)refdiv << 24);
++}
++
++static u32 zx279132_oc_sys_khz(u32 sys_mux, unsigned long vco_hz)
++{
++	switch (sys_mux & 3U) {
++	case 0: return 25000;
++	case 1: return 200000;
++	case 2: return 250000;
++	case 3: return (u32)(vco_hz / 8000UL);
++	default: return 0;
++	}
++}
++
++static u32 zx279132_oc_cci_khz(u32 cci_mux, unsigned long vco_hz)
++{
++	switch (cci_mux & 3U) {
++	case 0: return 25000;
++	case 1: return (u32)(vco_hz / 8000UL);
++	case 2: return 500000;
++	case 3: return (u32)(vco_hz / 4000UL);
++	default: return 0;
++	}
++}
++
++static u32 zx279132_oc_nppt_khz(u32 nppt_mux, unsigned long vco_hz)
++{
++	switch (nppt_mux & 7U) {
++	case 0: return 5000;
++	case 1: return 50000;
++	case 2: return 80000;
++	case 3: return 125000;
++	case 4: return (u32)(vco_hz / 16000UL);
++	case 5: return 250000;
++	case 6: return (u32)(vco_hz / 8000UL);
++	case 7: return 500000;
++	default: return 0;
++	}
++}
++
++static u32 zx279132_oc_pon_core_khz(u32 pc_mux, unsigned long vco_hz)
++{
++	switch (pc_mux & 3U) {
++	case 0: return 1100000;
++	case 1: return 125000;
++	case 2: return (u32)(vco_hz / 2000UL);
++	case 3: return 1000000;
++	default: return 0;
++	}
++}
 +
 +static u32 zx279133_oc_cci_khz(u32 cci_mux, unsigned long vco_hz)
 +{
@@ -727,11 +871,11 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +
 +static u32 zx279133_oc_best_cci_mux(u32 ppu_mhz)
 +{
-+	if (ppu_mhz <= 800U)
-+		return 6U; /* pll_1376m / 2 (688..800 MHz) */
++	if (ppu_mhz <= 688U)
++		return 6U; /* pll_1376m / 2 (688 MHz stock) */
 +	if (ppu_mhz >= 1100U)
 +		return 4U; /* pll_1376m / 4 (550..600 MHz) */
-+	return 7U; /* pll_lsp / 4 (500 MHz) */
++	return 7U; /* pll_lsp / 4 (500 MHz); 750/800 MHz CCI hangs some silicon */
 +}
 +
 +static ssize_t oc_status_show(struct device *dev,
@@ -739,40 +883,268 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +{
 +	struct zx279133_topcrm_clk *priv = dev_get_drvdata(dev);
 +	unsigned long vco_hz = READ_ONCE(zx279133_p1376_vco_hz);
++	unsigned long stock_hz = READ_ONCE(zx279133_p1376_stock_hz);
++	u32 reg00 = readl(priv->base + ZX279133_TOPCRM_SYS_MUX_CTRL);
 +	u32 reg04 = readl(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL);
 +	u32 reg0c = readl(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL);
-+	u32 reg58 = readl(priv->base + ZX279133_TOPCRM_MISC_DIV_CTRL);
-+	u32 cci_mux = (reg04 >> 4) & 7U;
-+	u32 nppt_mux = (reg0c >> 24) & 7U;
-+	u32 nppt_div = (reg58 >> 19) & 0x3fU;
-+	u32 ppu_khz = (u32)(vco_hz / 2000UL);
-+	u32 se_khz = (u32)(vco_hz / 4000UL);
-+	u32 pvt_khz = (u32)(vco_hz / 8000UL);
-+	u32 cci_khz = zx279133_oc_cci_khz(cci_mux, vco_hz);
-+	u32 nppt_khz = zx279133_oc_nppt_khz(nppt_mux, nppt_div, vco_hz);
-+	u32 police_bps = (u32)div64_u64((u64)(vco_hz / 4UL) * 8ULL + 31250ULL,
-+					62500ULL);
-+	u32 ssch_permille = (u32)div64_u64((u64)vco_hz * 1000ULL,
-+					   ZX279133_P1376_STOCK_HZ);
-+	bool is_stock = (vco_hz == ZX279133_P1376_STOCK_HZ &&
-+			 nppt_mux == 6U && nppt_div == 5U);
 +
-+	return sysfs_emit(buf,
-+		"soc=zx279133 vco_khz=%lu ppu_khz=%u se_khz=%u pvt_khz=%u "
-+		"cci_khz=%u cci_mux=%u nppt_khz=%u nppt_mux=%u nppt_div=%u "
-+		"police_bps=%u ssch_permille=%u stock=%d\n",
-+		vco_hz / 1000UL, ppu_khz, se_khz, pvt_khz,
-+		cci_khz, cci_mux, nppt_khz, nppt_mux, nppt_div,
-+		police_bps, ssch_permille, is_stock ? 1 : 0);
++	if (zx279133_oc_is_132) {
++		u32 cci_mux = (reg04 >> 4) & 3U;
++		u32 nppt_mux = (reg0c >> 24) & 7U;
++		u32 pc_mux = (reg0c >> 4) & 3U;
++		u32 sys_khz = zx279132_oc_sys_khz(reg00 & 3U, vco_hz);
++		u32 cci_khz = zx279132_oc_cci_khz(cci_mux, vco_hz);
++		u32 nppt_khz = zx279132_oc_nppt_khz(nppt_mux, vco_hz);
++		u32 pc_khz = zx279132_oc_pon_core_khz(pc_mux, vco_hz);
++		u32 se_khz = (u32)(vco_hz / 5000UL);
++		u32 police_bps = (u32)div64_u64((u64)(vco_hz / 5UL) * 8ULL + 31250ULL,
++						62500ULL);
++		u32 ssch_permille = stock_hz ?
++			(u32)div64_u64((u64)vco_hz * 1000ULL, stock_hz) : 1000U;
++		bool is_stock = (vco_hz == stock_hz && cci_mux == 3U &&
++				 nppt_mux == 7U && pc_mux == 3U);
++
++		return sysfs_emit(buf,
++			"soc=zx279132 vco_khz=%lu ppu_khz=%u se_khz=%u pvt_khz=5000 "
++			"cci_khz=%u cci_mux=%u nppt_khz=%u nppt_mux=%u nppt_div=0 "
++			"sys_khz=%u police_bps=%u ssch_permille=%u stock=%d\n",
++			vco_hz / 1000UL, pc_khz, se_khz,
++			cci_khz, cci_mux, nppt_khz, nppt_mux,
++			sys_khz, police_bps, ssch_permille, is_stock ? 1 : 0);
++	}
++
++	{
++		u32 reg58 = readl(priv->base + ZX279133_TOPCRM_MISC_DIV_CTRL);
++		u32 cci_mux = (reg04 >> 4) & 7U;
++		u32 nppt_mux = (reg0c >> 24) & 7U;
++		u32 nppt_div = (reg58 >> 19) & 0x3fU;
++		u32 ppu_khz = (u32)(vco_hz / 2000UL);
++		u32 se_khz = (u32)(vco_hz / 4000UL);
++		u32 pvt_khz = (u32)(vco_hz / 8000UL);
++		u32 cci_khz = zx279133_oc_cci_khz(cci_mux, vco_hz);
++		u32 nppt_khz = zx279133_oc_nppt_khz(nppt_mux, nppt_div, vco_hz);
++		u32 police_bps = (u32)div64_u64((u64)(vco_hz / 4UL) * 8ULL + 31250ULL,
++						62500ULL);
++		u32 ssch_permille = (u32)div64_u64((u64)vco_hz * 1000ULL,
++						   ZX279133_P1376_STOCK_HZ);
++		bool is_stock = (vco_hz == ZX279133_P1376_STOCK_HZ &&
++				 nppt_mux == 6U && nppt_div == 5U);
++
++		return sysfs_emit(buf,
++			"soc=zx279133 vco_khz=%lu ppu_khz=%u se_khz=%u pvt_khz=%u "
++			"cci_khz=%u cci_mux=%u nppt_khz=%u nppt_mux=%u nppt_div=%u "
++			"police_bps=%u ssch_permille=%u stock=%d\n",
++			vco_hz / 1000UL, ppu_khz, se_khz, pvt_khz,
++			cci_khz, cci_mux, nppt_khz, nppt_mux, nppt_div,
++			police_bps, ssch_permille, is_stock ? 1 : 0);
++	}
 +}
 +static DEVICE_ATTR_RO(oc_status);
 +
 +static ssize_t npu_freq_mhz_show(struct device *dev,
 +				 struct device_attribute *attr, char *buf)
 +{
++	struct zx279133_topcrm_clk *priv = dev_get_drvdata(dev);
 +	unsigned long vco_hz = READ_ONCE(zx279133_p1376_vco_hz);
 +
++	if (zx279133_oc_is_132) {
++		u32 reg0c = readl(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL);
++		u32 pc_mux = (reg0c >> 4) & 3U;
++
++		if (pc_mux == 2U)
++			return sysfs_emit(buf, "%u\n",
++					  (u32)div64_u64(vco_hz + 1000000ULL, 2000000ULL));
++		return sysfs_emit(buf, "%u\n",
++				  zx279132_oc_pon_core_khz(pc_mux, vco_hz) / 1000U);
++	}
 +	return sysfs_emit(buf, "%lu\n", vco_hz / 2000000UL);
++}
++
++static int zx279132_p2458_set_freq(struct device *dev,
++				   struct zx279133_topcrm_clk *priv,
++				   u32 req_mhz)
++{
++	const struct zx279132_p2458_entry *entry = NULL;
++	unsigned long stock_hz = READ_ONCE(zx279133_p1376_stock_hz);
++	unsigned long new_vco_hz;
++	u32 target_c0, target_c1, target_pc;
++	u32 r00, r04, r0c, old_c0, old_c1, old_cci, old_pc, tries;
++	bool lock_ok = false, park_sys, park_tm, park_pc, park_woe0, park_woe1;
++	bool need_pll;
++	unsigned int i;
++
++	if (req_mhz == 1000U) {
++		target_c0 = zx279132_p2458_boot_c0 & ~ZX279132_CPU_PLL_LOCK;
++		target_c1 = zx279132_p2458_boot_c1;
++		new_vco_hz = stock_hz;
++		target_pc = 3U; /* factory 1000 MHz (pll_lsp/2) */
++	} else {
++		for (i = 0; i < ARRAY_SIZE(zx279132_p2458_table); i++) {
++			if (zx279132_p2458_table[i].ppu_mhz == req_mhz) {
++				entry = &zx279132_p2458_table[i];
++				break;
++			}
++		}
++		if (!entry)
++			return -EINVAL;
++		target_c0 = (zx279132_p2458_boot_c0 & ~0x400fff00U) |
++			    ((entry->fbdiv & 0xfffU) << 8);
++		target_c1 = (zx279132_p2458_boot_c1 & 0x1f000000U) |
++			    (entry->frac & 0xffffffU);
++		new_vco_hz = entry->vco_hz;
++		target_pc = 2U; /* PPU = pll_2458m / 2 */
++	}
++
++	mutex_lock(&zx279133_oc_lock);
++	zx279133_cpu_pll_transition_lock();
++	r00 = readl(priv->base + ZX279133_TOPCRM_SYS_MUX_CTRL);
++	r04 = readl(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL);
++	r0c = readl(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL);
++	old_cci = (r04 >> 4) & 3U;
++	old_pc = (r0c >> 4) & 3U;
++	need_pll = (READ_ONCE(zx279133_p1376_vco_hz) != new_vco_hz);
++
++	if (!need_pll && old_pc == target_pc) {
++		zx279133_cpu_pll_transition_unlock();
++		mutex_unlock(&zx279133_oc_lock);
++		return 0;
++	}
++
++	if (!need_pll) {
++		zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL,
++					    3U << 4, target_pc << 4, true);
++		zx279133_cpu_pll_transition_unlock();
++		mutex_unlock(&zx279133_oc_lock);
++		dev_info(dev, "ZX279132 NPU PPU=%u MHz CCI=%u MHz SE=%lu MHz\n",
++			 zx279132_oc_pon_core_khz(target_pc, new_vco_hz) / 1000U,
++			 zx279132_oc_cci_khz(old_cci, new_vco_hz) / 1000U,
++			 new_vco_hz / 5000000UL);
++		return 0;
++	}
++
++	park_sys = ((r00 & 3U) == 3U);
++	park_tm = ((r0c & 3U) == 3U);
++	park_pc = (old_pc == 2U);
++	park_woe0 = (((r0c >> 20) & 7U) == 4U || ((r0c >> 20) & 7U) == 6U);
++	park_woe1 = (((r0c >> 24) & 7U) == 4U || ((r0c >> 24) & 7U) == 6U);
++
++	/* Park every pll_2458m consumer onto pll_lsp before reprogramming */
++	if (park_sys)
++		zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_SYS_MUX_CTRL,
++					    3U, 2U, true);
++	if ((r04 & 7U) == 5U)
++		zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL,
++					    7U, 4U, true);
++	zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL,
++				    3U << 4, 2U << 4, true);
++	if (park_tm)
++		zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL,
++					    3U, 2U, true);
++	if (park_pc)
++		zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL,
++					    3U << 4, 3U << 4, true);
++	if (park_woe0)
++		zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL,
++					    7U << 20, 7U << 20, true);
++	if (park_woe1)
++		zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL,
++					    7U << 24, 7U << 24, true);
++	udelay(30);
++
++	old_c0 = readl(priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG0);
++	old_c1 = readl(priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG1);
++
++	/* ZX279132 active-high EN (BIT(28)): EN=0 -> write CFG0/CFG1 -> EN=1 */
++	writel(old_c1 & ~ZX279132_CPU_PLL_ENABLE,
++	       priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG1);
++	(void)readl(priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG1);
++	writel(target_c0, priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG0);
++	writel(target_c1 & ~ZX279132_CPU_PLL_ENABLE,
++	       priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG1);
++	(void)readl(priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG1);
++	writel(target_c1 | ZX279132_CPU_PLL_ENABLE,
++	       priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG1);
++	(void)readl(priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG1);
++
++	for (tries = 0; tries < 2000; tries++) {
++		if (readl(priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG0) &
++		    ZX279132_CPU_PLL_LOCK) {
++			lock_ok = true;
++			break;
++		}
++		udelay(5);
++	}
++
++	if (!lock_ok) {
++		writel(old_c1 & ~ZX279132_CPU_PLL_ENABLE,
++		       priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG1);
++		(void)readl(priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG1);
++		writel(old_c0 & ~ZX279132_CPU_PLL_LOCK,
++		       priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG0);
++		writel(old_c1 & ~ZX279132_CPU_PLL_ENABLE,
++		       priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG1);
++		(void)readl(priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG1);
++		writel(old_c1 | ZX279132_CPU_PLL_ENABLE,
++		       priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG1);
++		(void)readl(priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG1);
++		udelay(500);
++		if (park_sys)
++			zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_SYS_MUX_CTRL,
++						    3U, r00 & 3U, true);
++		zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL,
++					    3U << 4, old_cci << 4, true);
++		if (park_tm)
++			zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL,
++						    3U, r0c & 3U, true);
++		if (park_pc)
++			zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL,
++						    3U << 4, old_pc << 4, true);
++		if (park_woe0)
++			zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL,
++						    7U << 20, r0c & (7U << 20), true);
++		if (park_woe1)
++			zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL,
++						    7U << 24, r0c & (7U << 24), true);
++		zx279133_cpu_pll_transition_unlock();
++		mutex_unlock(&zx279133_oc_lock);
++		dev_err(dev, "zx279132 pll_2458m lock timeout at PPU %u MHz; rolled back\n",
++			req_mhz);
++		return -ETIMEDOUT;
++	}
++
++	udelay(50);
++	if (park_sys)
++		zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_SYS_MUX_CTRL,
++					    3U, r00 & 3U, true);
++	zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL,
++				    3U << 4, old_cci << 4, true);
++	if (park_tm)
++		zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL,
++					    3U, r0c & 3U, true);
++	zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL,
++				    3U << 4, target_pc << 4, true);
++	if (park_woe0)
++		zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL,
++					    7U << 20, r0c & (7U << 20), true);
++	if (park_woe1)
++		zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL,
++					    7U << 24, r0c & (7U << 24), true);
++
++	WRITE_ONCE(zx279133_p1376_vco_hz, new_vco_hz);
++	WRITE_ONCE(zx279133_nppt_cur_hz,
++		   (unsigned long)zx279132_oc_nppt_khz((r0c >> 24) & 7U, new_vco_hz) * 1000UL);
++	zx279133_cpu_pll_transition_unlock();
++
++	blocking_notifier_call_chain(&zx279133_p1376_notifier_list,
++				     0, &new_vco_hz);
++	mutex_unlock(&zx279133_oc_lock);
++
++	dev_info(dev, "ZX279132 NPU PPU=%u MHz CCI=%u MHz SYS=%u MHz SE=%lu MHz\n",
++		 zx279132_oc_pon_core_khz(target_pc, new_vco_hz) / 1000U,
++		 zx279132_oc_cci_khz(old_cci, new_vco_hz) / 1000U,
++		 zx279132_oc_sys_khz(r00 & 3U, new_vco_hz) / 1000U,
++		 new_vco_hz / 5000000UL);
++	return 0;
 +}
 +
 +static ssize_t npu_freq_mhz_store(struct device *dev,
@@ -791,6 +1163,11 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +	ret = kstrtou32(buf, 10, &req_mhz);
 +	if (ret)
 +		return ret;
++
++	if (zx279133_oc_is_132) {
++		ret = zx279132_p2458_set_freq(dev, priv, req_mhz);
++		return ret ? ret : count;
++	}
 +
 +	for (i = 0; i < ARRAY_SIZE(zx279133_p1376_table); i++) {
 +		if (zx279133_p1376_table[i].ppu_mhz == req_mhz) {
@@ -876,8 +1253,8 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +	}
 +
 +	udelay(50);
-+	/* Keep independent CCI choices (500M/400M); clamp pll_1376m-derived CCI <= 800 MHz */
-+	if (old_cci == 7U || old_cci == 5U)
++	/* Keep explicit independent CCI choices (500M/400M); otherwise pick safe auto CCI <= 688 MHz */
++	if (zx279133_oc_cci_fixed)
 +		target_cci = old_cci;
 +	else
 +		target_cci = zx279133_oc_best_cci_mux(entry->ppu_mhz);
@@ -908,17 +1285,32 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +			     struct device_attribute *attr, char *buf)
 +{
 +	struct zx279133_topcrm_clk *priv = dev_get_drvdata(dev);
-+	u32 cci_mux = (readl(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL) >> 4) & 7U;
 +	const char *mode;
 +
-+	switch (cci_mux) {
-+	case 7: mode = "500"; break;
-+	case 5: mode = "400"; break;
-+	case 6: mode = "sync"; break;
-+	case 4: mode = "half"; break;
-+	default: mode = "other"; break;
++	if (zx279133_oc_is_132) {
++		u32 cci_mux = (readl(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL) >> 4) & 3U;
++
++		switch (cci_mux) {
++		case 3: mode = "sync"; break;
++		case 2: mode = "500"; break;
++		case 1: mode = "half"; break;
++		default: mode = "other"; break;
++		}
++		return sysfs_emit(buf, "%s\n", mode);
 +	}
-+	return sysfs_emit(buf, "%s\n", mode);
++
++	{
++		u32 cci_mux = (readl(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL) >> 4) & 7U;
++
++		switch (cci_mux) {
++		case 7: mode = "500"; break;
++		case 5: mode = "400"; break;
++		case 6: mode = "sync"; break;
++		case 4: mode = "half"; break;
++		default: mode = "other"; break;
++		}
++		return sysfs_emit(buf, "%s\n", mode);
++	}
 +}
 +
 +static ssize_t cci_mode_store(struct device *dev,
@@ -931,6 +1323,30 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +
 +	mutex_lock(&zx279133_oc_lock);
 +	vco_hz = READ_ONCE(zx279133_p1376_vco_hz);
++
++	if (zx279133_oc_is_132) {
++		if (sysfs_streq(buf, "auto") || sysfs_streq(buf, "sync")) {
++			target_mux = 3U;
++		} else if (sysfs_streq(buf, "500")) {
++			target_mux = 2U;
++		} else if (sysfs_streq(buf, "half")) {
++			target_mux = 1U;
++		} else {
++			mutex_unlock(&zx279133_oc_lock);
++			return -EINVAL;
++		}
++
++		zx279133_cpu_pll_transition_lock();
++		zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL,
++					    3U << 4, target_mux << 4, true);
++		zx279133_cpu_pll_transition_unlock();
++		mutex_unlock(&zx279133_oc_lock);
++
++		dev_info(dev, "ZX279132 CCI=%u MHz (mux=%u)\n",
++			 zx279132_oc_cci_khz(target_mux, vco_hz) / 1000U, target_mux);
++		return count;
++	}
++
 +	ppu_mhz = (u32)(vco_hz / 2000000UL);
 +
 +	if (sysfs_streq(buf, "500")) {
@@ -960,6 +1376,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +	zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL,
 +				    7U << 4, target_mux << 4, true);
 +	zx279133_cpu_pll_transition_unlock();
++	zx279133_oc_cci_fixed = sysfs_streq(buf, "500") || sysfs_streq(buf, "400");
 +	mutex_unlock(&zx279133_oc_lock);
 +
 +	dev_info(dev, "CCI=%u MHz (mux=%u)\n",
@@ -974,10 +1391,17 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +	struct zx279133_topcrm_clk *priv = dev_get_drvdata(dev);
 +	unsigned long vco_hz = READ_ONCE(zx279133_p1376_vco_hz);
 +	u32 nppt_mux = (readl(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL) >> 24) & 7U;
-+	u32 nppt_div = (readl(priv->base + ZX279133_TOPCRM_MISC_DIV_CTRL) >> 19) & 0x3fU;
 +
-+	return sysfs_emit(buf, "%u\n",
-+			  zx279133_oc_nppt_khz(nppt_mux, nppt_div, vco_hz) / 1000U);
++	if (zx279133_oc_is_132)
++		return sysfs_emit(buf, "%u\n",
++				  zx279132_oc_nppt_khz(nppt_mux, vco_hz) / 1000U);
++
++	{
++		u32 nppt_div = (readl(priv->base + ZX279133_TOPCRM_MISC_DIV_CTRL) >> 19) & 0x3fU;
++
++		return sysfs_emit(buf, "%u\n",
++				  zx279133_oc_nppt_khz(nppt_mux, nppt_div, vco_hz) / 1000U);
++	}
 +}
 +
 +static ssize_t nppt_freq_mhz_store(struct device *dev,
@@ -988,6 +1412,42 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +	u32 req_mhz, target_div, target_mux, cur04;
 +	unsigned long target_hz;
 +	int ret;
++
++	if (zx279133_oc_is_132) {
++		unsigned long vco_hz;
++
++		if (sysfs_streq(buf, "sync")) {
++			target_mux = 6U;
++		} else {
++			ret = kstrtou32(buf, 10, &req_mhz);
++			if (ret)
++				return ret;
++			if (req_mhz == 500U)
++				target_mux = 7U;
++			else if (req_mhz == 308U)
++				target_mux = 6U;
++			else if (req_mhz == 250U)
++				target_mux = 5U;
++			else
++				return -EINVAL;
++		}
++
++		mutex_lock(&zx279133_oc_lock);
++		vco_hz = READ_ONCE(zx279133_p1376_vco_hz);
++		target_hz = (unsigned long)zx279132_oc_nppt_khz(target_mux, vco_hz) * 1000UL;
++		zx279133_cpu_pll_transition_lock();
++		zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_PON_NPPT_WCLK_MUX_CTRL,
++					    7U << 24, target_mux << 24, true);
++		WRITE_ONCE(zx279133_nppt_cur_hz, target_hz);
++		zx279133_cpu_pll_transition_unlock();
++		blocking_notifier_call_chain(&zx279133_p1376_notifier_list,
++					     0, &vco_hz);
++		mutex_unlock(&zx279133_oc_lock);
++
++		dev_info(dev, "ZX279132 NPPT/WOE1=%lu MHz (mux=%u)\n",
++			 target_hz / 1000000UL, target_mux);
++		return count;
++	}
 +
 +	ret = kstrtou32(buf, 10, &req_mhz);
 +	if (ret)
@@ -1052,13 +1512,21 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +{
 +	int ret = devm_device_add_group(dev, &zx279133_oc_attr_group);
 +
-+	if (ret)
++	if (ret) {
 +		dev_warn(dev, "failed to register OC sysfs group: %d\n", ret);
++		return;
++	}
++	if (!zx279133_oc_is_132) {
++		struct zx279133_topcrm_clk *priv = dev_get_drvdata(dev);
++		u32 cci_mux = (readl(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL) >> 4) & 7U;
++
++		zx279133_oc_cci_fixed = (cci_mux == 7U || cci_mux == 5U);
++	}
 +}
  
  static int zx279133_topcrm_clk_probe(struct platform_device *pdev)
  {
-@@ -1224,9 +1641,15 @@
+@@ -1239,9 +2077,15 @@
  								 &zx279133_topcrm_lock);
  		} else {
  			struct clk_hw *parent = priv->parents[desc->parent];
@@ -1075,17 +1543,29 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  								 reg, desc->bit_idx, 0,
  								 &zx279133_topcrm_lock);
  		}
-@@ -1274,6 +1697,14 @@
+@@ -1306,6 +2150,26 @@
  	if (ret)
  		return dev_err_probe(dev, ret,
  				     "failed to register clock provider\n");
 +
 +	zx279133_oc_is_132 = is_zx279132;
-+	if (!is_zx279132) {
-+		platform_set_drvdata(pdev, priv);
-+		priv->p1376_pll_base = devm_ioremap(dev, 0x10e100a0UL, 0x10);
-+		if (priv->p1376_pll_base)
-+			zx279133_oc_sysfs_register(dev);
++	platform_set_drvdata(pdev, priv);
++	priv->p1376_pll_base = devm_ioremap(dev, 0x10e100a0UL, 0x10);
++	if (priv->p1376_pll_base) {
++		if (is_zx279132) {
++			unsigned long vco_hz;
++
++			zx279132_p2458_boot_c0 =
++				readl(priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG0);
++			zx279132_p2458_boot_c1 =
++				readl(priv->p1376_pll_base + ZX279133_CPU_PLL_CONFIG1);
++			vco_hz = zx279132_p2458_recalc_hz(zx279132_p2458_boot_c0,
++							  zx279132_p2458_boot_c1);
++			WRITE_ONCE(zx279133_p1376_stock_hz, vco_hz);
++			WRITE_ONCE(zx279133_p1376_vco_hz, vco_hz);
++			WRITE_ONCE(zx279133_nppt_cur_hz, ZX279132_NPPT_STOCK_HZ);
++		}
++		zx279133_oc_sysfs_register(dev);
 +	}
  
  	return 0;
