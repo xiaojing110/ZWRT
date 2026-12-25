@@ -228,7 +228,15 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  		.name		= "RTL8221B-VB-CG 2.5Gbps PHY",
 --- a/drivers/net/ethernet/zte/zx279133-mac.c
 +++ b/drivers/net/ethernet/zte/zx279133-mac.c
-@@ -80,6 +80,7 @@
+@@ -47,6 +47,7 @@
+ 
+ 	if (interface != PHY_INTERFACE_MODE_10GBASER &&
+ 	    interface != PHY_INTERFACE_MODE_2500BASEX &&
++	    interface != PHY_INTERFACE_MODE_1000BASEX &&
+ 	    interface != PHY_INTERFACE_MODE_SGMII)
+ 		return ERR_PTR(-EOPNOTSUPP);
+ 
+@@ -80,6 +81,7 @@
   */
  #define ZX279133_XPCS_VR_MII_DIG_CTRL1	0x8000
  #define ZX279133_XPCS_VR_MII_AN_CTRL	0x8001
@@ -236,7 +244,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  #define ZX279133_XPCS_VR_MII_LINK_TIMER	0x800a
  #define ZX279133_XPCS_VR_XS_PCS_DIG_CTRL1 0x8000
  #define ZX279133_XPCS_VR_XS_PCS_XAUI_CTRL 0x8004
-@@ -325,9 +326,37 @@
+@@ -325,9 +327,37 @@
  
  static int zx279133_xpcs_2500basex_quirk(struct zx279133_eth *eth)
  {
@@ -274,7 +282,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  	if (ret)
  		return ret;
  
-@@ -345,7 +374,7 @@
+@@ -345,7 +375,7 @@
  		return ret;
  	ret = zx279133_xpcs_modify(eth, MDIO_MMD_PMAPMD, MII_BMCR,
  				   ZX279133_XPCS_LOW_POWER,
@@ -283,7 +291,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  	if (ret)
  		return ret;
  	usleep_range(859, 959);
-@@ -354,26 +383,35 @@
+@@ -354,26 +384,35 @@
  	if (ret)
  		return ret;
  
@@ -329,7 +337,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  }
  
  int zx279133_xpcs_set_bypass(struct zx279133_eth *eth, bool enabled)
-@@ -394,6 +432,85 @@
+@@ -394,6 +433,88 @@
  
  	return zx279133_xpcs_write(eth, MDIO_MMD_PCS,
  				     ZX279133_XPCS_BYPASS_REG, value);
@@ -338,7 +346,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
 +static inline bool zx279133_is_xmac1_10gbaser(const struct zx279133_eth *eth,
 +					      phy_interface_t interface)
 +{
-+	return !eth->is_zx279132 && eth->primary_xmac_index == 1 &&
++	return eth->primary_xmac_index == 1 &&
 +	       !eth->zx201_tagging &&
 +	       interface == PHY_INTERFACE_MODE_10GBASER;
 +}
@@ -348,7 +356,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
 +
 +/*
 + * Program the XPCS for XMAC1 10GBASE-R before phylink samples MMD3 3.1.
-+ * Strictly used on XMAC1 standalone 10GBASE-R boards (e.g. SR7420).
++ * Strictly used on XMAC1 standalone 10GBASE-R boards (e.g. SR7420, G100).
 + */
 +static int zx279133_xpcs_10gbaser_setup(struct zx279133_eth *eth)
 +{
@@ -411,11 +419,14 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
 +				  control & ~MDIO_CTRL1_LPOWER);
 +	if (ret)
 +		return ret;
++
++	if (eth->is_zx279132)
++		return 0;
 +	return zx279133_xpcs_set_bypass(eth, true);
  }
  
  static int zx279133_mac_prepare(struct phylink_config *config,
-@@ -405,8 +522,13 @@
+@@ -405,22 +526,30 @@
  	int restore_ret;
  	int ret;
  
@@ -429,8 +440,32 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
 +	}
  	if (interface != PHY_INTERFACE_MODE_10GBASER &&
  	    interface != PHY_INTERFACE_MODE_2500BASEX &&
++	    interface != PHY_INTERFACE_MODE_1000BASEX &&
  	    interface != PHY_INTERFACE_MODE_SGMII)
-@@ -431,6 +553,8 @@
+ 		return -EOPNOTSUPP;
+ 
+ 	previous = eth->serdes_interface;
+ 	zx279133_xmac_set_enabled(eth, false);
+-	ret = phy_power_off(eth->serdes);
+-	if (ret) {
+-		dev_err(eth->dev, "failed to power off SerDes for %s: %d\n",
+-			phy_modes(interface), ret);
+-		return ret;
+-	}
+-	eth->serdes_powered = false;
++	if (eth->serdes_powered) {
++		ret = phy_power_off(eth->serdes);
++		if (ret) {
++			dev_err(eth->dev, "failed to power off SerDes for %s: %d\n",
++				phy_modes(interface), ret);
++			return ret;
++		}
++		eth->serdes_powered = false;
++	}
+ 
+ 	ret = phy_set_mode_ext(eth->serdes, PHY_MODE_ETHERNET, interface);
+ 	if (!ret)
+@@ -431,6 +560,8 @@
  		eth->host_interface = interface;
  		eth->serdes_rearm_needed = true;
  		usleep_range(2000, 2500);
@@ -439,7 +474,15 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  		return 0;
  	}
  
-@@ -591,26 +715,31 @@
+@@ -459,6 +590,7 @@
+ 	/* XMAC1 is programmed by mac_link_up() once link parameters resolve. */
+ 	if (state->interface != PHY_INTERFACE_MODE_10GBASER &&
+ 	    state->interface != PHY_INTERFACE_MODE_2500BASEX &&
++	    state->interface != PHY_INTERFACE_MODE_1000BASEX &&
+ 	    state->interface != PHY_INTERFACE_MODE_SGMII)
+ 		return;
+ }
+@@ -591,26 +723,31 @@
  	if (!eth->serdes)
  		return 0;
  
@@ -487,7 +530,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  	}
  
  	if (eth->serdes_powered) {
-@@ -631,17 +760,33 @@
+@@ -631,17 +768,33 @@
  	readl_poll_timeout(eth->base + 0x84, xmac_link,
  			   xmac_link & BIT(eth->primary_xmac_index),
  			   1000, link_timeout_us);
@@ -526,7 +569,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  	u32 gate, value;
  	int poll_ret, ret;
  
-@@ -652,7 +797,8 @@
+@@ -652,7 +805,8 @@
  	 */
  	zx279133_xmac_set_enabled(eth, false);
  	gate = zx279133_nppt_gate_get(eth, BIT(4));
@@ -536,7 +579,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  
  	ret = zx279133_xpcs_init(eth);
  	if (ret)
-@@ -664,6 +810,8 @@
+@@ -664,6 +818,8 @@
  		eth->serdes_powered = false;
  	}
  	zx279133_xmac_reset(eth);
@@ -545,7 +588,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  	if (restart_uni) {
  		ret = phy_power_on(eth->serdes);
  		if (ret)
-@@ -689,13 +837,24 @@
+@@ -689,13 +845,24 @@
  	value = readl(eth->base + 0x343f0);
  	writel(value & ~zx279133_xmac_sopc_duplex_mask(eth),
  	       eth->base + 0x343f0);
@@ -577,7 +620,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  	usleep_range(4295, 4395);
  	writel(1, eth->base + zx279133_xmac_sopc_send_reg(eth));
  	zx279133_xmac_set_enabled(eth, true);
-@@ -732,6 +891,15 @@
+@@ -732,6 +899,15 @@
  		goto out_restore_gate;
  
  	ret = zx279133_xpcs_set_bypass(eth, true);
@@ -593,17 +636,117 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  	if (ret)
  		goto out_restore_gate;
  
-@@ -784,6 +952,9 @@
+@@ -773,16 +949,109 @@
+ 	return ret;
+ }
+ 
++static int zx279133_xpcs_1000basex_quirk(struct zx279133_eth *eth, bool an_en)
++{
++	u16 bmcr = BMCR_SPEED1000 | BMCR_FULLDPLX;
++	int val, ret;
++
++	ret = zx279133_xpcs_init(eth);
++	if (ret)
++		return ret;
++	ret = zx279133_xpcs_modify(eth, MDIO_MMD_VEND2, MII_BMCR,
++				   BMCR_ANENABLE, 0);
++	if (ret)
++		return ret;
++	ret = zx279133_xpcs_modify(eth, MDIO_MMD_VEND2,
++				   ZX279133_XPCS_VR_MII_AN_CTRL,
++				   ZX279133_XPCS_AN_INTR_EN |
++				   ZX279133_XPCS_SGMII_LINK_STS |
++				   ZX279133_XPCS_PCS_MODE_MASK, 0);
++	if (ret)
++		return ret;
++	ret = zx279133_xpcs_modify(eth, MDIO_MMD_VEND2,
++				   ZX279133_XPCS_VR_MII_DIG_CTRL1,
++				   ZX279133_XPCS_MAC_AUTO_SW |
++				   ZX279133_XPCS_2G5_EN, 0);
++	if (ret)
++		return ret;
++	ret = zx279133_xpcs_modify(eth, MDIO_MMD_PCS,
++				   ZX279133_XPCS_VR_XS_PCS_DIG_CTRL1,
++				   ZX279133_XPCS_2G5_EN | BIT(9) | BIT(10) |
++				   BIT(12), 0);
++	if (ret)
++		return ret;
++	ret = zx279133_xpcs_write(eth, MDIO_MMD_PCS, MDIO_CTRL2, 1);
++	if (ret)
++		return ret;
++	ret = zx279133_xpcs_modify(eth, MDIO_MMD_PCS,
++				   ZX279133_XPCS_VR_XS_PCS_XAUI_CTRL,
++				   BIT(0), 0);
++	if (ret)
++		return ret;
++	ret = zx279133_xpcs_modify(eth, MDIO_MMD_PCS, MII_BMCR,
++				   ZX279133_XPCS_SPEED_SEL, 0);
++	if (ret)
++		return ret;
++	ret = zx279133_xpcs_modify(eth, MDIO_MMD_PCS, MII_BMCR,
++				   ZX279133_XPCS_LOW_POWER,
++				   ZX279133_XPCS_LOW_POWER);
++	if (ret)
++		return ret;
++	usleep_range(1000, 1200);
++	ret = zx279133_xpcs_modify(eth, MDIO_MMD_PCS, MII_BMCR,
++				   ZX279133_XPCS_LOW_POWER, 0);
++	if (ret)
++		return ret;
++	read_poll_timeout(zx279133_xpcs_read, val,
++			  val < 0 ||
++			  FIELD_GET(ZX279133_XPCS_PSEQ_MASK, val) ==
++			  ZX279133_XPCS_PSEQ_IDLE,
++			  859, 20000, false, eth, MDIO_MMD_PCS,
++			  ZX279133_XPCS_VR_XS_PCS_DIG_STS);
++	if (an_en)
++		bmcr |= BMCR_ANENABLE | BMCR_ANRESTART;
++	ret = zx279133_xpcs_write(eth, MDIO_MMD_VEND2,
++				  ZX279133_XPCS_VR_MII_DIG_CTRL1, 0x2000);
++	if (ret)
++		return ret;
++	return zx279133_xpcs_write(eth, MDIO_MMD_VEND2, MII_BMCR, bmcr);
++}
++
+ static int zx279133_mac_finish(struct phylink_config *config,
+ 			       unsigned int mode, phy_interface_t interface)
+ {
+ 	struct zx279133_eth *eth = container_of(config, struct zx279133_eth,
+ 					       phylink_config);
++	int ret;
+ 
+ 	if (interface != PHY_INTERFACE_MODE_10GBASER &&
+ 	    interface != PHY_INTERFACE_MODE_2500BASEX &&
++	    interface != PHY_INTERFACE_MODE_1000BASEX &&
  	    interface != PHY_INTERFACE_MODE_SGMII)
  		return -EOPNOTSUPP;
- 
++
 +	if (zx279133_is_xmac1_10gbaser(eth, interface))
 +		return zx279133_xpcs_10gbaser_setup(eth);
 +
++	if (eth->is_zx279132 && eth->primary_xmac_index == 1 &&
++	    phylink_autoneg_inband(mode)) {
++		if (interface == PHY_INTERFACE_MODE_2500BASEX) {
++			ret = zx279133_xpcs_2500basex_quirk(eth);
++			if (!ret)
++				ret = zx279133_xpcs_set_bypass(eth, true);
++			if (!ret)
++				ret = zx279133_xmac_post_uni_rearm(eth, "sfp-2g5");
++			return ret;
++		}
++		if (interface == PHY_INTERFACE_MODE_1000BASEX) {
++			ret = zx279133_xpcs_1000basex_quirk(eth, false);
++			if (!ret)
++				ret = zx279133_xpcs_set_bypass(eth, true);
++			if (!ret)
++				ret = zx279133_xmac_post_uni_rearm(eth, "sfp-1g");
++			return ret;
++		}
++	}
+ 
  	/* The mode-specific image is applied in mac_link_up(), after PCS link-up. */
  	return zx279133_xpcs_set_bypass(eth, true);
- }
-@@ -797,11 +968,35 @@
+@@ -797,13 +1066,37 @@
  
  	mutex_lock(&eth->xmac_lock);
  	WRITE_ONCE(eth->primary_link_up, false);
@@ -614,8 +757,8 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  	mutex_unlock(&eth->xmac_lock);
  	zx279133_miniolt_update_carrier(eth);
  	zx279133_wan_port_schedule_sync(eth);
-+}
-+
+ }
+ 
 +static bool zx279133_phy_needs_sgmii_an(unsigned int mode,
 +					struct phy_device *phy)
 +{
@@ -637,10 +780,36 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
 +		return false;
 +	/* PHYs without config_inband() (e.g. ZX279051) keep SGMII AN enabled. */
 +	return true;
- }
- 
++}
++
  static void zx279133_mac_link_up(struct phylink_config *config,
-@@ -826,21 +1021,22 @@
+ 				 struct phy_device *phy, unsigned int mode,
+ 				phy_interface_t interface, int speed, int duplex,
+@@ -817,7 +1110,22 @@
+ 	if (!eth->hardware_prepared)
+ 		goto out_unlock;
+ 
+-	if (interface == PHY_INTERFACE_MODE_SGMII) {
++	if (interface == PHY_INTERFACE_MODE_1000BASEX) {
++		u32 gate, val;
++
++		zx279133_xmac_set_enabled(eth, false);
++		gate = zx279133_nppt_gate_get(eth, BIT(4));
++		writel(0, eth->base + zx279133_xmac_sopc_send_reg(eth));
++		zx279133_xmac_reset(eth);
++		zx279133_xmac_program(eth, ZX279133_XMAC1_SGMII_SPEED, duplex);
++		val = readl(eth->base + 0x343f0);
++		writel(val & ~zx279133_xmac_sopc_duplex_mask(eth),
++		       eth->base + 0x343f0);
++		usleep_range(4295, 4395);
++		writel(1, eth->base + zx279133_xmac_sopc_send_reg(eth));
++		zx279133_xmac_set_enabled(eth, true);
++		zx279133_nppt_gate_put(eth, gate);
++	} else if (interface == PHY_INTERFACE_MODE_SGMII) {
+ 		if (speed != SPEED_10 && speed != SPEED_100 &&
+ 		    speed != SPEED_1000) {
+ 			dev_info(eth->dev,
+@@ -826,21 +1134,22 @@
  			goto out_unlock;
  		}
  

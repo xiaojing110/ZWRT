@@ -150,7 +150,7 @@ Subject: [PATCH] watchdog: add ZX279133 watchdog support
  obj-$(CONFIG_21285_WATCHDOG) += wdt285.o
 --- /dev/null
 +++ b/drivers/watchdog/zx279133_wdt.c
-@@ -0,0 +1,370 @@
+@@ -0,0 +1,373 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#include <linux/clk.h>
@@ -197,6 +197,7 @@ Subject: [PATCH] watchdog: add ZX279133 watchdog support
 +	struct watchdog_device wdd;
 +	struct clk_bulk_data clocks[2];
 +	void __iomem *base;
++	unsigned long base_count_rate;
 +	unsigned long count_rate;
 +	struct notifier_block oc_nb;
 +};
@@ -209,15 +210,16 @@ Subject: [PATCH] watchdog: add ZX279133 watchdog support
 +{
 +	struct zx279133_wdt *wdt = container_of(nb, struct zx279133_wdt, oc_nb);
 +	unsigned long vco_hz = data ? *(unsigned long *)data : 0;
++	unsigned long stock_vco = zx279133_p1376_stock_rate_get();
 +	unsigned long new_rate;
 +	unsigned int new_max, new_timeout;
 +
 +	(void)action;
-+	if (!vco_hz)
++	if (!vco_hz || !stock_vco || !wdt->base_count_rate)
 +		return NOTIFY_DONE;
 +
-+	new_rate = (unsigned long)div64_u64(vco_hz,
-+					    42000ULL * ZX279133_WDT_DIVIDER);
++	new_rate = (unsigned long)div64_u64((u64)wdt->base_count_rate * vco_hz +
++					    stock_vco / 2UL, stock_vco);
 +	if (!new_rate)
 +		return NOTIFY_DONE;
 +
@@ -426,6 +428,7 @@ Subject: [PATCH] watchdog: add ZX279133 watchdog support
 +				     rate, ZX279133_WDT_INPUT_RATE);
 +
 +	wdt->count_rate = rate / ZX279133_WDT_DIVIDER;
++	wdt->base_count_rate = wdt->count_rate;
 +	if (!wdt->count_rate || rate % ZX279133_WDT_DIVIDER)
 +		return dev_err_probe(dev, -EINVAL,
 +				     "invalid watchdog clock rate %lu\n", rate);

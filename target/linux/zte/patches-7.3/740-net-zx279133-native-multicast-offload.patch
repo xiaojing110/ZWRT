@@ -1930,7 +1930,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
  	 zx279133-wifi.o zx279133-woe.o zx279133-qca-woe.o \
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -1425,6 +1425,8 @@
+@@ -1426,6 +1426,8 @@
  	struct mutex np_ind_lock;
  	/* Atomic leaf lock + per-bit nesting refcounts for NPPT+0xb8 & PPS+0x1c */
  	spinlock_t gate_lock;
@@ -1941,7 +1941,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
  	/* Serializes read-modify-write of shared WANID table entries. */
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -1736,6 +1736,7 @@
+@@ -1739,6 +1739,7 @@
  	mutex_init(&eth->datapath_lock);
  	mutex_init(&eth->np_ind_lock);
  	spin_lock_init(&eth->gate_lock);
@@ -2051,7 +2051,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
  #include "zx279133-native.h"
  #include "zx279133-rx-hash.h"
  #include "zx279133-rx-hash-ipv6.h"
-@@ -2039,6 +2040,13 @@
+@@ -2040,6 +2041,13 @@
  }
  DEFINE_SHOW_ATTRIBUTE(zx279133_l2br_debug);
  
@@ -2065,7 +2065,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
  static void zx279133_wanid_debugfs_remove(void *data)
  {
  	debugfs_remove(data);
-@@ -2046,7 +2054,7 @@
+@@ -2047,7 +2055,7 @@
  
  int zx279133_wanid_debugfs_init(struct zx279133_eth *eth)
  {
@@ -2074,7 +2074,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
  	int ret;
  
  	dentry = debugfs_create_file("zx279133-wanid", 0400, NULL, eth,
-@@ -2066,9 +2074,17 @@
+@@ -2067,9 +2075,17 @@
  
  	l2_dentry = debugfs_create_file("zx279133-l2br", 0400, NULL, eth,
  					&zx279133_l2br_debug_fops);
@@ -2093,7 +2093,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
  }
  #endif
  
-@@ -3910,7 +3926,115 @@
+@@ -3911,7 +3927,115 @@
  	if (ret)
  		return ret;
  

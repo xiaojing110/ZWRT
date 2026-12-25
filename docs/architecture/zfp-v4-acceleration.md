@@ -53,7 +53,7 @@ ZWRT v4.0（`next` 主线）围绕 **L1 `nf_flow_table` → L2 `fnoffload.ko` �
 | **`zfp-pppoe`** / **`zfp-onu`** | Zone G (`5304..5315`) + Zone E1 (`8908..8943`) | PPPoE 与直连 ONU 光口硬件封解包、OMCI VLAN 翻译卸载及 `8` 槽 `SPA_ONU_MAC` 协同 | 全机型 / 直连光猫按需启用 |
 | **`zfp-x2g5`** | Zone G (`5324..5355`) + Zone E2A (`11124..11135`, `11164..11179`) | `ZX279201` 伴随桥 10GBASE-R `UNI57` 2.5G 网口硬件卸载（保留 `RXHASH` + SSCH Port 4 整形） | 仅 `ZX279201` 伴随桥机型启用；其余 `IDLE` |
 | **`zfp-l2b`** / **`zfp-l2b-epon`** / **`zfp-l2b-wifi`** | Zone G (`5356..5639`) + Zone E2A (`11100..11123`) | 纯二层透明光桥、LAN↔LAN、无标签 EPON 桥及有线↔无线二层单播硬件快转（含 STP 转发态防环守卫） | 按桥接拓扑动态加载；纯 L3 模式自动擦回 `IDLE` |
-| **`zfp-woe-mtk`** / **`zfp-woe-qca`** | Zone G (`5640..5715`) + Zone E2A (`10876..11099`) | 0-CPU WOE 无线硬件卸载互斥覆盖区：MT7916（`mt76` 16B 描述符）与 QCN9224/6224（`ath12k` 32B 描述符） | 按无线芯片互斥加载；`0-WOE` 无无线机型 0 槽 `IDLE` |
+| **`zfp-woe-mtk`** / **`zfp-woe-qca`** | Zone G (`5640..5715`) + Zone E2A (`10876..11099`) | 0-CPU WOE 无线硬件卸载互斥覆盖区：MT7916（`mt76` 16B 描述符）、QCN9224/6224（`ath12k` 32B 描述符）与 MT7993（`mt76` connac3 RXD，Variant C `d16c_*`：RX 位于 `5704..5705` + `10924..11005`，TX 沿用 MT7916 版本并将 `10897` 置为 NOP；WOE 开启时写入，关闭时 RX 槽恢复为 `IDLE`，`10897` 恢复为 MT7916 版本的指令） | 按无线芯片互斥加载；`0-WOE` 无无线机型 0 槽 `IDLE` |
 | **`zfp-tnl`** | Zone G (`5716..5723`) + Zone E2A (`11196..11199`) | 单/双通 `4in6`、`PPPoE+4in6` 与 `NAT66` 的 ZCAM 硬件内联封装 | `ZX279133` / `ZX279132` 默认启用 |
 | **`zfp-tnl-rss`** | Zone G (`5724..5747`) + Zone E2A (`11200..11315`) | 隧道封装流量（4in6 / 6in4 / GREv4/v6 等）内层五元组对称 RSS 分发 | `ZX279133` / `ZX279132` 默认启用 |
 | **`zfp-rss`** | Zone E1 (`8192..8907`, 716 槽) | 硬件接收流哈希分发（`RSS0/1/2`），多核反对称队列隔离并与 `zfp-tun` 分流队列协同 | `ZX279133` / `ZX279132` 默认启用 |

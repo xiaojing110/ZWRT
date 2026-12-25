@@ -176,7 +176,7 @@ function get_capabilities() {
 	const chip = read_calib_chip();
 	let sym10g = !!(dt_dir && stat(`${dt_dir}/zte,symmetric-10g-bosa`));
 	if (!sym10g && length(chip)) {
-		if (substr(chip, 0, 7) == 'GN28L98' || substr(chip, 0, 7) == 'HN28L99' || substr(chip, 0, 6) == 'UX3362')
+		if (substr(chip, 0, 7) == 'GN28L96' || substr(chip, 0, 7) == 'GN28L98' || substr(chip, 0, 7) == 'HN28L99' || substr(chip, 0, 6) == 'UX3362')
 			sym10g = true;
 	}
 
