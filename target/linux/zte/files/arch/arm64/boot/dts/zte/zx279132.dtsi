@@ -330,6 +330,18 @@
 				pins = "p1-0", "p1-1", "p1-2", "p1-3", "p1-4";
 			};
 
+			/* G7615 V1: SSP1 (spi1.0) drives the downlink FPGA config port. */
+			ssp1_pins: ssp1-pins {
+				function = "ssp1";
+				pins = "p1-6", "p1-7", "p1-8", "p1-9";
+			};
+
+			/* G7615 V1: p0-9/p0-10 as i2c1 for the downstream UX3326 BOSA. */
+			i2c1_pins: i2c1-pins {
+				function = "i2c1";
+				pins = "p0-9", "p0-10";
+			};
+
 			pcie0_pins: pcie0-pins {
 				function = "pcie0";
 				pins = "p4-2", "p4-3";
@@ -578,9 +590,10 @@
 		};
 
 		/*
-		 * i2c1 shares p0-9/p0-10 with PWM0/PWM1 (vcc0v8_a53 CPU Buck
-		 * feedback on ZX279132); keep disabled and never mux p0-9/p0-10
-		 * away from PWM on PWM-regulated ZX279132 boards.
+		 * i2c1 shares p0-9/p0-10 with PWM0/PWM1.  On ZX279132 the pins
+		 * must not be muxed to PWM (vcc0v8_a53 Buck feedback), but the
+		 * G7615 V1 board uses mux 0 (i2c1) for the downstream UX3326
+		 * BOSA @ 0x60; the pinctrl driver only allows mux 0 there.
 		 */
 		i2c1: i2c@14f04000 {
 			compatible = "zte,zx279133-i2c";
@@ -608,6 +621,18 @@
 			resets = <&lsp1_clk ZX279133_LSP1_RESET_SSP0>;
 			pinctrl-names = "default";
 			pinctrl-0 = <&ssp0_pins>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		ssp1: spi@14f06000 {
+			compatible = "zte,zx279133-ssp";
+			reg = <0x0 0x14f06000 0x0 0x1000>;
+			clocks = <&lsp1_clk ZX279133_LSP1_CLK_SSP1_PCLK>,
+				 <&lsp1_clk ZX279133_LSP1_CLK_SSP1_WCLK>;
+			clock-names = "pclk", "wclk";
+			resets = <&lsp1_clk ZX279133_LSP1_RESET_SSP1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";

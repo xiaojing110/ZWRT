@@ -1,0 +1,105 @@
+Subject: [PATCH] pinctrl: zx279133: zx279132: expose i2c1 (p0-9/p0-10) and ssp1 (p1-6..p1-9)
+
+---
+--- a/drivers/pinctrl/pinctrl-zx279133.c
++++ b/drivers/pinctrl/pinctrl-zx279133.c
+@@ -138,6 +138,16 @@
+ 	"p0-7", "p0-8",
+ };
+ 
++/* G7615 V1: p0-9/p0-10 are i2c1 (downstream UX3326 BOSA @ 0x60). */
++static const char * const zx279132_i2c1_groups[] = {
++	"p0-9", "p0-10",
++};
++
++/* G7615 V1: ssp1 (spi1.0, 14f06000) drives the downlink FPGA config. */
++static const char * const zx279132_ssp1_groups[] = {
++	"p1-6", "p1-7", "p1-8", "p1-9",
++};
++
+ static const char * const zx279132_pon_ben_groups[] = { "p2-3" };
+ static const char * const zx279132_mdio0_groups[] = { "p2-16", "p2-17" };
+ static const char * const zx279132_pcie1_groups[] = { "p4-6", "p4-7" };
+@@ -155,6 +165,7 @@
+ 	ZX279133_MUX_PCIE1,
+ 	ZX279133_MUX_PCIE2,
+ 	ZX279133_MUX_SSP0,
++	ZX279133_MUX_SSP1,
+ };
+ 
+ static const struct pinfunction zx279133_functions[] = {
+@@ -182,6 +193,7 @@
+ 			    ARRAY_SIZE(zx279133_pcie2_groups)),
+ 	PINCTRL_PINFUNCTION("ssp0", zx279133_ssp0_groups,
+ 			    ARRAY_SIZE(zx279133_ssp0_groups)),
++	PINCTRL_PINFUNCTION("ssp1", NULL, 0),
+ };
+ 
+ static const struct pinfunction zx279132_functions[] = {
+@@ -193,7 +205,8 @@
+ 			    ARRAY_SIZE(zx279132_pwm_groups)),
+ 	PINCTRL_PINFUNCTION("i2c0", zx279132_i2c0_groups,
+ 			    ARRAY_SIZE(zx279132_i2c0_groups)),
+-	PINCTRL_PINFUNCTION("i2c1", NULL, 0),
++	PINCTRL_PINFUNCTION("i2c1", zx279132_i2c1_groups,
++			    ARRAY_SIZE(zx279132_i2c1_groups)),
+ 	PINCTRL_PINFUNCTION("pon_ben", zx279132_pon_ben_groups,
+ 			    ARRAY_SIZE(zx279132_pon_ben_groups)),
+ 	PINCTRL_PINFUNCTION("mdio0", zx279132_mdio0_groups,
+@@ -208,6 +221,8 @@
+ 			    ARRAY_SIZE(zx279133_pcie2_groups)),
+ 	PINCTRL_PINFUNCTION("ssp0", zx279133_ssp0_groups,
+ 			    ARRAY_SIZE(zx279133_ssp0_groups)),
++	PINCTRL_PINFUNCTION("ssp1", zx279132_ssp1_groups,
++			    ARRAY_SIZE(zx279132_ssp1_groups)),
+ };
+ 
+ static const struct zx279133_mux_range zx279133_mux_ranges[][ZX279133_MAX_MUX_RANGES] = {
+@@ -352,8 +367,12 @@
+ 	if (pin >= pinctrl->soc->npins)
+ 		return -EINVAL;
+ 
+-	/* Hard-lock ZX279132 p0-9/p0-10 CPU Buck PWM feedback pins. */
+-	if (pinctrl->soc->is_zx279132 && (pin == 9 || pin == 10))
++	/*
++	 * ZX279132 p0-9/p0-10 are the vcc0v8_a53 Buck PWM feedback pins when
++	 * muxed to PWM (mux 1).  mux 0 is the i2c1 function used by the
++	 * G7615 V1 downstream UX3326 BOSA; keep every other function locked.
++	 */
++	if (pinctrl->soc->is_zx279132 && (pin == 9 || pin == 10) && mux != 0)
+ 		return -EPERM;
+ 
+ 	data = &pinctrl->pin_data[pin];
+@@ -406,7 +425,8 @@
+ 			return -EINVAL;
+ 		return zx279133_set_pin_mux(pctldev, group, 0);
+ 	case ZX279133_MUX_I2C1:
+-		if (is_132 || (group != 8 && group != 9))
++		if (is_132 ? (group != 9 && group != 10) :
++			     (group != 8 && group != 9))
+ 			return -EINVAL;
+ 		return zx279133_set_pin_mux(pctldev, group, 0);
+ 	case ZX279133_MUX_PON_BEN:
+@@ -437,6 +457,10 @@
+ 		return zx279133_set_pin_mux(pctldev, group, 0);
+ 	case ZX279133_MUX_SSP0:
+ 		if (group < 15 || group > 19)
++			return -EINVAL;
++		return zx279133_set_pin_mux(pctldev, group, 0);
++	case ZX279133_MUX_SSP1:
++		if (!is_132 || group < 21 || group > 24)
+ 			return -EINVAL;
+ 		return zx279133_set_pin_mux(pctldev, group, 0);
+ 	default:
+
+--- a/Documentation/devicetree/bindings/pinctrl/zte,zx279133-pinctrl.yaml
++++ b/Documentation/devicetree/bindings/pinctrl/zte,zx279133-pinctrl.yaml
+@@ -36,7 +36,7 @@
+ 
+     properties:
+       function:
+-        enum: [gpio, i2c0, i2c1, mdio0, mdio1, pcie0, pcie1, pcie2, pon_ben, pwm, spifc, ssp0]
++        enum: [gpio, i2c0, i2c1, mdio0, mdio1, pcie0, pcie1, pcie2, pon_ben, pwm, spifc, ssp0, ssp1]
+ 
+       pins:
+         minItems: 1

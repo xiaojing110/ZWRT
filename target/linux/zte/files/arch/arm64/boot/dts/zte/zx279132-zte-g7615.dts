@@ -29,7 +29,8 @@
  *              3x 1GbE   Internal GE PHYs 0xb..0xd (@ MDIO0 -> SMAC1..3 -> lan2..lan4)
  *  - Optical:  Multi-protocol (XG-PON / GPON / XGS-PON / 1G-EPON / 10G-EPON) &
  *              multi-BOSA adaptive optical interface on hardware &i2c0 (p0-7/p0-8;
- *              &i2c1 on p0-9/p0-10 is permanently locked for A53 Vcore Buck PWM),
+ *              &i2c1 on p0-9/p0-10 is mux 0 = i2c1 for the downstream UX3326
+ *              BOSA @ 0x60; PWM mux on those pins stays locked),
  *              txp-gpios = gpio2.2 (active-low), opsd-gpios = gpio2.1 (active-low),
  *              pon_ben = p2-3
  *  - USB:      Dual non-coherent USB 3.0 xHCI (&usb2 @ 0x15008000 + &usb3 @ 0x15010000)
@@ -191,6 +192,26 @@
 
 &i2c0 {
 	status = "okay";
+};
+
+/* G7615 V1: p0-9/p0-10 as i2c1 for the downstream UX3326 BOSA (0x60). */
+&i2c1 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c1_pins>;
+};
+
+/* G7615 V1: SSP1 (spi1.0) is wired to the downlink FPGA config port. */
+&ssp1 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&ssp1_pins>;
+
+	fpga: spidev@0 {
+		compatible = "rohm,dh2228fv";
+		reg = <0>;
+		spi-max-frequency = <8000000>;
+	};
 };
 
 &usb2 {

@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+
+START=95
+STOP=10
+
+start() {
+	[ -x /usr/sbin/g7615-fttr-load ] || return 0
+	[ "$(uci -q get zte_fttr_g7615.global.enabled)" = "0" ] && return 0
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "zte,g7615" ] || return 0
+	/usr/sbin/g7615-fttr-load -q
+}
+
+boot() {
+	start
+}
