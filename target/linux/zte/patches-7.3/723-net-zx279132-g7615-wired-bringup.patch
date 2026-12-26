@@ -700,7 +700,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  	struct clk_hw cpu_pll_hw;
  	struct clk_init_data cpu_pll_init;
  	struct clk_mux a53_mux;
-@@ -681,6 +723,14 @@
+@@ -684,6 +726,14 @@
  	int ret;
  
  	zx279133_cpu_pll_transition_lock();
@@ -715,7 +715,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  	ret = clk_mux_ops.set_parent(hw, index);
  	zx279133_cpu_pll_transition_unlock();
  
-@@ -750,7 +800,7 @@
+@@ -753,7 +803,7 @@
   */
  #define ZX279132_CPU_PLL_ENABLE		BIT(28)	/* CONFIG1 active-high EN */
  #define ZX279132_CPU_PLL_LOCK		BIT(30)	/* CONFIG0 LOCK */
@@ -724,7 +724,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  
  static const struct zx279133_cpu_pll_rate zx279132_cpu_pll_rates[] = {
  	{ 1800000000UL, 0x00102411U, 0x0f000000U },	/* 900 MHz */
-@@ -759,6 +809,7 @@
+@@ -762,6 +812,7 @@
  	{ 2600000000UL, 0x00103411U, 0x0f000000U },	/* 1300 MHz */
  	{ 2800000000UL, 0x00103811U, 0x0f000000U },	/* 1400 MHz (overclock) */
  	{ 3000000000UL, 0x00103c11U, 0x0f000000U },	/* 1500 MHz (overclock) */
@@ -732,7 +732,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  };
  
  static unsigned long zx279132_cpu_pll_recalc_rate(struct clk_hw *hw,
-@@ -895,6 +946,793 @@
+@@ -898,6 +949,793 @@
  	.determine_rate = zx279132_cpu_pll_determine_rate,
  	.set_rate = zx279132_cpu_pll_set_rate,
  };
@@ -1526,7 +1526,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  
  static int zx279133_topcrm_clk_probe(struct platform_device *pdev)
  {
-@@ -1239,9 +2077,15 @@
+@@ -1242,9 +2080,15 @@
  								 &zx279133_topcrm_lock);
  		} else {
  			struct clk_hw *parent = priv->parents[desc->parent];
@@ -1543,7 +1543,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  								 reg, desc->bit_idx, 0,
  								 &zx279133_topcrm_lock);
  		}
-@@ -1306,6 +2150,26 @@
+@@ -1309,6 +2153,26 @@
  	if (ret)
  		return dev_err_probe(dev, ret,
  				     "failed to register clock provider\n");
