@@ -848,7 +848,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 +	val = 0;
 +	regmap_read_poll_timeout(map, ZX201_INNERPORT_STATUS, val,
 +				 val & ZX201_INNERPORT_XMAC3_LINK,
-+				 1000, 100000);
++				 2000, 2000000);
 +	if (!(val & ZX201_INNERPORT_XMAC3_LINK)) {
 +		regmap_clear_bits(map, ZX201_RJ45_UNI_CTRL, BIT(0));
 +		usleep_range(200, 250);
@@ -863,7 +863,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 +		val = 0;
 +		regmap_read_poll_timeout(map, ZX201_INNERPORT_STATUS, val,
 +					 val & ZX201_INNERPORT_XMAC3_LINK,
-+					 1000, 150000);
++					 2000, 2000000);
 +	}
 +	if (!(val & ZX201_INNERPORT_XMAC3_LINK)) {
 +		unsigned int pll = 0, bmcr = 0, bmsr = 0, dig1 = 0;
@@ -917,6 +917,9 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 +	if (zx201_phy_is_realtek_2g5(phydev))
 +		return false;
 +	if ((id & ZX201_PHY_ID_YT8821_MASK) == ZX201_PHY_ID_YT8821)
++		return false;
++	/* JLSemi JL4201 (0x937c:0x4050): rate-matching 2.5G C45 PHY */
++	if ((id & 0xfffffff0U) == 0x937c4050U)
 +		return false;
 +	return true;
 +}

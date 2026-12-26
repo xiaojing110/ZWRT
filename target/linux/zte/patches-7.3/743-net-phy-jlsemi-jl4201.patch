@@ -1,0 +1,86 @@
+From: ZWRT Maintainers <zwrt@localhost>
+Subject: [PATCH] net: phy: add JLSemi JL4201 2.5G C45 PHY driver
+
+G100L-17N5 lan1 is a JLSemi JL4201 (Clause 45, PMAPMD device id
+0x937c:0x4050) behind the ZX279201 companion XMAC3 in 2500BASE-X mode.
+It was previously claimed by the generic C45 driver (phy_id 0), so the
+PHY was never identified and no rate-matching/2500BASE-X handling was
+applied.
+
+Add a minimal C45 driver: identify the part, advertise 10/100/1000/2500
+copper modes with AN enabled, and report link through the standard
+genphy_c45 helpers.
+
+---
+--- a/drivers/net/phy/Kconfig
++++ b/drivers/net/phy/Kconfig
+@@ -484,6 +484,13 @@
+ 	help
+ 	  Currently supports the vsc8244
+ 
++config JLSEMI_PHY
++	tristate "JLSemi JL4201 2.5G PHY"
++	help
++	  Support the JLSemi JL4201 multi-gigabit Ethernet PHY.  Clause 45
++	  only (PMAPMD device id 0x937c:0x4050), 10/100/1000/2500BASE-T
++	  copper with a 2500BASE-X / SGMII host interface.
++
+ config ZX279051_PHY
+ 	tristate "ZTE ZX279051 PHY"
+ 	help
+--- a/drivers/net/phy/Makefile
++++ b/drivers/net/phy/Makefile
+@@ -102,4 +102,5 @@
+ obj-$(CONFIG_TERANETICS_PHY)	+= teranetics.o
+ obj-$(CONFIG_VITESSE_PHY)	+= vitesse.o
+ obj-$(CONFIG_XILINX_GMII2RGMII) += xilinx_gmii2rgmii.o
++obj-$(CONFIG_JLSEMI_PHY)	+= jlsemi.o
+ obj-$(CONFIG_ZX279051_PHY)	+= zx279051.o
+--- /dev/null
++++ b/drivers/net/phy/jlsemi.c
+@@ -0,0 +1,45 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * JLSemi JL4201 2.5G Ethernet PHY (Clause 45)
++ *
++ * PMAPMD device id: 0x937c:0x4050.  Copper 10/100/1000/2500BASE-T,
++ * host interface 2500BASE-X (rate-matching) / SGMII.
++ */
++
++#include <linux/phy.h>
++#include <linux/module.h>
++
++#define PHY_ID_JL4201		0x937c4050
++#define PHY_ID_JL4201_MASK	0xfffffff0
++
++static int jl4201_config_init(struct phy_device *phydev)
++{
++	/* Generic C45 PMA/PMD bring-up; the 2500BASE-X host side is fixed by
++	 * the ZX279201 companion XMAC3 and does not need SGMII CL37 AN.
++	 */
++	return 0;
++}
++
++static struct phy_driver jlsemi_drivers[] = {
++	{
++		.phy_id		= PHY_ID_JL4201,
++		.phy_id_mask	= PHY_ID_JL4201_MASK,
++		.name		= "JLSemi JL4201",
++		.config_init	= jl4201_config_init,
++		.config_aneg	= genphy_c45_config_aneg,
++		.read_status	= genphy_c45_read_status,
++		.get_features	= genphy_c45_pma_read_abilities,
++		.suspend	= genphy_c45_pma_suspend,
++		.resume		= genphy_c45_pma_resume,
++	},
++};
++module_phy_driver(jlsemi_drivers);
++
++static const struct mdio_device_id __maybe_unused jlsemi_tbl[] = {
++	{ PHY_ID_JL4201, PHY_ID_JL4201_MASK },
++	{ }
++};
++MODULE_DEVICE_TABLE(mdio, jlsemi_tbl);
++
++MODULE_DESCRIPTION("JLSemi JL4201 2.5G PHY driver");
++MODULE_LICENSE("GPL");
