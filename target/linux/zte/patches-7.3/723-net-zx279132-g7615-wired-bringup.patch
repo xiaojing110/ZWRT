@@ -504,7 +504,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  		writel(value & ~ZX279133_XMAC_HALF_DUPLEX,
  		       xmac + ZX279133_XMAC_DUPLEX);
 -	writel(0x3e800086 | ZX279133_XMAC_RX_IPC,
-+	writel(eth->is_zx279132 ? 0x3e800086U : (0x3e800086U | ZX279133_XMAC_RX_IPC),
++	writel(eth->is_zx279132 ? 0x3e800086U : (0x3e8000c6U | ZX279133_XMAC_RX_IPC),
  	       xmac + ZX279133_XMAC_RX_CTRL);
  	writel(0x80000001, xmac + ZX279133_XMAC_FRAME_CFG);
  	writel(2, xmac + ZX279133_XMAC_MODE_CFG);

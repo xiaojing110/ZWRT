@@ -377,7 +377,7 @@ no dedicated PHY reset GPIO, Issue #105):
  }
  
  static int zx279133_mac_finish(struct phylink_config *config,
-@@ -840,33 +857,33 @@
+@@ -840,33 +857,32 @@
  	writel(val & ~BIT(18), runt_reg);
  
  	/* Disable SOPC auto gate (0x00b8 BIT(4) = 0) */
@@ -426,7 +426,6 @@ no dedicated PHY reset GPIO, Issue #105):
 +		/* Vendor sub-register initialization from nppt_smac_init(0xda1c) */
 +		writel(0x00003fff, smac + 0x0004);
 +		writel(0x80000001, smac + 0x0008);
-+		writel(0xffff0006, smac + 0x0018);
 +		writel(0x00011200, smac + 0x00e0);
 +		writel(readl(smac + 0x0b00) | BIT(9), smac + 0x0b00);
 +		writel(readl(smac + 0x0d00) | BIT(1), smac + 0x0d00);
@@ -438,7 +437,7 @@ no dedicated PHY reset GPIO, Issue #105):
  }
  
  void zx279133_smac_link_up(struct zx279133_eth *eth, unsigned int smac_idx,
-@@ -874,13 +891,12 @@
+@@ -874,13 +890,12 @@
  {
  	void __iomem *smac = eth->base + ZX279133_SMAC_BASE(smac_idx);
  	u32 conf = 0x00fa2203; /* Includes RX_EN (BIT 0) | TX_EN (BIT 1) */
@@ -454,7 +453,7 @@ no dedicated PHY reset GPIO, Issue #105):
  
  	/*
  	 * Vendor nppt_smac_config_speed_duplex(0xd330):
-@@ -923,8 +939,7 @@
+@@ -923,8 +938,7 @@
  	writel(1, eth->base + ZX279133_SMAC_SOPC_SEND_ENABLE(smac_idx));
  
  	/* Re-enable SOPC auto gate */

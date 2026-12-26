@@ -8,7 +8,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
 
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-mcast.h
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,54 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +#ifndef _ZX279133_MCAST_H
 +#define _ZX279133_MCAST_H
@@ -24,6 +24,8 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
 +struct zx279133_mcast_manager;
 +
 +#define ZX279133_MCAST_MAX_GROUPS	64U
++/* MDB entries read per bridge, before link-local and control groups are dropped */
++#define ZX279133_MCAST_MDB_ENTRIES	256U
 +#define ZX279133_MCAST_MAX_PORTS	16U
 +#define ZX279133_MCAST_GROUP_BASE	1024U
 +#define ZX279133_MCAST_GROUP_STRIDE	ZX279133_MCAST_MAX_PORTS
@@ -1254,7 +1256,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
 +	ingress_is_pon = mc_wan_cnt == 1 ? mc_wan_is_pon : uc_wan_is_pon;
 +	unfiltered_in_vid = mc_wan_cnt == 1 ? mc_wan_vid : uc_wan_vid;
 +
-+	snap_cnt = br_mdb_snapshot(br, snap, ZX279133_MCAST_MAX_GROUPS);
++	snap_cnt = br_mdb_snapshot(br, snap, ZX279133_MCAST_MDB_ENTRIES);
 +	if (snap_cnt <= 0)
 +		return;
 +
@@ -1560,7 +1562,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
 +	if (enabled) {
 +		desired = kvcalloc(ZX279133_MCAST_MAX_GROUPS, sizeof(*desired),
 +				   GFP_KERNEL);
-+		snap = kvcalloc(ZX279133_MCAST_MAX_GROUPS, sizeof(*snap),
++		snap = kvcalloc(ZX279133_MCAST_MDB_ENTRIES, sizeof(*snap),
 +				GFP_KERNEL);
 +		if (!desired || !snap)
 +			goto out_free;
@@ -1930,7 +1932,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
  	 zx279133-wifi.o zx279133-woe.o zx279133-qca-woe.o \
 --- a/drivers/net/ethernet/zte/zx279133.h
 +++ b/drivers/net/ethernet/zte/zx279133.h
-@@ -1426,6 +1426,8 @@
+@@ -1431,6 +1431,8 @@
  	struct mutex np_ind_lock;
  	/* Atomic leaf lock + per-bit nesting refcounts for NPPT+0xb8 & PPS+0x1c */
  	spinlock_t gate_lock;
@@ -1941,7 +1943,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
  	/* Serializes read-modify-write of shared WANID table entries. */
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -1739,6 +1739,7 @@
+@@ -1742,6 +1742,7 @@
  	mutex_init(&eth->datapath_lock);
  	mutex_init(&eth->np_ind_lock);
  	spin_lock_init(&eth->gate_lock);
@@ -2051,7 +2053,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
  #include "zx279133-native.h"
  #include "zx279133-rx-hash.h"
  #include "zx279133-rx-hash-ipv6.h"
-@@ -2040,6 +2041,13 @@
+@@ -2069,6 +2070,13 @@
  }
  DEFINE_SHOW_ATTRIBUTE(zx279133_l2br_debug);
  
@@ -2065,7 +2067,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
  static void zx279133_wanid_debugfs_remove(void *data)
  {
  	debugfs_remove(data);
-@@ -2047,7 +2055,7 @@
+@@ -2076,7 +2084,7 @@
  
  int zx279133_wanid_debugfs_init(struct zx279133_eth *eth)
  {
@@ -2074,7 +2076,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
  	int ret;
  
  	dentry = debugfs_create_file("zx279133-wanid", 0400, NULL, eth,
-@@ -2067,9 +2075,17 @@
+@@ -2096,9 +2104,17 @@
  
  	l2_dentry = debugfs_create_file("zx279133-l2br", 0400, NULL, eth,
  					&zx279133_l2br_debug_fops);
@@ -2093,7 +2095,7 @@ generalized ZCAM key allocation (<= 48B) and zcam_lock serialization.
  }
  #endif
  
-@@ -3911,7 +3927,115 @@
+@@ -3940,7 +3956,115 @@
  	if (ret)
  		return ret;
  

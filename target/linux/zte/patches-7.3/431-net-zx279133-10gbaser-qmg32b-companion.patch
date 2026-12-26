@@ -665,7 +665,29 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  
  	if (lan_source)
  		return port == ZX279133_LAN_TX_PORT ||
-@@ -834,6 +835,10 @@
+@@ -504,6 +505,21 @@
+ 	dma_sync_single_range_for_device(eth->dev, dma,
+ 					 ZX279133_IDM_RX_PAYLOAD_OFFSET, len,
+ 					 DMA_BIDIRECTIONAL);
++}
++
++/*
++ * Whether a MAC with receive checksum checking on took the frame in. ZX279132
++ * disables XMAC_RX_IPC altogether; on multi-port ZX279133 boards only the XMAC
++ * checks RX checksums, and only without a ZX279201 private companion tag (GE
++ * SMACs and PON let corrupt L4 checksums through).
++ */
++static bool zx279133_idm_rx_mac_checked(struct zx279133_eth *eth, u32 word1)
++{
++	if (eth->is_zx279132)
++		return false;
++	return !eth->multi_port_mode ||
++	       (!eth->zx201_tagging &&
++		((word1 >> 16) & 0x3f) == eth->primary_hw_port);
+ }
+ 
+ /* XMAC IPC rejects checksum errors before IDM. Its protocol metadata alone
+@@ -834,6 +850,10 @@
  		u8 source_port = (word1 >> 16) & 0x3f;
  		u16 eth_proto;
  
@@ -676,7 +698,18 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  		if ((source_port == 0) || source_port >= 32 ||
  		    !(ctx->lan_port_mask & BIT(source_port)) ||
  		    zx279133_is_pon_hw_port(eth, source_port) ||
-@@ -1306,7 +1311,8 @@
+@@ -1119,8 +1139,8 @@
+ 	xdp_init_buff(&xdp, ZX279133_RX_PAGE_SIZE,
+ 		      &eth->xdp_rxq[(queue & 7) >> 2]);
+ 	xdp_prepare_buff(&xdp, hard_start, headroom, ip_len, true);
+-	if (csum_valid &&
+-	    (((wifi_vport ? eth->ndev : rx_ndev)->features) & NETIF_F_RXCSUM)) {
++	if (csum_valid && !wifi_vport && zx279133_idm_rx_mac_checked(eth, word1) &&
++	    (rx_ndev->features & NETIF_F_RXCSUM)) {
+ 		xdp.data_meta = xdp.data - sizeof(u32);
+ 		put_unaligned(TUN_XDP_META_CSUM_VALID_MAGIC,
+ 			      (u32 *)xdp.data_meta);
+@@ -1306,7 +1326,8 @@
  				is_short_wifi_trap = true;
  		}
  		if ((!is_short_wifi_trap && len < ETH_HLEN) ||
@@ -686,7 +719,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  			zx279133_stats_rx_error(eth, ndev);
  			zx279133_stats_rx_length_error(eth, ndev);
  			goto reuse_buffer;
-@@ -1670,6 +1676,8 @@
+@@ -1670,6 +1691,8 @@
  				}
  			}
  
@@ -695,7 +728,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  			if (source_port >= ZX279133_WIFI_VPORT_BASE &&
  			    source_port <= ZX279133_WIFI_VPORT_MAX) {
  				rx_ndev = zx279133_wifi_vport_ndev_rcu(
-@@ -1681,8 +1689,43 @@
+@@ -1681,8 +1704,43 @@
  				skb->zte_wifi_punted = 1;
  				zx279133_wifi_note_punt(eth, source_port);
  			} else if (eth->multi_port_mode) {
@@ -740,17 +773,18 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  				} else if (source_port == 4) {
  					rx_ndev = eth->phys_ports[0].ndev;
  				} else if (source_port == 3) {
-@@ -1728,7 +1771,8 @@
+@@ -1728,7 +1786,9 @@
  					zx279133_idm_rx_prepare_dsa(skb, word1);
  				}
  			}
 -			if (!xdp_ran && (rx_ndev->features & NETIF_F_RXCSUM) &&
 +			if (!xdp_ran && !zx201_sw_stripped &&
 +			    (rx_ndev->features & NETIF_F_RXCSUM) &&
++			    zx279133_idm_rx_mac_checked(eth, word1) &&
  			    zx279133_idm_rx_parsed(eth, word1, lan_source) &&
  			    zx279133_idm_rx_l4_valid(skb)) {
  				skb->ip_summed = CHECKSUM_UNNECESSARY;
-@@ -1737,7 +1781,7 @@
+@@ -1737,7 +1797,7 @@
  			/* The terminal PPU program marks only parsed transport tuples.
  			 * XDP may have changed that tuple before XDP_PASS delivery.
  			 */
@@ -759,7 +793,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  				u32 meta3 = le32_to_cpu(READ_ONCE(desc->metadata[3]));
  				bool l4_valid = zx279133_idm_rx_l4_valid(skb);
  				bool esp_valid = !l4_valid &&
-@@ -2536,6 +2580,7 @@
+@@ -2536,6 +2596,7 @@
  	if (!READ_ONCE(eth->tx_stopping) &&
  	    tx->pending < ZX279133_IDM_TX_DEPTH - 1) {
  		struct net_device *pon = READ_ONCE(eth->pon_ndev);
@@ -767,7 +801,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  		int p;
  
  		if (__netif_subqueue_stopped(eth->ndev, queue))
-@@ -2549,6 +2594,13 @@
+@@ -2549,6 +2610,13 @@
  		if (pon && queue < pon->num_tx_queues && netif_running(pon) &&
  		    __netif_subqueue_stopped(pon, queue))
  			netif_wake_subqueue(pon, queue);

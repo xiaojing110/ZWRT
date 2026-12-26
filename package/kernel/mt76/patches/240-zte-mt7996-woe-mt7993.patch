@@ -2719,7 +2719,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  static inline bool mt76_zte_woe_active(const struct mt76_dev *dev)
 --- a/mt7915/zte_woe.c
 +++ b/mt7915/zte_woe.c
-@@ -1318,23 +1318,6 @@ static bool mt7915_woe_op_tx_sync_idx(struct mt76_dev *mdev,
+@@ -1329,23 +1329,6 @@ static bool mt7915_woe_op_tx_sync_idx(struct mt76_dev *mdev,
  	return true;
  }
  
@@ -2743,7 +2743,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  static bool mt7915_woe_op_tx_has_space(struct mt76_dev *mdev,
  				       struct mt76_queue *q,
  				       const struct sk_buff *skb,
-@@ -1348,7 +1331,7 @@ static bool mt7915_woe_op_tx_has_space(struct mt76_dev *mdev,
+@@ -1359,7 +1342,7 @@ static bool mt7915_woe_op_tx_has_space(struct mt76_dev *mdev,
  	if (!b)
  		return true;
  
@@ -2752,7 +2752,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  	need = is_vip ? 0U :
  	       (READ_ONCE(b->non_vip_throttled) ?
  		MT7915_ZTE_WOE_NON_VIP_WAKE : MT7915_ZTE_WOE_VIP_RESERVE);
-@@ -1509,7 +1492,7 @@ static bool mt7915_woe_tx_is_vip(const struct mt76_txwi_cache *t)
+@@ -1520,7 +1503,7 @@ static bool mt7915_woe_tx_is_vip(const struct mt76_txwi_cache *t)
  {
  	if (!t || !t->skb)
  		return true;

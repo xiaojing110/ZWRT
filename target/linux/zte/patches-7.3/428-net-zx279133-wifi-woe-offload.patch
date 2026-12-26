@@ -1042,7 +1042,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +#endif /* _ZX279133_WIFI_H */
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-wifi.c
-@@ -0,0 +1,3718 @@
+@@ -0,0 +1,3724 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279133 / ZX279132 unified WLAN vport & WLTBL hardware offload manager
@@ -2452,6 +2452,12 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +		}
 +	}
 +
++	/* The bridge still reports the port it lets go after NETDEV_UNREGISTER */
++	if (!slot && dev->reg_state > NETREG_REGISTERED) {
++		mutex_unlock(&zx279133_wifi_reg_lock);
++		return -ENODEV;
++	}
++
 +	if (!slot) {
 +		want_parity = band_idx & 1U;
 +		for (i = 0; i < ZX279133_WIFI_VPORT_COUNT; i++) {
@@ -2990,7 +2996,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 + *   bytes[25..30] = 6B MAC reversed LSB-first ({mac[5]..mac[0]})
 + *   bytes[21..24] = r44 LE: dl_plcr_en[26] | dl_plcr_bucket[25:19] |
 + *                   wcid[18:8] | vport[7:2] (HW sets BIT(31)=1 on hit)
-+ *   bytes[17..20] = r45 LE: tid_addr[31:16] | wifi_bss_idx[7:0]
++ *   bytes[17..20] = r45 LE: tid_addr[31:16] | bss_idx[15:8] | ul_plcr[7:0]
 + *   bytes[9..16]  = r46, r47 (0)
 + */
 +static void zx279133_wifi_staid_zcam_build(u32 words[8], const u8 *mac,
@@ -3001,7 +3007,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +	u8 *bytes = (u8 *)words;
 +	u32 r44 = (((u32)(wcid & 0x7ffU)) << 8) |
 +		  (((u32)(vport & 0x3fU)) << 2);
-+	u32 r45 = (((u32)tid_addr) << 16) | (u32)bss_idx;
++	u32 r45 = (((u32)tid_addr) << 16) | (((u32)bss_idx) << 8);
 +
 +	if (dl_plcr_en)
 +		r44 |= BIT(26) | (((u32)(dl_plcr_bucket & 0x7fU)) << 19);

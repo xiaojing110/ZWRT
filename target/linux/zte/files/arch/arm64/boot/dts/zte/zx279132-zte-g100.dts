@@ -334,11 +334,45 @@
 		output-high;
 		line-name = "pon-vcct-ctrl-sfp";
 	};
+
+	/*
+	 * FPGA_CFG_PROG_B (GPIO 63 = gpio3.15): active-low SRAM FPGA program
+	 * clear held low while downstream FTTR FPGA is unused.
+	 */
+	fpga-prog-b-hog {
+		gpio-hog;
+		gpios = <15 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "fpga-cfg-prog-b";
+	};
 };
 
 &gpio4 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&lanled_gpio_pins>;
+
+	/*
+	 * SLIC_RST (GPIO 65 = gpio4.1): active-low reset for the two onboard
+	 * Si32260 dual-FXS ProSLIC chips; holding RSTB low shuts down all 4
+	 * integrated high-voltage DC-DC converters (IVBAT = 0 mA).
+	 */
+	slic-reset-hog {
+		gpio-hog;
+		gpios = <1 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "slic-reset";
+	};
+
+	/*
+	 * FPGA_RST_N (GPIO 66 = gpio4.2): active-low reset for the downstream
+	 * FTTR SRAM FPGA held low while unused.
+	 */
+	fpga-reset-hog {
+		gpio-hog;
+		gpios = <2 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "fpga-reset";
+	};
 
 	/* WIFI_3DOT3V (GPIO 69 = gpio4.5): powered off while Wi-Fi is disabled. */
 	wifi-3v3-hog {

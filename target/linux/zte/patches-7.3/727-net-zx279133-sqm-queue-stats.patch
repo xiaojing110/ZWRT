@@ -909,7 +909,7 @@
  		if (++sqm->plcr_gen == 0)
 --- a/include/net/netfilter/nf_flow_table.h
 +++ b/include/net/netfilter/nf_flow_table.h
-@@ -607,6 +607,9 @@
+@@ -609,6 +609,9 @@
  			    enum flow_offload_tuple_dir dir, u32 path[4]);
  void nf_flow_sqm_account_scope(struct net *net, const u32 path[4],
  			       u64 pkts, u64 bytes);
@@ -919,7 +919,7 @@
  u8 nf_flow_sqm_stats_tag(struct net *net, const struct flow_offload *flow);
  u32 nf_flow_sqm_qos_token(struct net *net, const struct flow_offload *flow);
  bool nf_flow_sqm_should_teardown(struct net *net, struct flow_offload *flow);
-@@ -911,6 +914,11 @@
+@@ -913,6 +916,11 @@
  					  u32 path[4]) {}
  static inline void nf_flow_sqm_account_scope(struct net *n, const u32 path[4],
  					     u64 p, u64 b) {}

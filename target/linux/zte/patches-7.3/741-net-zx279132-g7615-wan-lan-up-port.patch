@@ -188,7 +188,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  #define ZX279133_MCODE_TAG_PKT_TYPE	0xbdbdbdbd
  #define ZX279133_MCODE_TAG_DUP		0xcccccccc
  #define ZX279133_MCODE_TAG_SKIP		0xdddddddd
-@@ -945,6 +1026,18 @@
+@@ -949,6 +1030,18 @@
  	__le32 metadata[6];
  };
  
@@ -207,7 +207,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  struct zx279133_tx_slot {
  	struct sk_buff *skb;
  	struct xdp_frame *xdpf;
-@@ -1033,6 +1126,41 @@
+@@ -1037,6 +1130,41 @@
  	u64_stats_t rx_tun_bypass_hits;
  	u64_stats_t rx_tun_classify_hits;
  	u64_stats_t rx_tun_classify_rejects;
@@ -249,7 +249,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  };
  
  struct zx279133_tun_port_range {
-@@ -1049,12 +1177,17 @@
+@@ -1053,12 +1181,17 @@
  
  struct zx279133_tun_ctx {
  	u32 ctx_id;
@@ -268,7 +268,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	bool tcp_bypass_all;
  	u8 dsa_vport_mask;
  	u64 lan_port_mask;
-@@ -1064,6 +1197,8 @@
+@@ -1068,6 +1201,8 @@
  	__be32 fakeip4_mask_be;
  	__be64 fakeip6_net_hi_be;
  	__be64 fakeip6_mask_hi_be;
@@ -277,7 +277,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	u8 lan_gw_mac[ETH_ALEN];
  	u8 v4_plen, v6_plen;
  	u16 lan_vid;
-@@ -1083,16 +1218,24 @@
+@@ -1087,16 +1222,24 @@
  struct zx279133_tun_cfg {
  	char tun_name[IFNAMSIZ];
  	char lan_name[IFNAMSIZ];
@@ -302,7 +302,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	u8 bypass_port_cnt;
  	u8 bypass_ip_cnt;
  	u8 bypass_mac_cnt;
-@@ -1188,6 +1331,26 @@
+@@ -1192,6 +1335,26 @@
  	unsigned long stamp;
  };
  
@@ -329,7 +329,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  struct zx279133_phys_port {
  	struct net_device *ndev;
  	struct zx279133_netdev_stats stats;
-@@ -1207,6 +1370,17 @@
+@@ -1212,6 +1375,17 @@
  	ZX279133_XMAC_STATS,
  };
  
@@ -347,7 +347,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  struct zx279133_eth {
  	struct device *dev;
  	struct net_device *ndev;
-@@ -1236,9 +1410,20 @@
+@@ -1241,9 +1415,20 @@
  			      ZX279133_PPU_L2BR_D13_EXT_WORDS];
  	u64 ppu_l2br_d21_prog[ZX279133_PPU_L2BR_D21_WORDS];
  	u64 ppu_l2br_d13u_prog[ZX279133_PPU_L2BR_D13U_WORDS];
@@ -368,7 +368,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	bool pon_o5_active;
  	bool primary_link_up;
  	bool ipv6_vid_key_active;
-@@ -1246,6 +1431,10 @@
+@@ -1251,6 +1436,10 @@
  	struct zx279133_lan_service lan_service;
  	bool is_zx279132;
  	bool has_pon_port;
@@ -379,7 +379,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	bool multi_port_mode;
  	bool has_hw_woe;
  	bool woe_ext_desc_32b;
-@@ -1254,11 +1443,49 @@
+@@ -1259,11 +1448,49 @@
  	bool companion_miniolt;
  	bool companion_fttr;
  	bool fttr_enabled;
@@ -430,7 +430,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	bool fttr_stopping;
  	bool zfp_fttr_active;
  	u8 miniolt_hash_table_id;
-@@ -1276,6 +1503,7 @@
+@@ -1281,6 +1508,7 @@
  	struct net_device __rcu *companion_fttr_ndev;
  	spinlock_t fttr_fdb_lock;
  	struct mutex fttr_isolate_lock;
@@ -438,7 +438,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  #if IS_ENABLED(CONFIG_NET_SWITCHDEV)
  	struct notifier_block fttr_switchdev_nb;
  	bool fttr_switchdev_registered;
-@@ -1285,6 +1513,7 @@
+@@ -1290,6 +1518,7 @@
  	struct list_head fttr_zcam_gc;
  #ifdef CONFIG_DEBUG_FS
  	struct dentry *fttr_debugfs;
@@ -446,7 +446,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  #endif
  	u8 primary_xmac_index;
  	u8 primary_hw_port;
-@@ -1323,6 +1552,10 @@
+@@ -1328,6 +1557,10 @@
  	atomic64_t rx_sqm_port_hints;
  	bool ppu_sqm_ext_loaded;
  	bool ppu_sqm_ext_active;
@@ -457,7 +457,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	struct page_pool *rx_page_pool;
  	struct page_pool *lan_rx_page_pool;
  	struct xdp_rxq_info xdp_rxq[ZX279133_CPU_RX_QUEUES];
-@@ -1353,6 +1586,11 @@
+@@ -1358,6 +1591,11 @@
  	u32 se_hash_alg_crc_saved;
  	u32 se_hash_alg_bulk_saved;
  	u32 se_hash_alg_depth_saved[2];
@@ -469,7 +469,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	u32 se_hash_id_map[4];
  	u32 se_multi_idx_map;
  	u32 smct_saved[18];
-@@ -1378,6 +1616,9 @@
+@@ -1383,6 +1621,9 @@
  	dma_addr_t rx_normal_bp_dma;
  	dma_addr_t tx_descs_dma;
  	u16 rx_cons[ZX279133_IDM_RX_QUEUES];
@@ -479,7 +479,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	u16 rx_bp_prod;
  	u8 rx_poll_cursor[2];
  	u16 rx_refill_pending;
-@@ -1458,9 +1699,24 @@
+@@ -1463,9 +1704,24 @@
  	bool zfp_mesh_loaded;
  	bool ppu_tun_ext_active;
  	bool ppu_tun_classify_active;
@@ -504,7 +504,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	struct zx279133_tun_ctx __rcu *tun_ctx;
  	u32 tun_ctx_seq;
  	struct notifier_block tun_netdev_nb;
-@@ -1479,6 +1735,7 @@
+@@ -1484,6 +1740,7 @@
  		const struct zx279133_tun_ctx *ctx;
  		struct net_device *dev;
  		int genid;
@@ -512,7 +512,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		bool valid;
  	} tun_v6_rt_cache[2][16];
  	u32 rx_hash_loads;
-@@ -1492,6 +1749,7 @@
+@@ -1497,6 +1754,7 @@
  	bool epon_1g_cap_applied;
  	bool serdes_powered;
  	bool serdes_rearm_needed;
@@ -520,7 +520,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	bool np_reset_prepared;
  	bool greg_prepared;
  	bool dma_prepared;
-@@ -1509,6 +1767,12 @@
+@@ -1514,6 +1772,12 @@
  	bool se_age_done;
  	bool ppu_mcode_prepared;
  	bool ppu_prolog_active;
@@ -533,7 +533,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	bool ppu_usb_d22_loaded;
  	u32 ppu_firmware_crc32;
  	bool vid_key_active;
-@@ -1606,6 +1870,11 @@
+@@ -1611,6 +1875,11 @@
  	atomic64_t wifi_reo_bar_traps;
  	u32 wifi_reo_last_dw[4];
  #endif
@@ -545,7 +545,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	int irqs[ZX279133_NUM_IRQS];
  };
  
-@@ -1645,8 +1914,22 @@
+@@ -1650,8 +1919,22 @@
  static inline u32 zx279133_eram_post_qmg_block(const struct zx279133_eth *eth,
  					       u32 blk133)
  {
@@ -570,7 +570,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  }
  
  static inline u8 zx279133_pon_hw_port(const struct zx279133_eth *eth)
-@@ -1836,18 +2119,52 @@
+@@ -1841,18 +2124,52 @@
  void zx279133_nppt_l2br_observe_skb(struct zx279133_eth *eth,
  				    struct net_device *dev,
  				    const struct sk_buff *skb);
@@ -623,7 +623,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  void zx279133_flow_offload_resync(struct zx279133_eth *eth);
  void zx279133_route_set(struct zx279133_eth *eth, bool enabled);
  int zx279133_vlan_runtime_prepare(struct zx279133_eth *eth);
-@@ -1890,6 +2207,8 @@
+@@ -1895,6 +2212,8 @@
  void zx279133_wanid_put(struct zx279133_eth *eth, u8 wanid, u8 nat_users);
  #ifdef CONFIG_DEBUG_FS
  int zx279133_wanid_debugfs_init(struct zx279133_eth *eth);
@@ -632,7 +632,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  #else
  static inline int zx279133_wanid_debugfs_init(struct zx279133_eth *eth)
  {
-@@ -1904,6 +2223,8 @@
+@@ -1909,6 +2228,8 @@
  			     u64 *packets, u64 *bytes);
  int zx279133_fast_age_read_clear(struct zx279133_eth *eth, u32 age,
  				 bool *used);
@@ -641,7 +641,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  int zx279133_flow_offload_init(struct zx279133_eth *eth);
  void zx279133_flow_offload_flush(struct zx279133_eth *eth);
  int zx279133_flow_offload_reset(struct zx279133_eth *eth);
-@@ -1978,10 +2299,38 @@
+@@ -1983,10 +2304,38 @@
  /* All FTTR downstream, offloaded or from the CPU, uses this port queue. */
  #define ZX279133_FTTR_SSCH_QID		4U
  #define ZX279133_FTTR_TX_CTRL		(0x08000000U | (ZX279133_FTTR_SSCH_QID << 16))
@@ -681,7 +681,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  int zx279133_hardware_prepare(struct zx279133_eth *eth);
  int zx279133_vlan_config_sync(struct zx279133_eth *eth,
  			      const unsigned long *vids);
-@@ -2013,9 +2362,24 @@
+@@ -2018,9 +2367,24 @@
  	return zx279133_fttr_rx_isolate_drop(eth, fndev, skb, vid);
  }
  u16 zx279133_fttr_lookup_gem(struct zx279133_eth *eth, const u8 *da, u16 vid);
@@ -762,7 +762,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	eth->hardware_prepared = true;
  	zx279133_wifi_hw_reprogram_locked(eth);
  	if (eth->multi_port_mode) {
-@@ -372,6 +389,8 @@
+@@ -373,6 +390,8 @@
  			if (!zx279133_flow_offload_reset(eth) &&
  			    !zx279133_multi_sync_port_modes(eth, target))
  				zx279133_np_set_global_wan_port(eth, target);
@@ -771,7 +771,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		}
  		zx279133_program_spa_uc_macs(eth);
  		zx279133_tun_schedule_refresh(eth);
-@@ -670,6 +689,223 @@
+@@ -671,6 +690,223 @@
  	return 0;
  }
  
@@ -995,7 +995,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  static int zx279133_tun_refresh_locked(struct zx279133_eth *eth,
  				       struct net_device *dying_dev,
  				       struct zx279133_tun_ctx **sync_free_out)
-@@ -685,7 +921,7 @@
+@@ -686,7 +922,7 @@
  	if (sync_free_out)
  		*sync_free_out = NULL;
  
@@ -1004,7 +1004,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		if (eth->tun_cfg.tun_name[0]) {
  			d = __dev_get_by_name(&init_net, eth->tun_cfg.tun_name);
  			if (d && d != dying_dev && zx279133_tun_dev_usable(d)) {
-@@ -721,6 +957,13 @@
+@@ -722,6 +958,13 @@
  		next->dev_count = dev_count;
  		next->fakeip_idx = fakeip_idx;
  		next->route_fib = eth->tun_cfg.route_fib;
@@ -1018,7 +1018,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		for (i = 0; i < dev_count; i++)
  			next->devs[i] = devs[i];
  		next->tun_dev = devs[0];
-@@ -728,10 +971,14 @@
+@@ -729,10 +972,14 @@
  		next->fakeip4_mask_be = eth->tun_cfg.fakeip4_mask_be;
  		next->fakeip6_net_hi_be = eth->tun_cfg.fakeip6_net_hi_be;
  		next->fakeip6_mask_hi_be = eth->tun_cfg.fakeip6_mask_hi_be;
@@ -1034,7 +1034,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		for (i = 0; i < next->bypass_port_cnt; i++) {
  			const struct zx279133_tun_port_range *pr =
  				&eth->tun_cfg.bypass_ports[i];
-@@ -832,6 +1079,8 @@
+@@ -833,6 +1080,8 @@
  				br_dev = vlan_dev_real_dev(lan_dev);
  			}
  
@@ -1043,7 +1043,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			if (is_valid_ether_addr(lan_dev->dev_addr)) {
  				ether_addr_copy(next->lan_gw_mac,
  						lan_dev->dev_addr);
-@@ -1029,14 +1278,29 @@
+@@ -1030,14 +1279,29 @@
  		}
  	}
  
@@ -1074,7 +1074,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	}
  	return 0;
  }
-@@ -1107,6 +1371,7 @@
+@@ -1108,6 +1372,7 @@
  		if (!zx279133_tun_dev_usable(dev))
  			dying = dev;
  		break;
@@ -1082,7 +1082,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	case NETDEV_GOING_DOWN:
  	case NETDEV_DOWN:
  	case NETDEV_UNREGISTER:
-@@ -1125,10 +1390,11 @@
+@@ -1126,10 +1391,11 @@
  	     event == NETDEV_GOING_DOWN || event == NETDEV_UNREGISTER))
  		zx279133_program_spa_uc_macs(eth);
  
@@ -1097,7 +1097,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		zx279133_wan_port_schedule_sync(eth);
  
  	cur = rcu_dereference_protected(eth->tun_ctx,
-@@ -1153,7 +1419,7 @@
+@@ -1154,7 +1420,7 @@
  
  	if (sync_old) {
  		synchronize_rcu();
@@ -1106,7 +1106,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	}
  	return NOTIFY_DONE;
  }
-@@ -1187,7 +1453,7 @@
+@@ -1190,7 +1456,7 @@
  
  	rtnl_lock();
  	mutex_lock(&eth->datapath_lock);
@@ -1115,7 +1115,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		(void)zx279133_tun_refresh_locked(eth, NULL, NULL);
  	mutex_unlock(&eth->datapath_lock);
  	rtnl_unlock();
-@@ -1195,7 +1461,7 @@
+@@ -1198,7 +1464,7 @@
  
  void zx279133_tun_schedule_refresh(struct zx279133_eth *eth)
  {
@@ -1124,7 +1124,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		schedule_work(&eth->tun_refresh_work);
  }
  EXPORT_SYMBOL_GPL(zx279133_tun_schedule_refresh);
-@@ -1212,16 +1478,21 @@
+@@ -1215,16 +1481,21 @@
  	rtnl_lock();
  	mutex_lock(&eth->datapath_lock);
  	eth->tun_cfg.enabled = false;
@@ -1150,7 +1150,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  }
  
  int zx279133_tun_apply_cmd_rtnl(struct zx279133_eth *eth, const char *buf,
-@@ -1229,9 +1500,10 @@
+@@ -1232,9 +1503,10 @@
  				struct zx279133_tun_ctx **sync_old_out)
  {
  	struct zx279133_tun_ctx *sync_old = NULL;
@@ -1162,7 +1162,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	int ret = 0;
  
  	ASSERT_RTNL();
-@@ -1239,14 +1511,18 @@
+@@ -1242,14 +1514,18 @@
  		*sync_old_out = NULL;
  	if (!eth)
  		return -ENODEV;
@@ -1183,7 +1183,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  
  	cursor = text;
  	while ((tok = strsep(&cursor, " \t\r\n"))) {
-@@ -1263,17 +1539,20 @@
+@@ -1266,17 +1542,20 @@
  		goto out_free;
  	}
  
@@ -1207,7 +1207,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	} else if (strchr(argv[0], '=')) {
  		for (i = 0; i < argc; i++) {
  			char *val = strchr(argv[i], '=');
-@@ -1284,60 +1563,60 @@
+@@ -1287,60 +1566,60 @@
  			}
  			*val++ = '\0';
  			if (!strcmp(argv[i], "enable")) {
@@ -1290,7 +1290,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  				else
  					ret = -EINVAL;
  			} else {
-@@ -1346,8 +1625,8 @@
+@@ -1349,8 +1628,8 @@
  			if (ret)
  				goto out_unlock;
  		}
@@ -1301,7 +1301,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			ret = -EINVAL;
  			goto out_unlock;
  		}
-@@ -1358,29 +1637,29 @@
+@@ -1361,29 +1640,29 @@
  			ret = -EINVAL;
  			goto out_unlock;
  		}
@@ -1341,7 +1341,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			if (ret)
  				goto out_unlock;
  		}
-@@ -1389,22 +1668,33 @@
+@@ -1392,22 +1671,33 @@
  				ret = -EINVAL;
  				goto out_unlock;
  			}
@@ -1382,7 +1382,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	}
  	return ret;
  }
-@@ -1420,9 +1710,492 @@
+@@ -1423,9 +1713,492 @@
  	rtnl_unlock();
  	if (sync_old) {
  		synchronize_rcu();
@@ -1876,7 +1876,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  }
  
  static ssize_t npu_esp_rss_show(struct device *dev,
-@@ -1446,15 +2219,22 @@
+@@ -1449,15 +2222,22 @@
  }
  static DEVICE_ATTR_RO(npu_esp_rss);
  
@@ -1902,7 +1902,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	struct zx279133_tun_ctx *ctx;
  	unsigned int g, start, i, off;
  	ssize_t len;
-@@ -1462,9 +2242,13 @@
+@@ -1465,9 +2245,13 @@
  	if (!eth)
  		return -ENODEV;
  
@@ -1917,7 +1917,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  
  		do {
  			start = u64_stats_fetch_begin(&st->syncp);
-@@ -1475,6 +2259,9 @@
+@@ -1478,6 +2262,9 @@
  			f = u64_stats_read(&st->rx_tun_fallbacks);
  			r = u64_stats_read(&st->rx_tun_route_hits);
  			y = u64_stats_read(&st->rx_tun_bypass_hits);
@@ -1927,7 +1927,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		} while (u64_stats_fetch_retry(&st->syncp, start));
  		xmit_pkts += p;
  		xmit_bytes += b;
-@@ -1483,80 +2270,88 @@
+@@ -1486,80 +2273,88 @@
  		fallbacks += f;
  		route_hits += r;
  		bypass_hits += y;
@@ -2034,7 +2034,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	return len;
  }
  
-@@ -1716,7 +2511,13 @@
+@@ -1719,7 +2514,13 @@
  	eth->tun_cfg.v6_plen = 18;
  	eth->tun_cfg.enabled = false;
  	eth->tun_cfg.auto_discover = false;
@@ -2049,7 +2049,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	u64_stats_init(&eth->rx_stats[0].syncp);
  	u64_stats_init(&eth->rx_stats[1].syncp);
  	spin_lock_init(&eth->rx_buffer_lock);
-@@ -1737,6 +2538,7 @@
+@@ -1740,6 +2541,7 @@
  	init_waitqueue_head(&eth->qos.telem_wq);
  	mutex_init(&eth->xmac_lock);
  	mutex_init(&eth->datapath_lock);
@@ -2057,7 +2057,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	mutex_init(&eth->np_ind_lock);
  	spin_lock_init(&eth->gate_lock);
  	spin_lock_init(&eth->zcam_lock);
-@@ -2025,6 +2827,9 @@
+@@ -2028,6 +2830,9 @@
  		if (ret)
  			return ret;
  	}
@@ -2067,7 +2067,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	ret = devm_device_add_group(dev, &zx279133_accel_group);
  	if (ret)
  		return ret;
-@@ -2034,9 +2839,17 @@
+@@ -2037,9 +2842,17 @@
  	if (ret)
  		return dev_err_probe(dev, ret,
  				     "failed to register TUN netdev notifier\n");
@@ -2128,6 +2128,15 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		zx279133_program_spa_uc_macs(eth);
  	}
  
+@@ -556,7 +579,7 @@
+ 		      ndev == rcu_access_pointer(eth->companion_fttr_ndev)))) {
+ 			tx_port = eth->primary_hw_port;
+ 		} else if (is_pon_tx) {
+-			tx_port = 6;
++			tx_port = zx279133_pon_hw_port(eth);
+ 		} else {
+ 			int p;
+ 			tx_port = 4;
 @@ -586,6 +609,7 @@
  				pon_ctrl = (pon_ctrl & ~0x00070000U) |
  					   ((u32)qid << 16);
@@ -2260,7 +2269,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	}
  	return pc;
  }
-@@ -1937,12 +1963,153 @@
+@@ -1966,12 +1992,153 @@
  			 ZX279133_WSCH_SPEND_BYTE_MASK),
  		   (u32)(readl(eth->base + ZX279133_WSCH_FILL_TIME) &
  			 ZX279133_WSCH_FILL_TIME_MASK));
@@ -2414,7 +2423,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  
  static const char *zx279133_l2br_reject_str(u8 reason)
  {
-@@ -1989,6 +2156,13 @@
+@@ -2018,6 +2185,13 @@
  		   (unsigned int)READ_ONCE(eth->l2br_active_count),
  		   (unsigned int)READ_ONCE(eth->l2br_pon_active_count),
  		   (unsigned int)cache_used, (unsigned int)hw_prog);
@@ -2428,7 +2437,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	rcu_read_lock();
  	for (k = 0; k < ZX279133_MAX_L2_PON_BRIDGES; k++) {
  		const struct zx279133_l2br_slot *sl = &eth->l2br_slots[k];
-@@ -2036,6 +2210,29 @@
+@@ -2065,6 +2239,29 @@
  			   zx279133_l2br_reject_str(dg->reason));
  	}
  	rcu_read_unlock();
@@ -2458,7 +2467,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	mutex_unlock(&eth->datapath_lock);
  	return 0;
  }
-@@ -2056,6 +2253,7 @@
+@@ -2085,6 +2282,7 @@
  int zx279133_wanid_debugfs_init(struct zx279133_eth *eth)
  {
  	struct dentry *dentry, *tm_dentry, *l2_dentry, *mc_dentry;
@@ -2466,7 +2475,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	int ret;
  
  	dentry = debugfs_create_file("zx279133-wanid", 0400, NULL, eth,
-@@ -2073,6 +2271,26 @@
+@@ -2102,6 +2300,26 @@
  	if (ret)
  		return ret;
  
@@ -2493,7 +2502,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	l2_dentry = debugfs_create_file("zx279133-l2br", 0400, NULL, eth,
  					&zx279133_l2br_debug_fops);
  	ret = devm_add_action_or_reset(eth->dev,
-@@ -2089,8 +2307,6 @@
+@@ -2118,8 +2336,6 @@
  }
  #endif
  
@@ -2502,7 +2511,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  #define ZX279133_FAST_STAT_ENTRY_STRIDE	64
  #define ZX279133_SMMU0_CMD_READ64	0x08000000
  #define ZX279133_SMMU0_CMD_READ_CLEAR	0x40000000
-@@ -2098,21 +2314,27 @@
+@@ -2127,21 +2343,27 @@
  int zx279133_fast_ikey_write(struct zx279133_eth *eth, u32 index,
  			     const u32 *data)
  {
@@ -2536,7 +2545,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	return zx279133_smmu0_read(eth, blk << 7, data, ZX279133_SMMU0_WORDS,
  				   ZX279133_SMMU0_CMD_READ);
  }
-@@ -2120,12 +2342,13 @@
+@@ -2149,12 +2371,13 @@
  static int zx279133_fast_stat_counter_read(struct zx279133_eth *eth,
  					   u32 index, u64 *counter)
  {
@@ -2551,7 +2560,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  				  index * ZX279133_FAST_STAT_ENTRY_STRIDE,
  				  data, ARRAY_SIZE(data),
  				  ZX279133_SMMU0_CMD_READ64);
-@@ -2139,9 +2362,10 @@
+@@ -2168,9 +2391,10 @@
  int zx279133_fast_stats_read(struct zx279133_eth *eth, u16 flow_id,
  			     u64 *packets, u64 *bytes)
  {
@@ -2563,7 +2572,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		return -EINVAL;
  	ret = zx279133_fast_stat_counter_read(eth, 2 * flow_id, packets);
  	if (ret)
-@@ -2153,11 +2377,13 @@
+@@ -2182,11 +2406,13 @@
  int zx279133_fast_age_read_clear(struct zx279133_eth *eth, u32 age,
  				 bool *used)
  {
@@ -2578,7 +2587,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		return -EINVAL;
  	/* Preserve both vendor READ_CLEARs in one serialized clock window. */
  	mutex_lock(&eth->np_ind_lock);
-@@ -2177,6 +2403,172 @@
+@@ -2206,6 +2432,172 @@
  	zx279133_smmu0_clock_resume(eth, paused);
  	mutex_unlock(&eth->np_ind_lock);
  	return ret;
@@ -2751,7 +2760,46 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  }
  
  int zx279133_vlan_runtime_prepare(struct zx279133_eth *eth)
-@@ -2902,10 +3294,13 @@
+@@ -2790,6 +3182,21 @@
+ 	return false;
+ }
+ 
++static bool zx279133_multi_pon_netdev_running(const struct zx279133_eth *eth)
++{
++	struct net_device *pon;
++	bool up;
++
++	if (!eth->has_pon_port)
++		return false;
++
++	rcu_read_lock();
++	pon = READ_ONCE(eth->pon_ndev);
++	up = pon && netif_running(pon);
++	rcu_read_unlock();
++	return up;
++}
++
+ static bool zx279133_multi_pon_port_link_up(const struct zx279133_eth *eth)
+ {
+ 	struct net_device *pon;
+@@ -2845,7 +3252,15 @@
+ 			return p;
+ 	}
+ 
+-	if (eth->has_pon_port && (wan_mask & BIT(pon_port)))
++	/*
++	 * When no configured Ethernet WAN has link up (e.g. G100's default-wan
++	 * lan5 SFP+ unplugged while PON is running O1..O5/OMCI), yield global
++	 * WAN to PON so NPPT+0x0010 clears lan_up_en/up_idx=6 and UOPC stays
++	 * in PON mode instead of hijacking hw_port 6 OMCI/GEM traffic.
++	 */
++	if (eth->has_pon_port &&
++	    ((wan_mask & BIT(pon_port)) ||
++	     zx279133_multi_pon_netdev_running(eth)))
+ 		return pon_port;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(eth_ports); i++) {
+@@ -2931,10 +3346,13 @@
  	if (!no_wan && !is_pon_wan &&
  	    ((hw_port >= 1 && hw_port <= 5) ||
  	     (hw_port == 6 && eth->primary_hw_port == 6))) {
@@ -2769,7 +2817,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	}
  	writel(reg, eth->base + 0x10);
  
-@@ -3003,8 +3398,17 @@
+@@ -3032,8 +3450,17 @@
  	u32 mf_entry[ZX279133_SMMU0_WORDS] = {
  		0, 0x0e014400, 0x000001f1, attr19_phys,
  	};
@@ -2788,7 +2836,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	};
  	bool is_eth = (hw_port >= 1 && hw_port <= 5) ||
  		      (hw_port == 6 && eth->primary_hw_port == 6);
-@@ -3149,7 +3553,7 @@
+@@ -3178,7 +3605,7 @@
  				0, 0x0e014400, 0x000001f1, fttr_lan_attr19,
  			};
  			u32 fttr_sdt6[ZX279133_SMMU0_WORDS] = {
@@ -2797,7 +2845,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			};
  
  			memcpy(fttr_tbl, zx279133_lan_proto_table, sizeof(fttr_tbl));
-@@ -3262,6 +3666,8 @@
+@@ -3291,6 +3718,8 @@
  			if (!ret)
  				ret = zx279133_direct_port_mode_write(eth, 6,
  								      true);
@@ -2806,7 +2854,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		}
  		if (!ret)
  			ret = zx279133_multi_sync_port_modes(eth, target);
-@@ -3435,12 +3841,11 @@
+@@ -3464,12 +3893,11 @@
  
  int zx279133_direct_port_bringup(struct zx279133_eth *eth, u32 hw_port)
  {
@@ -2820,7 +2868,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	u32 reg;
  	int ret;
  
-@@ -3831,8 +4236,17 @@
+@@ -3860,8 +4288,17 @@
  	return ret;
  }
  
@@ -2840,7 +2888,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  {
  	static const u32 key_base_tab[4] = { 4, 1, 2, 4 };
  	u32 low = tf & 0xff;
-@@ -3856,9 +4270,17 @@
+@@ -3885,9 +4322,17 @@
  
  		if (!key_len || ((key_base - 1) & key_len))
  			return -EINVAL;
@@ -2861,7 +2909,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		eth->se_hash_id_map[width] |= BIT(t);
  		field = (key_len / key_base) & 0xf;
  	}
-@@ -3902,6 +4324,12 @@
+@@ -3931,6 +4376,12 @@
  		return zx279133_se_parser_write(eth, t | 0x8600, &data, 1);
  
  	return 0;
@@ -2874,7 +2922,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  }
  
  static int zx279133_se_fast_multi_prepare(struct zx279133_eth *eth)
-@@ -4110,6 +4538,70 @@
+@@ -4139,6 +4590,70 @@
  			     "SE PLCR init done status %#x\n", status);
  }
  
@@ -2945,7 +2993,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  static int zx279133_se_sdt_create(struct zx279133_eth *eth)
  {
  	u32 eram_base = zx279133_smmu0_eram_start(eth);
-@@ -4130,6 +4622,15 @@
+@@ -4159,6 +4674,15 @@
  
  		if (sdt_no == 0x34 && !eth->zx201_tagging)
  			continue;
@@ -2961,7 +3009,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  
  		switch (type) {
  		case 1:
-@@ -4137,6 +4638,10 @@
+@@ -4166,6 +4690,10 @@
  			bit_len = zx279133_se_sdt_bit_len[a & 7];
  			depth = (bit_len * b + 127) >> 7;
  			base = zx279133_smmu0_eram_alloc(eth, &eram_base, depth);
@@ -2972,7 +3020,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			ret = zx279133_se_sdt_eram_write(eth, sdt_no, depth,
  							 base, a);
  			if (ret)
-@@ -4151,13 +4656,20 @@
+@@ -4180,13 +4708,20 @@
  
  				/* 16-bit entries indexed by tag TPID & 7: BIT(15) valid,
  				 * BIT(14) punt to the CPU with the tag kept, BIT(6)
@@ -2998,7 +3046,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  
  				ret = zx279133_smmu0_write(eth, base << 7,
  							   tag_map,
-@@ -4193,6 +4705,10 @@
+@@ -4222,6 +4757,10 @@
  			depth = (bit_len * a + 127) >> 7;
  			base = stat_base;
  			stat_base += depth;
@@ -3009,7 +3057,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			node[0] = depth << 12;
  			node[1] = (base & 0xfffff) |
  				  ((0x40 | (st_mode << 1)) << 24);
-@@ -4206,6 +4722,84 @@
+@@ -4235,6 +4774,84 @@
  		default:
  			break;
  		}
@@ -3094,7 +3142,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	}
  
  	ret = zx279133_se_fast_multi_prepare(eth);
-@@ -4522,7 +5116,10 @@
+@@ -4551,7 +5168,10 @@
  		query = 0x00180001c0800004ULL;
  		break;
  	case 151:
@@ -3106,7 +3154,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		break;
  	case 1277:
  	case 1482:
-@@ -4733,6 +5330,24 @@
+@@ -4762,6 +5382,24 @@
  	 ((u64)((dst_bit) & 0x1fU) << 41) | \
  	 ((u64)((imm16) & (((width) >= 16U) ? 0xffffU : ((1U << (width)) - 1U))) << 25) | \
  	 ((u64)(((width) - 1U) & 0x1fU)))
@@ -3131,7 +3179,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  
  static int zx279133_ppu_scrub_idle_range(struct zx279133_eth *eth,
  					 u32 start_pc, u32 words)
-@@ -4765,6 +5380,16 @@
+@@ -4794,6 +5432,16 @@
  static_assert(ZFP_X2G5_CORE_PC + ZFP_X2G5_CORE_WORDS == ZFP_X2G5_STUB_C_PC);
  static_assert(ZFP_X2G5_STUB_C_PC + ZFP_X2G5_STUB_C_WORDS == ZFP_L2B_PC);
  static_assert(ZFP_L2B_PC + ZFP_L2B_WORDS == ZFP_L2B_EXT_PC);
@@ -3148,7 +3196,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  static_assert(ZFP_L2B_EXT_PC + ZFP_L2B_EXT_WORDS == ZFP_L2B_EPON_IN_PC);
  static_assert(ZFP_L2B_EPON_IN_PC + ZFP_L2B_EPON_IN_WORDS == ZFP_WOE_LOW_OVERLAY_PC);
  static_assert(ZFP_WOE_MTK_TX_LOW_PC == ZFP_WOE_LOW_OVERLAY_PC &&
-@@ -4790,15 +5415,32 @@
+@@ -4819,15 +5467,32 @@
  	      ZFP_RSS0_PC + ZFP_RSS0_WORDS == ZFP_RSS1_PC &&
  	      ZFP_RSS1_PC + ZFP_RSS1_WORDS == ZFP_RSS2_PC &&
  	      ZFP_RSS2_PC + ZFP_RSS2_WORDS == ZFP_ONU_V4_PREP_PC);
@@ -3186,7 +3234,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  static_assert(ZFP_SQM_PC == ZFP_ZONE_E2A_START &&
  	      ZFP_SQM_PC + ZFP_SQM_WORDS == ZFP_ACL_PC &&
  	      ZFP_ACL_PC + ZFP_ACL_WORDS == ZFP_WIFI_TX_PC &&
-@@ -4831,15 +5473,45 @@
+@@ -4860,15 +5525,45 @@
  	      ZFP_TNL_RSS_BODY_PC + ZFP_TNL_RSS_BODY_WORDS == ZFP_FTTR_TX_PC &&
  	      (ZFP_FTTR_TX_PC % 4U) == 0U &&
  	      (ZFP_FTTR_TX_WORDS % 4U) == 0U &&
@@ -3235,7 +3283,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	      ZFP_ZONE_E2B_END == ZX279133_PPU_OEM_TAIL_START);
  
  #define ZX279133_PPU_RX_HASH2_TUN_BLK_PC	8776U
-@@ -5560,21 +6232,118 @@
+@@ -5589,21 +6284,118 @@
  	return zx279133_ppu_hash_write(eth, 840, block);
  }
  
@@ -3366,7 +3414,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  };
  
  static int zx279133_ppu_sqm_ext_prepare(struct zx279133_eth *eth,
-@@ -5586,14 +6355,33 @@
+@@ -5615,14 +6407,33 @@
  	eth->ppu_sqm_ext_loaded = false;
  	WRITE_ONCE(eth->ppu_sqm_ext_active, false);
  	if (fw->size != 103456 ||
@@ -3403,7 +3451,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  					      &zx279133_sqm_ext_prog[i]);
  		if (ret)
  			return ret;
-@@ -7523,14 +8311,69 @@
+@@ -7552,14 +8363,69 @@
  	return verify[slot] == expected ? 0 : -EIO;
  }
  
@@ -3478,7 +3526,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	unsigned int i;
  	u32 gate;
  	int ret = 0;
-@@ -7548,120 +8391,146 @@
+@@ -7577,120 +8443,146 @@
  	mutex_lock(&eth->np_ind_lock);
  	gate = zx279133_pps_agclk_get(eth, ZX279133_PPU_CORE_AGCLK);
  
@@ -3715,7 +3763,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	}
  
  out_gate:
-@@ -7674,19 +8543,16 @@
+@@ -7703,19 +8595,16 @@
  	} else if (arm && ret) {
  		WRITE_ONCE(eth->ppu_sqm_ext_active, false);
  	} else if (!arm) {
@@ -3738,7 +3786,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  					 ret);
  		}
  	}
-@@ -8044,16 +8910,94 @@
+@@ -8073,16 +8962,94 @@
  	/*  5352 */ 0x02901c78000b8727ULL, 0x011000000a660520ULL, 0x01080a7581ce0520ULL, 0x0000000000000000ULL,
  };
  
@@ -3834,7 +3882,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  };
  
  #define ZFP_X2G5_STUB_FTTR_V3(stub_pc, ret_pc, mesh_pc) \
-@@ -8086,6 +9030,7 @@
+@@ -8115,6 +9082,7 @@
  	ZX279133_PPU_IDLE_INSN, ZX279133_PPU_IDLE_INSN,
  };
  
@@ -3842,7 +3890,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  /*
   * zfp-fttr Zone E2A @ PC 11316..11327 (12 words, 0 CALL preserving SPR[1]):
   * SDT 0x0c ZCAM DA->gemport lookup + [0x0702][gemport/0x0ffe] + Q4 QoS stamp.
-@@ -8095,7 +9040,7 @@
+@@ -8124,7 +9092,7 @@
  	0x0150000000000521ULL, /* 11316: KEY[0..1] <- 0 (VID 0) */
  	0x0750200008000525ULL, /* 11317: KEY[2..7] <- [h1+0] (6B DA) */
  	0x0018000183000004ULL, /* 11318: SDT 0x0c lookup -> r56..r59 */
@@ -3851,7 +3899,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	0x0300000038100189ULL, /* 11320: st_pkt16 [h1+12] <- 0x0702 (RAW guard) */
  	ZX279133_PPU_BR_INSN(ZFP_FTTR_TX_PC + 9U, ZFP_FTTR_TX_PC + 6U, 0x1000U),
  	0x040001cc000001c9ULL, /* 11322: st_pkt16 [h1+14] <- r57[15:0] (HIT) */
-@@ -8104,6 +9049,250 @@
+@@ -8133,6 +9101,250 @@
  	0x030000007ff001c9ULL, /* 11325: st_pkt16 [h1+14] <- 0x0ffe (MISS BC/MC) */
  	ZFP_MOVI_INSN(16U, 16U, 3U, ZX279133_FTTR_SSCH_QID), /* 11326: r16[18:16] <- Q4 */
  	0x0508000800000520ULL, /* 11327: ret */
@@ -4102,7 +4150,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  };
  
  static const u64 zx279133_zfp_x2g5_core_fttr_prog[ZFP_X2G5_CORE_WORDS +
-@@ -8161,6 +9350,32 @@
+@@ -8190,6 +9402,32 @@
  			if (ret)
  				return ret;
  		}
@@ -4135,7 +4183,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	}
  	for (i = 0; i < ZFP_X2G5_CORE_WORDS + ZFP_X2G5_STUB_C_WORDS; i += 4) {
  		ret = zx279133_ppu_hash_write(eth, ZFP_X2G5_CORE_PC + i,
-@@ -8220,6 +9435,756 @@
+@@ -8249,6 +9487,756 @@
  		 eth->companion_fttr ? "zfp-fttr" : "zfp-mesh",
  		 ZX279133_ZX201_UNI_PORT, ZX279133_ZX201_FTTR_UNI_PORT);
  	return 0;
@@ -4892,7 +4940,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  }
  
  /*
-@@ -8262,10 +10227,19 @@
+@@ -8291,10 +10279,19 @@
  	eg[7] = zx279133_ppu_jmp_raw(363U, eg_b + 7U); /* -> PC 363 (TM USCH) */
  }
  
@@ -4913,7 +4961,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  {
  	static const u8 br_da_cbr_off[ZX279133_MAX_L2_PON_BRIDGES] = {
  		69U, 76U, 83U, 62U
-@@ -8307,10 +10281,29 @@
+@@ -8336,10 +10333,29 @@
  	bool pon_ok = eth->has_pon_port &&
  		      READ_ONCE(eth->active_global_wan_port) ==
  			      zx279133_pon_hw_port(eth);
@@ -4944,7 +4992,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	if (!pon_ok || !READ_ONCE(eth->l2br_pon_active_count)) {
  		prog[3] = zx279133_ppu_jmp_raw(ZX279133_D13_OEM_607_PC,
  					       ZX279133_D13_PON_PORT_PC);
-@@ -8343,19 +10336,49 @@
+@@ -8372,19 +10388,49 @@
  			if (!s->active || (s->has_pon && !pon_ok) ||
  			    !(s->lan_untag_mask & BIT(p)))
  				continue;
@@ -4996,7 +5044,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	}
  	{
  		bool want_d21 = false, want_d21_tagged;
-@@ -8439,17 +10462,17 @@
+@@ -8468,17 +10514,17 @@
  			d21_prog[11] = zx279133_ppu_jmp_raw(
  				4842U, ZX279133_PPU_L2BR_D21_PC + 11U);
  
@@ -5020,7 +5068,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			if (eth->zx201_tagging)
  				prog[ZX279133_D13_EG_UNTAG_OUT_PC -
  				     ZX279133_PPU_L2BR_D13_PC] =
-@@ -8529,8 +10552,12 @@
+@@ -8558,8 +10604,12 @@
  					   p == eth->primary_hw_port) ?
  					  ZX279133_ZX201_UNI_PORT : (u16)p);
  
@@ -5034,7 +5082,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  				ext_prog[tcoff + idx] = zx279133_ppu_cbr_raw(
  					tg_hit_pcs[k], 14U, 0U, 6U, lp, false);
  				idx++;
-@@ -8568,16 +10595,64 @@
+@@ -8597,16 +10647,64 @@
  	return d21_prog[0] != 0ULL;
  }
  
@@ -5100,7 +5148,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	unsigned int i;
  	int ret = 0;
  
-@@ -8618,11 +10693,16 @@
+@@ -8647,11 +10745,16 @@
  		if (!prog)
  			return -ENOMEM;
  		arm_d21 = zx279133_ppu_l2br_build_prog(eth, prog, d21_prog,
@@ -5118,7 +5166,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		    !memcmp(prog, eth->ppu_l2br_d13_prog,
  			    sizeof(eth->ppu_l2br_d13_prog)) &&
  		    (!arm_d21 || !memcmp(d21_prog, eth->ppu_l2br_d21_prog,
-@@ -8641,6 +10721,9 @@
+@@ -8670,6 +10773,9 @@
  	if (arm && READ_ONCE(eth->ppu_l2br_ext_active) &&
  	    READ_ONCE(eth->ppu_l2br_d21_active) == arm_d21 &&
  	    READ_ONCE(eth->ppu_l2br_d13u_active) == arm_d13u &&
@@ -5128,7 +5176,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	    !memcmp(prog, eth->ppu_l2br_d13_prog,
  		    sizeof(eth->ppu_l2br_d13_prog)) &&
  	    (!arm_d21 || !memcmp(d21_prog, eth->ppu_l2br_d21_prog,
-@@ -8720,6 +10803,26 @@
+@@ -8749,6 +10855,26 @@
  					goto out_gate;
  			}
  		}
@@ -5155,7 +5203,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		/* Contiguous zfp-l2b Base + Ext @ PC 5356..5627 (Ext first, then Base). */
  		for (i = ZX279133_PPU_L2BR_D13_WORDS; i < total_words; i += 4) {
  			ret = zx279133_ppu_hash_write(
-@@ -8738,6 +10841,20 @@
+@@ -8767,6 +10893,20 @@
  					      blk);
  		if (ret)
  			goto out_gate;
@@ -5176,7 +5224,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		memcpy(eth->ppu_l2br_d13_prog, prog,
  		       sizeof(eth->ppu_l2br_d13_prog));
  		if (arm_d21)
-@@ -8746,6 +10863,10 @@
+@@ -8775,6 +10915,10 @@
  		if (arm_d13u)
  			memcpy(eth->ppu_l2br_d13u_prog, d13u_prog,
  			       sizeof(eth->ppu_l2br_d13u_prog));
@@ -5187,7 +5235,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		WRITE_ONCE(eth->ppu_l2br_d21_active, arm_d21);
  		WRITE_ONCE(eth->ppu_l2br_d13u_active, arm_d13u);
  		WRITE_ONCE(eth->ppu_l2br_ext_active, true);
-@@ -8758,6 +10879,15 @@
+@@ -8787,6 +10931,15 @@
  			eth, ZFP_L2B_EPON_EG_PC, ZFP_L2B_EPON_EG_WORDS);
  		(void)zx279133_ppu_scrub_idle_range(
  			eth, ZFP_L2B_WIFI_PC, ZFP_L2B_WIFI_WORDS);
@@ -5203,7 +5251,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	}
  
  out_gate:
-@@ -8826,18 +10956,144 @@
+@@ -8855,18 +11008,144 @@
  	0x0000000000000000ULL, /* 11879: pad */
  };
  
@@ -5353,7 +5401,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	memset(prog, 0, sizeof(u64) * ZX279133_PPU_TUN_D04_WORDS);
  	prog[0] = tmpl[0];
  	prog[1] = tmpl[1];
-@@ -8875,7 +11131,10 @@
+@@ -8904,7 +11183,10 @@
  	prog[48] = tmpl[9];
  	prog[49] = tmpl[4];
  	prog[51] = tmpl[10];
@@ -5365,7 +5413,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		prog[52] = ZX279133_PPU_JMP_INSN(ZX279133_PPU_TUN_CLASS_PC,
  						 ZFP_TUN_PC + 52U);
  	} else {
-@@ -8883,7 +11142,6 @@
+@@ -8912,7 +11194,6 @@
  		prog[53] = tmpl[12];
  		prog[55] = tmpl[13];
  	}
@@ -5373,7 +5421,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  }
  
  static int zx279133_np_tun_sync_rss_locked(struct zx279133_eth *eth,
-@@ -8963,10 +11221,11 @@
+@@ -8992,10 +11273,11 @@
  
  int zx279133_np_tun_runtime_sync(struct zx279133_eth *eth)
  {
@@ -5387,7 +5435,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	unsigned int i;
  	int ret = 0;
  
-@@ -8974,6 +11233,8 @@
+@@ -9003,6 +11285,8 @@
  	if (!eth->ppu_mcode_prepared ||
  	    !READ_ONCE(eth->rx_hash_ipv6_active)) {
  		WRITE_ONCE(eth->ppu_tun_ext_active, false);
@@ -5396,7 +5444,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		memset(eth->ppu_tun_d04_prog, 0, sizeof(eth->ppu_tun_d04_prog));
  		if (eth->tun_rss_isolated) {
  			eth->rx_rss_map[0] = eth->saved_rx_rss_map[0];
-@@ -8983,30 +11244,50 @@
+@@ -9012,30 +11296,50 @@
  		return 0;
  	}
  
@@ -5452,7 +5500,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		ret = zx279133_np_tun_sync_rss_locked(eth, true);
  		goto out_gate;
  	}
-@@ -9022,7 +11303,7 @@
+@@ -9051,7 +11355,7 @@
  	}
  
  	/* Disarm PC 8779 and drain in-flight PPU microthreads before rewriting
@@ -5461,7 +5509,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	 */
  	if (blk[3] != ZX279133_PPU_PC8779_ORIG) {
  		blk[3] = ZX279133_PPU_PC8779_ORIG;
-@@ -9048,15 +11329,42 @@
+@@ -9077,15 +11381,42 @@
  				goto out_gate;
  		}
  	}
@@ -5507,7 +5555,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			class_written = true;
  			for (i = 0; i < ARRAY_SIZE(zx279133_tun_class_prog); i += 4) {
  				ret = zx279133_ppu_hash_write(
-@@ -9067,7 +11375,7 @@
+@@ -9096,7 +11427,7 @@
  			}
  		}
  		d04_written = true;
@@ -5516,7 +5564,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			ret = zx279133_ppu_hash_write(
  				eth, ZX279133_PPU_TUN_D04_PC + i, &prog[i]);
  			if (ret)
-@@ -9091,8 +11399,11 @@
+@@ -9120,8 +11451,11 @@
  			if (ret)
  				goto err_arm_rollback;
  		}
@@ -5529,7 +5577,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		ret = zx279133_np_tun_sync_rss_locked(eth, true);
  		if (ret)
  			goto out_gate;
-@@ -9109,31 +11420,34 @@
+@@ -9138,31 +11472,34 @@
  			(void)zx279133_ppu_scrub_idle_range(
  				eth, ZX279133_PPU_TUN_D04_PC,
  				ZX279133_PPU_TUN_D04_WORDS);
@@ -5579,7 +5627,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		ret = zx279133_np_tun_sync_rss_locked(eth, false);
  		if (ret)
  			goto out_gate;
-@@ -9142,14 +11456,52 @@
+@@ -9171,14 +11508,52 @@
  out_gate:
  	zx279133_pps_agclk_put(eth, gate);
  	mutex_unlock(&eth->np_ind_lock);
@@ -5634,7 +5682,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  
  	for (pc = 0; pc < first; pc++) {
  		u64 w = img[pc];
-@@ -9159,38 +11511,125 @@
+@@ -9188,38 +11563,125 @@
  			u64 mid = (w >> 16) & 0xffffULL;
  			u64 sdt = (mid >> 5) & 0x7fULL;
  			u64 b29 = (mid >> 4) & 1ULL;
@@ -5787,7 +5835,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		} else if ((w >> 48) == 0x0018 && (w & 0xfffULL) == 0x002ULL &&
  			   (w & BIT_ULL(25))) {
  			img[pc] = w & ~BIT_ULL(25);
-@@ -9219,87 +11658,251 @@
+@@ -9248,87 +11710,251 @@
  	}
  
  	dev_info(eth->dev,
@@ -6097,7 +6145,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  }
  
  static int zx279133_ppu_usb_d22_prepare(struct zx279133_eth *eth,
-@@ -9372,10 +11975,12 @@
+@@ -9401,10 +12027,12 @@
  	bool version_valid = false;
  	bool esp_hash = false;
  	bool tun_classify_ok = false;
@@ -6110,7 +6158,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	eth->ppu_prolog_active = false;
  	eth->ppu_usb_d22_loaded = false;
  	WRITE_ONCE(eth->vid_key_active, false);
-@@ -9388,10 +11993,26 @@
+@@ -9417,10 +12045,26 @@
  	WRITE_ONCE(eth->zfp_tnl_rss_active, false);
  	WRITE_ONCE(eth->zfp_mesh_loaded, false);
  	WRITE_ONCE(eth->zfp_fttr_active, false);
@@ -6137,7 +6185,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	memset(eth->ppu_l2br_d13_prog, 0, sizeof(eth->ppu_l2br_d13_prog));
  	WRITE_ONCE(eth->ppu_l2br_d13u_active, false);
  	memset(eth->ppu_l2br_d13u_prog, 0, sizeof(eth->ppu_l2br_d13u_prog));
-@@ -9444,6 +12065,19 @@
+@@ -9473,6 +12117,19 @@
  				 ZX279133_PPU_TUN_CLASS_WORDS - 1U);
  		} else {
  			tun_classify_ok = true;
@@ -6157,7 +6205,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		}
  	}
  	agclk = zx279133_pps_agclk_get(eth, ZX279133_PPU_CORE_AGCLK);
-@@ -9564,11 +12198,39 @@
+@@ -9593,11 +12250,39 @@
  			ret = zx279133_ppu_companion_prepare(eth, fw);
  			if (ret)
  				goto out_gate;
@@ -6197,7 +6245,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		}
  	}
  	p = fw->data + 8 * inst_num + 16;
-@@ -9663,6 +12325,7 @@
+@@ -9692,6 +12377,7 @@
  	WRITE_ONCE(eth->rx_hash_ipv6_active, hash && rx_hash_ipv6);
  	WRITE_ONCE(eth->rx_hash_esp_active, hash && esp_hash);
  	WRITE_ONCE(eth->ppu_tun_classify_active, tun_classify_ok);
@@ -6205,7 +6253,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	if (hash) {
  		eth->rx_hash_loads++;
  		dev_info(eth->dev, "guarded %s%s RX hash installed, generation=%u\n",
-@@ -9671,8 +12334,10 @@
+@@ -9700,8 +12386,10 @@
  	}
  
  out_gate:
@@ -6217,7 +6265,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	zx279133_pps_agclk_put(eth, agclk);
  	release_firmware(fw);
  	return ret;
-@@ -9691,14 +12356,32 @@
+@@ -9720,6 +12408,23 @@
  {
  	if (READ_ONCE(eth->ppu_sqm_ext_active))
  		(void)zx279133_ppu_sqm_hooks_set(eth, false);
@@ -6241,8 +6289,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	/*
  	 * The WOE_SCH helpers of the TCF mode use the same indirect registers
  	 * and only take np_ind_lock.
- 	 */
- 	mutex_lock(&eth->np_ind_lock);
+@@ -9728,6 +12433,7 @@
  	if (READ_ONCE(eth->zfp_mesh_loaded) ||
  	    READ_ONCE(eth->zfp_fttr_active)) {
  		bool had_fttr = READ_ONCE(eth->zfp_fttr_active);
@@ -6250,7 +6297,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  
  		if (eth->zfp_x2g5_orig_588[2] == ZX279133_PPU_PC590_ORIG)
  			(void)zx279133_ppu_hash_write(eth, 588,
-@@ -9721,7 +12404,14 @@
+@@ -9750,7 +12456,14 @@
  		if (had_fttr)
  			(void)zx279133_ppu_scrub_idle_range(
  				eth, ZFP_FTTR_TX_PC, ZFP_FTTR_TX_WORDS);
@@ -6266,7 +6313,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	eth->ppu_prolog_active = false;
  	eth->ppu_usb_d22_loaded = false;
  	eth->ppu_mcode_prepared = false;
-@@ -9741,7 +12431,8 @@
+@@ -9770,7 +12483,8 @@
  	WRITE_ONCE(eth->wifi_woe_ppu_armed, false);
  	WRITE_ONCE(eth->ppu_sqm_ext_active, false);
  	if (READ_ONCE(eth->ppu_tun_ext_active) ||
@@ -6276,7 +6323,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		u32 gate = zx279133_pps_agclk_get(eth, ZX279133_PPU_CORE_AGCLK);
  		u64 blk[4];
  
-@@ -9764,17 +12455,30 @@
+@@ -9793,17 +12507,30 @@
  			(void)zx279133_ppu_scrub_idle_range(
  				eth, ZX279133_PPU_TUN_D04_PC,
  				ZX279133_PPU_TUN_D04_WORDS);
@@ -6308,7 +6355,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	memset(eth->ppu_l2br_d13_prog, 0, sizeof(eth->ppu_l2br_d13_prog));
  	WRITE_ONCE(eth->ppu_l2br_d13u_active, false);
  	memset(eth->ppu_l2br_d13u_prog, 0, sizeof(eth->ppu_l2br_d13u_prog));
-@@ -10162,6 +12866,7 @@
+@@ -10191,6 +12918,7 @@
  	ret = zx279133_ppu_mcode_prepare(eth);
  	if (ret) {
  		dev_err(eth->dev, "NP init: PPU microcode failed: %d\n", ret);
@@ -6316,7 +6363,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		return ret;
  	}
  	dev_info(eth->dev, "NP init: PPU microcode done\n");
-@@ -10170,6 +12875,7 @@
+@@ -10199,6 +12927,7 @@
  	ret = zx279133_np_ppu_init_tail(eth);
  	if (ret) {
  		dev_err(eth->dev, "NP init: PPU tables failed: %d\n", ret);
@@ -6324,7 +6371,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		return ret;
  	}
  	dev_info(eth->dev, "NP init: PPU tables done\n");
-@@ -10230,6 +12936,8 @@
+@@ -10259,6 +12988,8 @@
  	if (eth->companion_fttr && READ_ONCE(eth->fttr_enabled) &&
  	    !READ_ONCE(eth->fttr_stopping))
  		schedule_work(&eth->fttr_zcam_work);
@@ -10287,7 +10334,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  				if (entry->retired || entry->refused)
  					continue;
  				if (!all_bh &&
-@@ -4970,9 +6048,16 @@
+@@ -4972,9 +6050,16 @@
  {
  	int ret;
  
@@ -10305,7 +10352,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  #if IS_ENABLED(CONFIG_IPV6)
  	ret = register_inet6addr_notifier(&zx279133_offload_inet6addr_nb);
  	if (ret)
-@@ -5007,6 +6092,8 @@
+@@ -5009,6 +6094,8 @@
  err_inet:
  #endif
  	unregister_inetaddr_notifier(&zx279133_offload_inetaddr_nb);
@@ -10314,7 +10361,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	return ret;
  }
  
-@@ -5023,6 +6110,7 @@
+@@ -5025,6 +6112,7 @@
  	unregister_inetaddr_notifier(&zx279133_offload_inetaddr_nb);
  	zte_nppt_unregister_client(&zx279133_offload_ops);
  	cancel_work_sync(&zx279133_ft_resync_work);
@@ -10707,7 +10754,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  
  void zx279133_idm_set_masked(struct zx279133_eth *eth, u32 mask, bool masked)
  {
-@@ -1436,6 +1438,45 @@
+@@ -1451,6 +1453,45 @@
  	return false;
  }
  
@@ -10753,7 +10800,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  static int zx279133_idm_rx_process_queue(struct zx279133_eth *eth,
  					 struct napi_struct *napi,
  					 const struct zx279133_tun_ctx *tun_ctx,
-@@ -1491,6 +1532,8 @@
+@@ -1506,6 +1547,8 @@
  		}
  		word1 = le32_to_cpu(READ_ONCE(desc->length_flags));
  		len = word1 & GENMASK(13, 0);
@@ -10762,7 +10809,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  		if (unlikely(!valid_dma)) {
  			u64_stats_inc(&stats->rx_invalid_dma);
  		} else if (!zx279133_idm_rx_take_buffer(eth, dma, &buffer)) {
-@@ -2189,6 +2232,11 @@
+@@ -2204,6 +2247,11 @@
  						rx_fixup(skb);
  						len = skb->len;
  					}
@@ -10774,7 +10821,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  				} else {
  					rx_ndev = eth->ndev;
  				}
-@@ -2250,8 +2298,18 @@
+@@ -2266,8 +2314,18 @@
  			}
  			skb_record_rx_queue(skb, eth->xsk_pool ? 0 : (queue & 7) >> 2);
  			if (unlikely(READ_ONCE(eth->l2br_active_count) > 0))
@@ -10795,7 +10842,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			skb->protocol = eth_type_trans(skb, rx_ndev);
  			napi_gro_receive(napi, skb);
  			if ((source_port < ZX279133_WIFI_VPORT_BASE ||
-@@ -3806,3 +3864,96 @@
+@@ -3822,3 +3880,96 @@
  	return 0;
  }
  EXPORT_SYMBOL_GPL(zx279133_idm_epon_oam_xmit);
@@ -11263,7 +11310,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  }
  
  static struct net_device *
-@@ -2262,6 +2308,9 @@
+@@ -2270,6 +2316,9 @@
  				zx279133_wan_port_schedule_sync(eth);
  				WRITE_ONCE(eth->wifi_iso_l2br_first, true);
  			}
@@ -11273,7 +11320,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			queue_work(system_percpu_wq, &eth->wifi_sync_work);
  			if (flag_bit == ZX279133_WIFI_VPORT_F_MC2UC) {
  				unsigned long flags;
-@@ -3361,6 +3410,11 @@
+@@ -3369,6 +3418,11 @@
  		zx279133_nppt_queue_l2_fdb_sync(np);
  		zx279133_flow_offload_resync(eth);
  	}
