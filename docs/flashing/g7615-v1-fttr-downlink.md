@@ -100,7 +100,7 @@ bob_init:
   - zx279132 增加 `i2c1`（p0-9/p0-10，mux 0）与 `ssp1`（p1-6..p1-9，mux 0）功能
   - p0-9/p0-10 的 PWM 锁定保留：只放行 mux 0（i2c1），其他 mux 仍返回 `-EPERM`
 - `target/linux/zte/patches-7.3/101-clk-zx279133-ssp1.patch`
-  - LSP1 增加 SSP1 时钟：`SSP1_PCLK=18`、`SSP1_WCLK=19`、`RESET_SSP1=5`
+  - LSP1 增加 SSP1 时钟：`SSP1_PCLK=22`、`SSP1_WCLK=23`、`RESET_SSP1=11`
   - 寄存器偏移 `0x18`（SSP0 `0x14` 的下一个），位布局与 SSP0 相同：
     pclk gate bit0、wclk gate bit1、wclk mux bit9、one-based 分频 [16:11]、reset bit4
 - `target/linux/zte/files/arch/arm64/boot/dts/zte/zx279132.dtsi`

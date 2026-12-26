@@ -91,7 +91,6 @@ Subject: [PATCH] pinctrl: zx279133: zx279132: expose i2c1 (p0-9/p0-10) and ssp1 
  			return -EINVAL;
  		return zx279133_set_pin_mux(pctldev, group, 0);
  	default:
-
 --- a/Documentation/devicetree/bindings/pinctrl/zte,zx279133-pinctrl.yaml
 +++ b/Documentation/devicetree/bindings/pinctrl/zte,zx279133-pinctrl.yaml
 @@ -36,7 +36,7 @@

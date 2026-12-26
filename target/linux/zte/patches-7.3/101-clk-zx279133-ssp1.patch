@@ -3,39 +3,37 @@ Subject: [PATCH] clk: zx279133: add LSP1 SSP1 clock/reset for the G7615 V1 downl
 ---
 --- a/include/dt-bindings/clock/zte,zx279133-lsp.h
 +++ b/include/dt-bindings/clock/zte,zx279133-lsp.h
-@@ -25,5 +25,7 @@
- #define ZX279133_LSP1_CLK_I2C1_WCLK	15
- #define ZX279133_LSP1_CLK_SSP0_PCLK	16
- #define ZX279133_LSP1_CLK_SSP0_WCLK	17
-+#define ZX279133_LSP1_CLK_SSP1_PCLK	18
-+#define ZX279133_LSP1_CLK_SSP1_WCLK	19
+@@ -29,5 +29,7 @@
+ #define ZX279133_LSP1_CLK_TDM0_WCLK	19
+ #define ZX279133_LSP1_CLK_TDM1_PCLK	20
+ #define ZX279133_LSP1_CLK_TDM1_WCLK	21
++#define ZX279133_LSP1_CLK_SSP1_PCLK	22
++#define ZX279133_LSP1_CLK_SSP1_WCLK	23
  
  #endif
-
 --- a/include/dt-bindings/reset/zte,zx279133-lsp.h
 +++ b/include/dt-bindings/reset/zte,zx279133-lsp.h
-@@ -10,5 +10,6 @@
- #define ZX279133_LSP1_RESET_I2C0	2
- #define ZX279133_LSP1_RESET_I2C1	3
- #define ZX279133_LSP1_RESET_SSP0	4
-+#define ZX279133_LSP1_RESET_SSP1	5
+@@ -16,5 +16,6 @@
+ #define ZX279133_LSP1_RESET_TDM1_WCLK	8
+ #define ZX279133_LSP1_RESET_TDM1_ACLK	9
+ #define ZX279133_LSP1_RESET_TDM1_APB	10
++#define ZX279133_LSP1_RESET_SSP1	11
  
  #endif
-
 --- a/drivers/clk/clk-zx279133.c
 +++ b/drivers/clk/clk-zx279133.c
-@@ -74,8 +74,8 @@
- #define ZX279133_I2C_PCLK_GATE	0
- #define ZX279133_I2C_WCLK_GATE	1
- #define ZX279133_I2C_WCLK_MUX	9
--#define ZX279133_LSP1_NUM_CLKS	(ZX279133_LSP1_CLK_SSP0_WCLK + 1)
--#define ZX279133_LSP1_NUM_RESETS	(ZX279133_LSP1_RESET_SSP0 + 1)
+@@ -83,8 +83,8 @@
+ #define ZX279133_TDM_ACLK_RESET	5
+ #define ZX279133_TDM_WCLK_DIV_SHIFT	8
+ #define ZX279133_TDM_WCLK_DIV_WIDTH	9
+-#define ZX279133_LSP1_NUM_CLKS	(ZX279133_LSP1_CLK_TDM1_WCLK + 1)
+-#define ZX279133_LSP1_NUM_RESETS	(ZX279133_LSP1_RESET_TDM1_APB + 1)
 +#define ZX279133_LSP1_NUM_CLKS	(ZX279133_LSP1_CLK_SSP1_WCLK + 1)
 +#define ZX279133_LSP1_NUM_RESETS	(ZX279133_LSP1_RESET_SSP1 + 1)
  #define ZX279133_TOPCRM_PVT_PCLK_GATE_CTRL	0x30
  #define ZX279133_TOPCRM_PVT_PCLK_GATE	12
  #define ZX279133_TOPCRM_MISC_DIV_CTRL	0x58
-@@ -205,6 +205,9 @@
+@@ -214,6 +214,9 @@
  	struct clk_mux ssp0_mux;
  	struct clk_divider ssp0_divider;
  	struct clk_gate ssp0_gate;
@@ -44,8 +42,8 @@ Subject: [PATCH] clk: zx279133: add LSP1 SSP1 clock/reset for the G7615 V1 downl
 +	struct clk_gate ssp1_gate;
  	struct clk_mux i2c_muxes[2];
  	struct clk_gate i2c_gates[2];
- 	struct reset_controller_dev rcdev;
-@@ -1725,6 +1728,44 @@
+ 	struct clk_divider tdm_dividers[2];
+@@ -1848,6 +1851,44 @@
  				     "SSP0 WCLK registration failed\n");
  	priv->data.hws[ZX279133_LSP1_CLK_SSP0_WCLK] = hw;
  
@@ -87,6 +85,6 @@ Subject: [PATCH] clk: zx279133: add LSP1 SSP1 clock/reset for the G7615 V1 downl
 +				     "SSP1 WCLK registration failed\n");
 +	priv->data.hws[ZX279133_LSP1_CLK_SSP1_WCLK] = hw;
 +
- 	priv->data.num = ZX279133_LSP1_NUM_CLKS;
- 	data = &priv->data;
- 	priv->rcdev.ops = &zx279133_lsp1_reset_ops;
+ 	ret = zx279133_lsp1_register_tdm(dev, priv, base);
+ 	if (ret)
+ 		return ret;
