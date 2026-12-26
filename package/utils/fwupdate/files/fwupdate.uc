@@ -31,7 +31,7 @@ const STATE_DIR = '/tmp/fwupdate';
 const CHECK_FILE = STATE_DIR + '/check.json';
 const DOWNLOAD_FILE = STATE_DIR + '/download.json';
 const IMAGE = STATE_DIR + '/firmware.bin';
-const DEFAULT_REPO = 'cnjn/immortalwrt';
+const DEFAULT_REPO = 'xiaojing110/zwrt-build';
 const MAX_RELEASES = 100;
 const CHECK_INTERVAL = 86400;
 const RETRY_INTERVAL = 3600;
@@ -125,6 +125,30 @@ function parse_revision(rev) {
 	return { revision: rev, count: +m[1] + +(m[3] ?? 0), hash: m[4] };
 }
 
+// CI release tags of xiaojing110/zwrt-build:
+//   zwrt-YYYYMMDD-<sha>, zwrt-<board>-YYYYMMDD-<sha>, zwrt-g7615-r54-YYYYMMDD-<sha>
+// The date doubles as the revision counter, so a later build is newer.
+function parse_tag_revision(tag) {
+	let m = match(tag || '', /-([0-9]{8})-([0-9a-f]{7,40})$/);
+
+	if (!m)
+		return null;
+
+	return { revision: tag, count: +m[1], hash: m[2] };
+}
+
+// Release notes start with "- Target: `zte_g7615` (ZTE ZXHN G7615)".
+function release_target(rel) {
+	for (let line in split(rel.body || '', '\n')) {
+		let m = match(line, /^[ \t]*- Target:[ \t]*`([^`]+)`/);
+
+		if (m)
+			return normalize_model(m[1]);
+	}
+
+	return '';
+}
+
 function read_json(path) {
 	let data = fs.readfile(path);
 
@@ -193,25 +217,46 @@ function curl(cfg, args) {
 }
 
 function release_image(rel, dev) {
+	let target = release_target(rel);
+	let target_ok = target && index(dev.keys, target) >= 0;
+	let fallback = null;
+
 	for (let a in rel.assets || []) {
 		let name = a.name || '';
-		let m = match(name, /-(r[0-9]+(\+[0-9]+)?-[0-9a-f]+)\.bin$/);
 
-		if (!m || !model_matches(name, dev.keys, dev.source != 'manual'))
+		if (!match(name, /\.bin$/) || match(name, /initramfs/))
+			continue;
+
+		if (!target_ok && !model_matches(name, dev.keys, dev.source != 'manual'))
+			continue;
+
+		let m = match(name, /-(r[0-9]+(\+[0-9]+)?-[0-9a-f]+)\.bin$/);
+		let parsed = m ? parse_revision(m[1]) : null;
+
+		if (!parsed)
+			parsed = parse_tag_revision(rel.tag_name) || parse_tag_revision(rel.name);
+
+		if (!parsed)
 			continue;
 
 		let sha256 = match(a.digest || '', /^sha256:([0-9a-f]{64})$/);
-
-		return {
+		let img = {
 			name: name,
 			url: a.browser_download_url,
 			size: a.size,
 			sha256: sha256 ? sha256[1] : null,
-			parsed: parse_revision(m[1])
+			parsed: parsed
 		};
+
+		// Prefer the sysupgrade image when a release carries more than one .bin.
+		if (match(name, /sysupgrade/))
+			return img;
+
+		if (!fallback)
+			fallback = img;
 	}
 
-	return null;
+	return fallback;
 }
 
 function fetch_releases(cfg) {
@@ -339,12 +384,14 @@ function status() {
 	if (!chk?.release)
 		update = 'unchecked';
 	else if (fw.parsed && img?.parsed) {
-		if (img.parsed.count > fw.parsed.count)
+		if (img.parsed.hash == fw.parsed.hash)
+			update = 'current';
+		else if (img.parsed.count > fw.parsed.count)
 			update = (img.parsed.revision == cfg.ignore) ? 'ignored' : 'available';
 		else if (img.parsed.count < fw.parsed.count)
 			update = 'newer';
 		else
-			update = (img.parsed.hash == fw.parsed.hash) ? 'current' : 'different';
+			update = 'different';
 	}
 
 	return {

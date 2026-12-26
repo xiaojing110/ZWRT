@@ -282,7 +282,7 @@ return view.extend({
 		o.placeholder = data[0].model || '–';
 
 		o = s.option(form.Value, 'repo', _('GitHub repository'));
-		o.placeholder = 'cnjn/immortalwrt';
+		o.placeholder = 'xiaojing110/zwrt-build';
 
 		o = s.option(form.Value, 'mirror', _('Download mirror'),
 			_('Put in front of the image URL, for a GitHub mirror that is reachable from here. The image is still checked against the SHA-256 that GitHub publishes.'));

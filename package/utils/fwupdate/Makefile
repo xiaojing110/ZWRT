@@ -2,7 +2,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=fwupdate
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 PKG_LICENSE:=GPL-2.0-only
 
 include $(INCLUDE_DIR)/package.mk
@@ -16,10 +16,10 @@ define Package/fwupdate
 endef
 
 define Package/fwupdate/description
-  Checks the GitHub releases of the firmware once a day and installs a newer
-  image with sysupgrade. Images are matched to this device's model and
-  recognised by the revision at the end of their name, for example
-  zwrt-zte-zx279133-skyworth_sk-d840n-r38035-d301503f3e.bin.
+  Checks the GitHub releases of xiaojing110/zwrt-build once a day and installs
+  a newer image with sysupgrade. The device model is read from the Target
+  line of the release notes and the revision from the release tag
+  (zwrt-<board>-YYYYMMDD-<sha>).
 endef
 
 define Package/fwupdate/conffiles
