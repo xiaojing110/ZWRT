@@ -884,7 +884,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  }
  
  static void zx201_disable_pon(void *context)
-@@ -944,6 +1321,118 @@
+@@ -944,6 +1321,121 @@
  }
  static DEVICE_ATTR_ADMIN_RO(miniolt_gpon_counters);
  
