@@ -85,14 +85,25 @@ function readQosSummary() {
 	};
 }
 
+function boardName() {
+	let data = readfile('/tmp/sysinfo/board_name');
+	return data != null ? trim(data) : '';
+}
+
 function detectSoc(live) {
 	let is132 = (live && live.soc == 'zx279132');
+	// G100L-17N5 实测 NPU 1100/1200 MHz 挂死（看门狗重启），封顶 1000 MHz
+	let maxNpu = (!is132 && boardName() == 'zte,g100l-17n5') ? 1000 : null;
+	let validNpu = is132 ? VALID_NPU_132 : VALID_NPU_133;
+	if (maxNpu)
+		validNpu = filter(validNpu, function(f) { return f <= maxNpu; });
 	return {
 		soc: is132 ? 'zx279132' : 'zx279133',
 		is132: is132,
 		stockNpu: is132 ? 1000 : 688,
 		stockNppt: is132 ? 500 : 416,
-		validNpu: is132 ? VALID_NPU_132 : VALID_NPU_133,
+		maxNpu: maxNpu,
+		validNpu: validNpu,
 		validCci: is132 ? VALID_CCI_132 : VALID_CCI_133,
 		validNppt: is132 ? VALID_NPPT_132 : VALID_NPPT_133
 	};
@@ -205,6 +216,7 @@ function buildStatus() {
 		is_132: meta.is132,
 		stock_npu_mhz: meta.stockNpu,
 		stock_nppt_mhz: meta.stockNppt,
+		max_npu_mhz: meta.maxNpu,
 		live: live,
 		live_npu_mhz: liveNpuMhz(live, meta),
 		live_cci_mode: liveCciMode(live.cci_mux, meta.is132),

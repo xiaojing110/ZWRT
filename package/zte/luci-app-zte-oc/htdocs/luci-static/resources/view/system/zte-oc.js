@@ -302,6 +302,8 @@ return view.extend({
 		var initCci = cfg.cci_mode || state.live_cci_mode || 'auto';
 		var initNppt = state.live_nppt_mhz || cfg.nppt_freq || stockNppt;
 		var npuChoices = getNpuChoices(is132);
+		if (state.max_npu_mhz)
+			npuChoices = npuChoices.filter(function(c) { return c.val <= state.max_npu_mhz; });
 		var npptChoices = getNpptChoices(is132);
 
 		var npuSelect = E('select', { 'class': 'cbi-input-select', 'id': 'zte-oc-npu' },

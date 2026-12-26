@@ -33,9 +33,15 @@ valid_npu() {
 		esac
 	fi
 	case "$1" in
-		688|750|800|900|1000|1100|1200) return 0 ;;
+		688|750|800|900|1000|1100|1200) ;;
 		*) return 1 ;;
 	esac
+	# G100L-17N5 实测 1100/1200 MHz 会挂死（看门狗 60s 重启），封顶 1000 MHz
+	if [ -r /tmp/sysinfo/board_name ] && \
+	   [ "$(cat /tmp/sysinfo/board_name)" = "zte,g100l-17n5" ] && [ "$1" -gt 1000 ]; then
+		return 1
+	fi
+	return 0
 }
 
 valid_cci() {
