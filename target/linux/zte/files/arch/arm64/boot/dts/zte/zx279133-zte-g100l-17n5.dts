@@ -89,16 +89,6 @@
 	};
 
 	reserved-memory {
-		/*
-		 * Hardware WOE DDR (woe@19200000): 64 MiB TX buffer pools,
-		 * rings, TKPLA and the stock TCF queue descriptor pool.
-		 * Free on the 1 GiB map (secmon @ 0xbff70000).
-		 */
-		woe_ddr_reserved: buffer@93000000 {
-			reg = <0x0 0x93000000 0x0 0x04000000>;
-			no-map;
-		};
-
 		/* cmdline patch=bff70000: EL3 Secure Monitor / PSCI region. */
 		secmon_reserved: buffer@bff70000 {
 			reg = <0x0 0xbff70000 0x0 0x00090000>;
@@ -398,28 +388,12 @@
 	zte,companion-lan = <&zx201_lan>;
 	zte,companion-miniolt;
 	zte,companion-fttr;
-	/* MT7993 behind WOE: PPU overlay Variant C (connac3 RX) */
-	zte,woe-rx-connac3;
 	phy-mode = "10gbase-r";
 
 	fixed-link {
 		speed = <10000>;
 		full-duplex;
 	};
-};
-
-/*
- * Hardware Wi-Fi forwarding for the MT7993 (ZTE WOE adapter of mt7996e):
- * WOE0 = RRO 3.1 RXDMAD_C + TX ring 18, WOE1 = TX ring 19.
- */
-&woe {
-	memory-region = <&woe_ddr_reserved>;
-	/* Stock woe_global_cfg.dat band sizes + TCF queue mode. */
-	zte,woe-band-tokens = <2048 7168>, <9216 16384>;
-	zte,woe-band-buffers = <8192 16384>;
-	zte,woe-tx-buf-size = <1600>;
-	zte,woe-tcf-queue-mode;
-	status = "okay";
 };
 
 &direct_ge_ports {
