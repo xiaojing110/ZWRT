@@ -101,7 +101,9 @@ static void roam_move_done(struct zmeshd_roam_engine *eng,
 	size_t i;
 
 	e->btm_inflight = false;
+	e->btm_from_weak = false;
 	e->reject_streak = 0U;
+	e->reject_from_weak = false;
 	e->cooldown_until_ms = now_ms + ZMESH_ROAM_ACCEPT_LOCK_MS;
 	eng->btm_accepted++;
 	if (e->move_ms[0] != 0ULL && now_ms - e->move_ms[0] <= ZMESH_ROAM_BOUNCE_WINDOW_MS) {
@@ -313,11 +315,13 @@ zmeshd_roam_observe_sta(struct zmeshd_roam_engine *eng,
 
 			sm_dbm = zmeshd_roam_smoothed_dbm(e);
 			/*
-			 * M4-T2 / M4-R3: Signal recovery >= -62 dBm unlocks rejection exponential
-			 * backoff immediately while preserving any 30s post-accept stability lock!
+			 * M4-T2 / M4-R3: Signal recovery >= -62 dBm unlocks weak-signal roam
+			 * rejection backoff immediately while preserving any 30s post-accept
+			 * stability lock, without clearing strong-signal band-steering backoff!
 			 */
-			if (e->reject_streak > 0U && sm_dbm >= -62) {
+			if (e->reject_streak > 0U && e->reject_from_weak && sm_dbm >= -62) {
 				e->reject_streak = 0U;
+				e->reject_from_weak = false;
 				if (!e->btm_inflight)
 					e->cooldown_until_ms = 0ULL;
 			}
@@ -511,8 +515,12 @@ static void roam_apply_reject_backoff(struct zmeshd_roam_engine *eng,
 				      uint64_t now_ms)
 {
 	uint64_t wait_ms;
+	bool was_inflight = e->btm_inflight;
 
 	e->btm_inflight = false;
+	e->reject_from_weak = was_inflight ? e->btm_from_weak :
+			      (e->has_rssi && zmeshd_roam_smoothed_dbm(e) < -62);
+	e->btm_from_weak = false;
 	if (e->reject_streak < 10U)
 		e->reject_streak++;
 	if (e->reject_streak == 1U)
@@ -542,13 +550,14 @@ void zmeshd_roam_mark_btm_sent(struct zmeshd_roam_engine *eng,
 		return;
 	e = zmeshd_roam_find_sta(eng, sta_mac);
 	if (e) {
+		if (e->has_rssi)
+			rssi = zmeshd_roam_smoothed_dbm(e);
 		e->btm_inflight = true;
 		e->btm_was_hard = is_hard;
+		e->btm_from_weak = (e->has_rssi && rssi < -62);
 		e->btm_sent_ms  = now_ms;
 		if (dst_bssid)
 			memcpy(e->btm_target_bssid, dst_bssid, 6U);
-		if (e->has_rssi)
-			rssi = zmeshd_roam_smoothed_dbm(e);
 	}
 	if (is_hard)
 		eng->hard_btm_sent++;

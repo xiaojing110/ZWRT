@@ -529,6 +529,41 @@ static enum bob_bin_chip bin_file_chip_family(const char *path)
 	return BOB_CHIP_UNKNOWN;
 }
 
+/*
+ * Detect ZTE uncalibrated GN28L96/GN28L97 default template blobs: Page 0x83
+ * APD temperature LUT (blob+0x3c0, 64 B = 32 big-endian 12-bit DAC entries)
+ * is filled with a constant placeholder (e.g. 0x04a repeated 32 times)
+ * instead of a real factory-calibrated temperature ramp.
+ *
+ * Real ZTE GN28L96/GN28L97 blobs pack hardware control bits in the upper
+ * nibble of the MSB byte (e.g. 0xa0 at blob+0x3ee / Page 0x83 reg 0xee:
+ * 0xa04a in templates, 0xa0f5 in calibrated ramps), so mask lut[i] with 0x0f
+ * when comparing the 32 APD DAC values for flatness.
+ */
+static bool bin_file_page83_apd_lut_is_flat(const char *path)
+{
+	uint8_t lut[64];
+	uint16_t ref;
+	int fd;
+	ssize_t n;
+
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+	n = pread(fd, lut, sizeof(lut), 0x3c0);
+	close(fd);
+	if (n != (ssize_t)sizeof(lut))
+		return false;
+	ref = (uint16_t)(((uint16_t)(lut[0] & 0x0fU) << 8) | lut[1]);
+	for (size_t i = 2U; i < sizeof(lut); i += 2U) {
+		uint16_t val = (uint16_t)(((uint16_t)(lut[i] & 0x0fU) << 8) |
+					  lut[i + 1U]);
+		if (val != ref)
+			return false;
+	}
+	return true;
+}
+
 static uint32_t calib_ieee_crc32_le(const uint8_t *buf, size_t len)
 {
 	uint32_t crc = 0xffffffffU;
@@ -560,6 +595,15 @@ static bool bin_file_crc_valid(const char *path)
 			    ((uint32_t)buf[1026] << 16) |
 			    ((uint32_t)buf[1027] << 24);
 	return calib_ieee_crc32_le(buf, 1024U) == expected;
+}
+
+static bool bin_file_is_calibrated_l96(const char *path)
+{
+	enum bob_bin_chip chip = bin_file_chip_family(path);
+
+	if (chip != BOB_CHIP_GN28L96 && chip != BOB_CHIP_GN28L97)
+		return false;
+	return bin_file_crc_valid(path) && !bin_file_page83_apd_lut_is_flat(path);
 }
 
 static bool bin_file_override_ok(const char *path, enum bob_bin_chip expected_chip)
@@ -621,6 +665,7 @@ static bool dir_has_any_bin_file(const char *dir)
 static bool find_bin_calib_file(const char *dir, bool want_epon, bool exact_only,
 				enum bin_chip_filter filt, bool is_override,
 				enum bob_bin_chip expected_chip,
+				bool require_calibrated_l96,
 				char *out_path, size_t out_sz)
 {
 	static const char * const epon_cands[] = {
@@ -654,7 +699,8 @@ static bool find_bin_calib_file(const char *dir, bool want_epon, bool exact_only
 		if (file_exists_nonempty(dir, first[i], out_path, out_sz, &fsz) &&
 		    (fsz == 1028U || fsz == 1024U) &&
 		    bin_file_matches_chip_filter(out_path, filt) &&
-		    (!is_override || bin_file_override_ok(out_path, expected_chip)))
+		    (!is_override || bin_file_override_ok(out_path, expected_chip)) &&
+		    (!require_calibrated_l96 || bin_file_is_calibrated_l96(out_path)))
 			return true;
 	}
 	if (!exact_only) {
@@ -663,7 +709,8 @@ static bool find_bin_calib_file(const char *dir, bool want_epon, bool exact_only
 			if (file_exists_nonempty(dir, second[i], out_path, out_sz, &fsz) &&
 			    (fsz == 1028U || fsz == 1024U) &&
 			    bin_file_matches_chip_filter(out_path, filt) &&
-			    (!is_override || bin_file_override_ok(out_path, expected_chip)))
+			    (!is_override || bin_file_override_ok(out_path, expected_chip)) &&
+			    (!require_calibrated_l96 || bin_file_is_calibrated_l96(out_path)))
 				return true;
 		}
 		for (size_t i = 0; i < sizeof(generic_cands) / sizeof(generic_cands[0]); i++) {
@@ -671,7 +718,8 @@ static bool find_bin_calib_file(const char *dir, bool want_epon, bool exact_only
 			if (file_exists_nonempty(dir, generic_cands[i], out_path, out_sz, &fsz) &&
 			    (fsz == 1028U || fsz == 1024U) &&
 			    bin_file_matches_chip_filter(out_path, filt) &&
-			    (!is_override || bin_file_override_ok(out_path, expected_chip)))
+			    (!is_override || bin_file_override_ok(out_path, expected_chip)) &&
+			    (!require_calibrated_l96 || bin_file_is_calibrated_l96(out_path)))
 				return true;
 		}
 	}
@@ -702,7 +750,8 @@ static bool find_bin_calib_file(const char *dir, bool want_epon, bool exact_only
 			if (stat(fp, &sb) == 0 && S_ISREG(sb.st_mode) &&
 			    (sb.st_size == 1028 || sb.st_size == 1024) &&
 			    bin_file_matches_chip_filter(fp, filt) &&
-			    (!is_override || bin_file_override_ok(fp, expected_chip))) {
+			    (!is_override || bin_file_override_ok(fp, expected_chip)) &&
+			    (!require_calibrated_l96 || bin_file_is_calibrated_l96(fp))) {
 				if (str_contains_ci(de->d_name, pref_tag)) {
 					memcpy(out_path, fp, (size_t)fn + 1U);
 					closedir(d);
@@ -1777,7 +1826,7 @@ static bool find_bin_in_mounts(const struct calib_mount *mounts, size_t nmnts,
 		if (mounts[m].is_override)
 			continue;
 		if (find_bin_calib_file(mounts[m].dir, want_epon, true, filt,
-					false, BOB_CHIP_UNKNOWN,
+					false, BOB_CHIP_UNKNOWN, false,
 					factory_tgt.src_path, sizeof(factory_tgt.src_path))) {
 			factory_tgt.kind = CALIB_TARGET_BIN;
 			factory_tgt.mnt_idx = (int)m;
@@ -1791,13 +1840,78 @@ static bool find_bin_in_mounts(const struct calib_mount *mounts, size_t nmnts,
 			if (mounts[m].is_override)
 				continue;
 			if (find_bin_calib_file(mounts[m].dir, want_epon, false, filt,
-						false, BOB_CHIP_UNKNOWN,
+						false, BOB_CHIP_UNKNOWN, false,
 						factory_tgt.src_path, sizeof(factory_tgt.src_path))) {
 				factory_tgt.kind = CALIB_TARGET_BIN;
 				factory_tgt.mnt_idx = (int)m;
 				factory_tgt.used_fallback = true;
 				factory_found = true;
 				break;
+			}
+		}
+	}
+	/*
+	 * Some GN28L96/GN28L97 boards ship both bob_GN28L96_gpon.bin and
+	 * bob_GN28L96_epon.bin (or a generic bobdefault_{epon,gpon}.bin) in
+	 * factory MTD, where only one blob was factory-calibrated while the
+	 * other is an uncalibrated default template (flat 12-bit Page 0x83
+	 * APD LUT across 0x3c0..0x3ff, ignoring upper control bits like 0xa0
+	 * at 0x3ee).  Prefer a CRC-valid calibrated GN28L96/GN28L97 blob:
+	 * same mode first (including bob/ subdir on the same mount and other
+	 * factory mounts), then sibling gpon<->epon mode, then generic/untagged
+	 * blobs such as bob.bin or GN28L96.bin.
+	 */
+	if (factory_found) {
+		enum bob_bin_chip fchip = bin_file_chip_family(factory_tgt.src_path);
+		bool maybe_l96_flat =
+			(fchip == BOB_CHIP_GN28L96 || fchip == BOB_CHIP_GN28L97 ||
+			 fchip == BOB_CHIP_UNKNOWN) &&
+			bin_file_page83_apd_lut_is_flat(factory_tgt.src_path);
+
+		if (maybe_l96_flat) {
+			bool replaced = false;
+
+			for (size_t m = 0; m < nmnts && !replaced; m++) {
+				char alt_path[512];
+				if (mounts[m].is_override)
+					continue;
+				if (!find_bin_calib_file(mounts[m].dir, want_epon, true, filt,
+							 false, BOB_CHIP_UNKNOWN, true,
+							 alt_path, sizeof(alt_path)))
+					continue;
+				snprintf(factory_tgt.src_path, sizeof(factory_tgt.src_path),
+					 "%s", alt_path);
+				factory_tgt.mnt_idx = (int)m;
+				factory_tgt.used_fallback = false;
+				replaced = true;
+			}
+			for (size_t m = 0; m < nmnts && !replaced; m++) {
+				char alt_path[512];
+				if (mounts[m].is_override)
+					continue;
+				if (!find_bin_calib_file(mounts[m].dir, !want_epon, true, filt,
+							 false, BOB_CHIP_UNKNOWN, true,
+							 alt_path, sizeof(alt_path)))
+					continue;
+				snprintf(factory_tgt.src_path, sizeof(factory_tgt.src_path),
+					 "%s", alt_path);
+				factory_tgt.mnt_idx = (int)m;
+				factory_tgt.used_fallback = true;
+				replaced = true;
+			}
+			for (size_t m = 0; m < nmnts && !replaced; m++) {
+				char alt_path[512];
+				if (mounts[m].is_override)
+					continue;
+				if (!find_bin_calib_file(mounts[m].dir, !want_epon, false, filt,
+							 false, BOB_CHIP_UNKNOWN, true,
+							 alt_path, sizeof(alt_path)))
+					continue;
+				snprintf(factory_tgt.src_path, sizeof(factory_tgt.src_path),
+					 "%s", alt_path);
+				factory_tgt.mnt_idx = (int)m;
+				factory_tgt.used_fallback = true;
+				replaced = true;
 			}
 		}
 	}
@@ -1829,7 +1943,7 @@ static bool find_bin_in_mounts(const struct calib_mount *mounts, size_t nmnts,
 			if (!mounts[m].is_override)
 				continue;
 			if (find_bin_calib_file(mounts[m].dir, want_epon, true, filt,
-						true, expected_chip,
+						true, expected_chip, false,
 						out->src_path, sizeof(out->src_path))) {
 				out->kind = CALIB_TARGET_BIN;
 				out->mnt_idx = (int)m;
@@ -1841,7 +1955,7 @@ static bool find_bin_in_mounts(const struct calib_mount *mounts, size_t nmnts,
 			if (!mounts[m].is_override)
 				continue;
 			if (find_bin_calib_file(mounts[m].dir, want_epon, false, filt,
-						true, expected_chip,
+						true, expected_chip, false,
 						out->src_path, sizeof(out->src_path))) {
 				out->kind = CALIB_TARGET_BIN;
 				out->mnt_idx = (int)m;

@@ -13083,7 +13083,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  #endif
 --- a/drivers/net/ethernet/zte/zx279133-woe.c
 +++ b/drivers/net/ethernet/zte/zx279133-woe.c
-@@ -672,7 +672,7 @@
+@@ -677,7 +677,7 @@
  	/*
  	 * OEM np.ko:woeRxSetupMT7915 (0x1c0dc): keep BIT(1) rxd_swap_en |
  	 * BIT(0) dmad_swap_en enabled so RXQM byte-swaps MT7916 LE 16B RXDMAD
@@ -13092,7 +13092,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	 * PC 7304 trap62 reason=0x17 on PKT_TYPE_NORMAL).
  	 */
  	writel(ZTE_WOE_RX_SWAP_DEFAULT, w->base + ZX133_WOE_RX_BITMAP_EN);
-@@ -4916,6 +4916,8 @@
+@@ -4921,6 +4921,8 @@
  	st->quarantined_slots = (u32)atomic_read(&p->quarantine_slot_cnt);
  	st->pop_cnt = (u64)atomic64_read(&slab->pop_cnt);
  	st->recycle_cnt = (u64)atomic64_read(&slab->recycle_cnt);

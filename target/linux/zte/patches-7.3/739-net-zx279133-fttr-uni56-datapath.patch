@@ -303,7 +303,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			dev_warn(dev, "failed to bring up the LAN conduit\n");
 --- a/drivers/net/ethernet/zte/zx279133-tm.c
 +++ b/drivers/net/ethernet/zte/zx279133-tm.c
-@@ -898,7 +898,7 @@
+@@ -908,7 +908,7 @@
  static_assert(ARRAY_SIZE(zx279133_ssch_offsets) ==
  	      ARRAY_SIZE(((struct zx279133_eth *)0)->ssch_saved));
  
@@ -312,7 +312,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  {
  	u64 clock = 0;
  	unsigned int i;
-@@ -911,13 +911,67 @@
+@@ -921,13 +921,67 @@
  	clock = div64_u64(clock * 768ULL, 1000ULL);
  	if (!clock)
  		return 0x1fffffffU;
@@ -382,7 +382,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	u32 comp_fill = eth->zx201_tagging ?
  			zx279133_ssch_companion_fill(eth) : 0x1fffffffU;
  	unsigned int i;
-@@ -950,19 +1004,26 @@
+@@ -960,19 +1014,26 @@
  
  	for (i = 0; i < ZX279133_SSCH_QUEUE_COUNT; i++) {
  		u32 ssch_q_weight = (i < 64U) ? 0x1000U : 0x100U;
@@ -412,7 +412,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  				 comp_fill < 0x1fffffffU;
  
  		ret = zx279133_ssch_ind_write_locked(eth, 1, i,
-@@ -970,7 +1031,9 @@
+@@ -980,7 +1041,9 @@
  		if (ret)
  			goto out_gate;
  		ret = zx279133_ssch_ind_write_locked(eth, 2, i,
@@ -423,7 +423,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		if (ret)
  			goto out_gate;
  	}
-@@ -987,6 +1050,9 @@
+@@ -997,6 +1060,9 @@
  	writel((eth->ssch_saved[2] & ~ZX279133_SSCH_FILL_TIME_MASK) | 0x400U,
  	       eth->base + ZX279133_SSCH_FILL_TIME);
  	writel(250000000, eth->base + ZX279133_SSCH_AGING_TIME);

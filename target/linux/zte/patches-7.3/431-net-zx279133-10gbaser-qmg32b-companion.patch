@@ -339,7 +339,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  	       FIELD_PREP(ZX279133_QMG_LOW16_MASK, desc_in_lo),
  	       eth->base + ZX279133_QMG_DESC_IN);
  	writel(FIELD_PREP(ZX279133_QMG_VR_TOTAL_MASK, 70) |
-@@ -889,8 +898,28 @@
+@@ -899,8 +908,28 @@
  static_assert(ARRAY_SIZE(zx279133_ssch_offsets) ==
  	      ARRAY_SIZE(((struct zx279133_eth *)0)->ssch_saved));
  
@@ -368,7 +368,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  	unsigned int i;
  	u32 gate;
  	int ret = 0;
-@@ -933,10 +962,15 @@
+@@ -943,10 +972,15 @@
  			goto out_gate;
  	}
  	for (i = 0; i < ZX279133_SSCH_PORT_COUNT; i++) {
@@ -386,7 +386,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  		if (ret)
  			goto out_gate;
  	}
-@@ -954,7 +988,8 @@
+@@ -964,7 +998,8 @@
  	       eth->base + ZX279133_SSCH_FILL_TIME);
  	writel(250000000, eth->base + ZX279133_SSCH_AGING_TIME);
  	writel((eth->ssch_saved[0] & ~ZX279133_SSCH_FLAT_CFG_MASK) |
