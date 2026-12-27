@@ -23,10 +23,19 @@
  *              never bind parallel-NAND template GPIOs 52..54 on G7615.
  *  - Wi-Fi:    MediaTek MT7976CN + MT7916AN AX3000 DBDC on dual-HIF PCIe0 (Gen1,
  *              14c3:790a) + PCIe1 (Gen2, 14c3:7906) with 0-CPU WOE hardware offload
- *  - Ethernet: 1x 2.5GbE Realtek RTL8221B (C45 @ MDIO0 PHY 1 -> XMAC1/XPCS1/Uni-SerDes Lane 1 -> lan1;
+ *  - Ethernet (verified on CT vid=141 via /proc/capability/ethernetopt|ethernetmac,
+ *              /proc/lanrate, rlt8226b.ko loaded, /proc/capability/portinfo lan=5 ge=5):
+ *              5 netdevs, 2x 2.5G XFI_CAB + 3x 1G GMII:
+ *                eth0 hw port 5  XFI_CAB 2500M  -> XMAC1/XPCS1/UNI SerDes lane 1 -> nppt "lan1"
+ *                eth1 hw port 1  GMII    1000M  -> SMAC0 -> direct_ge_ports port@0 "lan2"
+ *                eth2 hw port 2  GMII    1000M  -> SMAC1 -> port@1 "lan3"
+ *                eth3 hw port 3  GMII    1000M  -> SMAC2 -> port@2 "lan4"
+ *                eth4 hw port 4  XFI_CAB 2500M  -> SMAC3 -> port@3 "lan5" (optical=1,
+ *                                                 下行 FTTR 光口, UX3326 BOSA)
+ *              2.5G PHY driver: rlt8226b (Realtek RTL8226B, C45 @ MDIO0 PHY 1 for nppt,
+ *              SMAC3 XFI_CAB PHY @ MDIO0 0xd).  3x 1G internal GE PHYs @ MDIO0 0xa..0xc.
  *              hardware reset on gpio2.4 is released high by U-Boot and intentionally
- *              not pulsed on ifup to avoid 3..4 s link renegotiation)
- *              3x 1GbE   Internal GE PHYs 0xb..0xd (@ MDIO0 -> SMAC1..3 -> lan2..lan4)
+ *              not pulsed on ifup to avoid 3..4 s link renegotiation
  *  - Optical:  Multi-protocol (XG-PON / GPON / XGS-PON / 1G-EPON / 10G-EPON) &
  *              multi-BOSA adaptive optical interface on hardware &i2c0 (p0-7/p0-8;
  *              &i2c1 on p0-9/p0-10 is mux 0 = i2c1 for the downstream UX3326
@@ -45,7 +54,7 @@
 / {
 	model = "ZTE ZXHN G7615";
 	compatible = "zte,g7615", "zte,g7615-cu", "zte,g7615-ct",
-		     "zte,g7615-cmcc", "zte,hx5-fm1pro", "zte,zx279132";
+		     "zte,g7615-cmcc", "zte,hx5-fm1pro", "zte,132s", "zte,zx279132";
 
 	aliases {
 		led-boot = &led_power;
@@ -219,9 +228,27 @@
 };
 
 &mdio0 {
-	rtl8221b: ethernet-phy@1 {
+	/*
+	 * G7615 V1 CT vid=141 (stock plat_132.ko 实测):
+	 *  - 2.5G XFI_CAB PHY on XMAC1/XPCS1/UNI SerDes lane 1 (nppt "lan1") @ 0x1
+	 *  - 3x 1G GE PHY on SMAC0..2 (hw ports 1..3) @ 0xa..0xc
+	 *  - 2.5G XFI_CAB PHY on SMAC3 (hw port 4, eth4, optical=1 下行光口) @ 0xd
+	 *  2.5G 两颗都是 Realtek RTL8226B（原厂加载 rlt8226b.ko），C45。
+	 *  原厂 plat_132.ko 的 outer-phy 表：地址 0a 0b 0c 0d + 驱动名 "r8226b"。
+	 */
+	rtl8226b: ethernet-phy@1 {
 		compatible = "ethernet-phy-ieee802.3-c45";
 		reg = <0x1>;
+	};
+
+	phy10: ethernet-phy@a {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <0xa>;
+	};
+
+	/* SMAC3 2.5G PHY: RTL8226B, C45（覆盖 dtsi 里的 c22 定义） */
+	ethernet-phy@d {
+		compatible = "ethernet-phy-ieee802.3-c45";
 	};
 };
 
@@ -231,20 +258,37 @@
 
 &nppt {
 	label = "lan1";
-	phy-handle = <&rtl8221b>;
+	phy-handle = <&rtl8226b>;
 };
 
 &direct_ge_ports {
-	port@1 {
+	port@0 {
+		reg = <0>;
+		phy-handle = <&phy10>;
+		phy-mode = "gmii";
 		label = "lan2";
 	};
 
-	port@2 {
+	port@1 {
+		reg = <1>;
+		phy-handle = <&phy11>;
+		phy-mode = "gmii";
 		label = "lan3";
 	};
 
-	port@3 {
+	port@2 {
+		reg = <2>;
+		phy-handle = <&phy12>;
+		phy-mode = "gmii";
 		label = "lan4";
+	};
+
+	/* SMAC3 / hw port 4: 2.5G XFI_CAB (eth4, optical=1 -> FTTR downlink BOSA) */
+	port@3 {
+		reg = <3>;
+		phy-handle = <&phy13>;
+		phy-mode = "2500base-x";
+		label = "lan5";
 	};
 };
 
@@ -364,11 +408,11 @@
 };
 
 &msi2 {
-	status = "disabled";
+	status = "okay";
 };
 
 &pcie2 {
-	status = "disabled";
+	status = "okay";
 };
 
 &woe {
