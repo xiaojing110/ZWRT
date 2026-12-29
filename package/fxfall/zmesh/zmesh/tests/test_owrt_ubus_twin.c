@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -125,6 +126,13 @@ static void *mock_ubus_thread(void *arg)
 		cfd = srv->q_fds[srv->q_head % 64U];
 		srv->q_head++;
 		pthread_mutex_unlock(&srv->lock);
+
+		{
+			struct timeval tv;
+			tv.tv_sec = 2;
+			tv.tv_usec = 0;
+			(void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		}
 
 		while (total + 1U < sizeof(req)) {
 			n = recv(cfd, req + total, sizeof(req) - 1U - total, 0);

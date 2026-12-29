@@ -125,7 +125,7 @@ static const struct zmesh_mod_desc g_spy_desc = {
 static void test_m1_r1_abi_and_ordinals(void)
 {
 	assert(sizeof(struct zmesh_mod_desc) == 72U);
-	assert(sizeof(struct zmesh_proto_ops) == 80U);	/* ABI v3 */
+	assert(sizeof(struct zmesh_proto_ops) == 96U);	/* ABI v3 */
 	assert(sizeof(struct zmesh_npu_roam_req_abi) == 24U);
 
 	/* FG-ZRM-28: No collision with existing action ordinals 0..13 */

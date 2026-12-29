@@ -197,7 +197,7 @@ const GUEST_SECTIONS = {
 function as_list(v) {
 	if (type(v) == 'array')
 		return v;
-	return filter(split(trim('' + (v ?? '')), /\s+/), (x) => length(x) > 0);
+	return filter(split(trim('' + (v ?? '')), /[ \t\r\n]+/), (x) => length(x) > 0);
 }
 
 /* Zones that zte-fttr-mgmt and zte-pon-mgmt make to reach other units: masqueraded too, no way out */
@@ -848,6 +848,8 @@ function apply_radio(r, ov) {
 	const dev = r.name;
 	const val = (o) => trim('' + (ov?.[`band_${r.band}_${o}`] ?? ''));
 	let ch = val('channel'), ht = val('htmode');
+	if (!length(ht))
+		ht = trim('' + (g[`band_${r.band}_htmode`] ?? ''));
 	const txp = val('txpower'), lvl = val('power_level');
 	const hw = (length(ch) || length(ht) || length(lvl)) ? radio_hw(r) : null;
 
@@ -1170,6 +1172,8 @@ for (let r in radios) {
 			set_if_diff(psec, 'key', sec_cfg.key);
 		set_if_diff(psec, 'hidden', hidden);
 		set_if_diff(psec, 'ieee80211k', r11k);
+		set_if_diff(psec, 'rrm_neighbor_report', r11k);
+		set_if_diff(psec, 'rrm_beacon_report', r11k);
 		set_if_diff(psec, 'bss_transition', r11v);
 		set_if_diff(psec, 'wnm_sleep_mode', r11v);
 

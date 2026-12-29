@@ -210,7 +210,7 @@ bool zmeshd_datapath_lookup_fdb_port(struct zmeshd_datapath *dp, const struct zm
 				     char *ifname_out, size_t ifname_cap)
 {
 	char path[256];
-	struct zmesh_br_fdb_rec recs[64];
+	struct zmesh_br_fdb_rec recs[32];
 	int fd;
 	ssize_t n;
 

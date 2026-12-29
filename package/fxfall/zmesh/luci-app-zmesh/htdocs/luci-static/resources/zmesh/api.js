@@ -9,7 +9,11 @@
 
 var SVG_NS = 'http://www.w3.org/2000/svg';
 var XLINK_NS = 'http://www.w3.org/1999/xlink';
-var CSS_ID = 'zmesh-css-v15';
+var CSS_ID = 'zmesh-css-v16';
+var fpMod = (typeof floorplan !== 'undefined' && floorplan) ? floorplan : {
+	getLayoutMode: function() { return 'topology'; },
+	setLayoutMode: function() {}
+};
 var ouiPromise = null;
 var i18nPromise = null;
 
@@ -295,13 +299,121 @@ var callUpgradeStatus = rpc.declare({
 	expect: { '': {} }
 });
 
+var callGetAcOverview = rpc.declare({
+	object: 'luci.zmesh',
+	method: 'get_ac_overview',
+	expect: { '': {} }
+});
+
+var callSaveAcProfile = rpc.declare({
+	object: 'luci.zmesh',
+	method: 'save_ac_profile',
+	params: [ 'payload' ],
+	expect: { '': {} }
+});
+
+var callDeleteAcProfile = rpc.declare({
+	object: 'luci.zmesh',
+	method: 'delete_ac_profile',
+	params: [ 'payload' ],
+	expect: { '': {} }
+});
+
+var callSaveAcGroup = rpc.declare({
+	object: 'luci.zmesh',
+	method: 'save_ac_group',
+	params: [ 'payload' ],
+	expect: { '': {} }
+});
+
+var callDeleteAcGroup = rpc.declare({
+	object: 'luci.zmesh',
+	method: 'delete_ac_group',
+	params: [ 'payload' ],
+	expect: { '': {} }
+});
+
+var callSaveAcNode = rpc.declare({
+	object: 'luci.zmesh',
+	method: 'save_ac_node',
+	params: [ 'payload' ],
+	expect: { '': {} }
+});
+
+var callDeleteAcNode = rpc.declare({
+	object: 'luci.zmesh',
+	method: 'delete_ac_node',
+	params: [ 'payload' ],
+	expect: { '': {} }
+});
+
+var callAcReconcile = rpc.declare({
+	object: 'luci.zmesh',
+	method: 'ac_reconcile',
+	params: [ 'payload' ],
+	expect: { '': {} }
+});
+
+var callAcRrmPlan = rpc.declare({
+	object: 'luci.zmesh',
+	method: 'ac_rrm_plan',
+	params: [ 'payload' ],
+	expect: { '': {} }
+});
+
+var callAcPoeAction = rpc.declare({
+	object: 'luci.zmesh',
+	method: 'ac_poe_action',
+	params: [ 'payload' ],
+	expect: { '': {} }
+});
+
+var callAcWidsAck = rpc.declare({
+	object: 'luci.zmesh',
+	method: 'ac_wids_ack',
+	params: [ 'payload' ],
+	expect: { '': {} }
+});
+
+var callSaveAcGuard = rpc.declare({
+	object: 'luci.zmesh',
+	method: 'save_ac_guard',
+	params: [ 'payload' ],
+	expect: { '': {} }
+});
+
+var AC_DOM_SHORT = {
+	vap_plan: 'VAP',
+	radio_phy: 'PHY',
+	port_vlan: 'VLAN',
+	qos_limit: 'QoS',
+	mac_acl: 'ACL',
+	ft_11r: '11r'
+};
+
+function renderDomainBadges(domains) {
+	if (!Array.isArray(domains) || !domains.length)
+		return '';
+	return E('div', { 'class': 'zmesh-dom-strip' }, domains.map(function(d) {
+		var st = String((d && d.state) || 'pending').toLowerCase();
+		var cls = 'zmesh-dom-chip is-' + (st === 'applied' || st === 'clamped' || st === 'rejected' ? st : 'pending');
+		var code = String((d && d.domain) || '');
+		var lbl = AC_DOM_SHORT[code] || code.toUpperCase();
+		var det = (d && d.detail) ? (' · ' + String(d.detail)) : '';
+		return E('span', {
+			'class': cls,
+			'title': lbl + ': ' + st.toUpperCase() + det
+		}, [ lbl + ' ' + (st === 'applied' ? '✓' : (st === 'clamped' ? '≈' : (st === 'rejected' ? '✕' : '…'))) ]);
+	}));
+}
+
 function ensureCss() {
 	if (typeof document === 'undefined' || document.getElementById(CSS_ID))
 		return;
 	var link = document.createElement('link');
 	link.id = CSS_ID;
 	link.rel = 'stylesheet';
-	link.href = L.resource('zmesh/zmesh.css') + '?v=1.1.0-r25';
+	link.href = L.resource('zmesh/zmesh.css') + '?v=3.1.0-r1';
 	document.head.appendChild(link);
 }
 
@@ -2461,8 +2573,8 @@ function renderClientBandPills(c) {
 	}
 	if (c.pinned_node)
 		out.push(pill('cyan', _('Pin Node:') + (c.pinned_node_name || c.pinned_node)));
-	if (c.pinned_band === '2g' || c.pinned_band === '5g')
-		out.push(pill('purple', c.pinned_band === '2g' ? _('Pin 2.4G') : _('Pin 5G')));
+	if (c.pinned_band === '2g' || c.pinned_band === '5g' || c.pinned_band === '6g')
+		out.push(pill('purple', c.pinned_band === '2g' ? _('Pin 2.4G') : (c.pinned_band === '6g' ? _('Pin 6G') : _('Pin 5G'))));
 	if (c.blocked)
 		out.push(pill('err', _('Blocked')));
 	return out;
@@ -2513,6 +2625,7 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 		});
 		o = s.option(form.ListValue, 'pinned_band', _('Band Preference'));
 		o.value('', _('Auto Select'));
+		o.value('6g', _('Prefer / Pin 6G'));
 		o.value('5g', _('Prefer / Pin 5G'));
 		o.value('2g', _('Prefer / Pin 2.4G'));
 	}
@@ -2875,6 +2988,19 @@ return baseclass.extend({
 	clientAction: callClientAction,
 	nodeUpgrade: callNodeUpgrade,
 	upgradeStatus: callUpgradeStatus,
+	getAcOverview: callGetAcOverview,
+	saveAcProfile: callSaveAcProfile,
+	deleteAcProfile: callDeleteAcProfile,
+	saveAcGroup: callSaveAcGroup,
+	deleteAcGroup: callDeleteAcGroup,
+	saveAcNode: callSaveAcNode,
+	deleteAcNode: callDeleteAcNode,
+	acReconcile: callAcReconcile,
+	acRrmPlan: callAcRrmPlan,
+	acPoeAction: callAcPoeAction,
+	acWidsAck: callAcWidsAck,
+	saveAcGuard: callSaveAcGuard,
+	renderDomainBadges: renderDomainBadges,
 	pill: pill,
 	roleLabel: roleLabel,
 	archLabel: archLabel,
@@ -2891,8 +3017,8 @@ return baseclass.extend({
 	renderMeshTopologySvg: renderMeshTopologySvg,
 	getTopoStyle: getTopoStyle,
 	setTopoStyle: setTopoStyle,
-	getTopoLayoutMode: floorplan.getLayoutMode,
-	setTopoLayoutMode: floorplan.setLayoutMode,
+	getTopoLayoutMode: fpMod.getLayoutMode,
+	setTopoLayoutMode: fpMod.setLayoutMode,
 	hasTopoPositions: hasTopoPositions,
 	clearTopoPositions: clearTopoPositions,
 	isTopoDragging: isTopoDragging

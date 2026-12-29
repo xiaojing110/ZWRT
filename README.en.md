@@ -27,9 +27,9 @@ Contents: [Features](#features) · [Supported Devices](#supported-devices) · [Q
 
 ## Supported Devices
 
-The `next` branch currently supports **35 board profiles**. Check the **Status** and **Flashing Method** columns before building or flashing:
+The `next` branch currently supports **36 board profiles**. Check the **Status** and **Flashing Method** columns before building or flashing:
 
-- <kbd>🟢 Verified</kbd> **(15 boards)**: Ready for daily persistent flash use. Configuration survives power cycles, and core Ethernet, PON (or DSA switch), and Wi-Fi paths are tested on real hardware.
+- <kbd>🟢 Verified</kbd> **(16 boards)**: Ready for daily persistent flash use. Configuration survives power cycles, and core Ethernet, PON (or DSA switch), and Wi-Fi paths are tested on real hardware.
 - <kbd>🟡 Partial</kbd> **(6 boards)**: Persistent boot or primary functions work on hardware, with specific peripherals still under repair or extra build requirements noted inline.
 - <kbd>🔵 Testing</kbd> **(9 boards)**: Builds a flashable `sysupgrade.bin` based on verified OEM partition layouts and hardware dumps; community test reports are welcome.
 - <kbd>🧪 RAM-only</kbd> **(5 boards)**: Persistent flashing is intentionally disabled (`IMAGES :=`) for safety. Only `initramfs.itb` is built for temporary UART + TFTP boot in RAM; power-cycling returns cleanly to stock firmware.
@@ -63,7 +63,7 @@ The `next` branch currently supports **35 board profiles**. Check the **Status**
 | **ZTE ZXHN F7015UV3b**<br>*(CU `vid=80`)* | `zte_f7015uv3b` | ZX279133 (2-core)<br>512M / 256M SPI-NAND | Adaptive 10G PON + 1× 2.5G (`RTL8221B/8226B/ZX279051`) + 3× 1G + Dual USB | <kbd>🔵 Testing</kbd><br>TTL flash with U-Boot env change (`16M @0x1700000 + 216M UBI`) | `sysupgrade.bin` + `initramfs.itb`<br>[TTL guide](docs/flashing/ttl-flash-f7015uv3b.md) |
 | **STAR SG651H** | `star_sg651h` | ZX279133 (2-core)<br>512M / 256M SPI-NAND | 10G XG-PON (`UX3361`) + 1× 2.5G (`YT8821`) + 3× 1G | <kbd>🟢 Verified</kbd><br>Hardware-verified (`12M @0x200000 + 224M UBI`; keeps OEM `usercfg`/`parameter tags` RO) | `sysupgrade.bin` + `initramfs.itb`<br>[Flashing overview](docs/flashing/README.en.md) |
 
-### 3. Wi-Fi 6 / Wi-Fi 7 PON & FTTR Gateways (19 Boards, `ZX279133` 2-Core & `ZX279132` 4-Core)
+### 3. Wi-Fi 6 / Wi-Fi 7 PON & FTTR Gateways (20 Boards, `ZX279133` 2-Core & `ZX279132` 4-Core)
 
 | Model | Target Profile | SoC / RAM / Flash | Optical, Ethernet, Wi-Fi & FTTR Hardware | Status & Notes | Artifacts & Flashing |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -81,6 +81,7 @@ The `next` branch currently supports **35 board profiles**. Check the **Status**
 | **ZTE ZXHN G7615V2**<br>*(CU FTTR `vid=77`)* | `zte_g7615v2` | ZX279133 (2-core)<br>512M / 256M SPI-NAND | Adaptive 10G PON + 1× 2.5G (`ZX279201`+`RTL8226B`) + 3× 1G + Dual USB + **Wi-Fi 6** + `zte-fttrd` | <kbd>🔵 Testing</kbd><br>TTL flash with U-Boot env change (`16M @0x1700000 + 216M UBI`) | `sysupgrade.bin` + `initramfs.itb`<br>[TTL guide](docs/flashing/ttl-flash-g7615v2.md) |
 | **ZTE ZXHN F7615UV3b**<br>*(CU FTTR `vid=63`)* | `zte_f7615uv3b` | ZX279133 (2-core)<br>512M / 256M SPI-NAND | Adaptive 10G PON + 1× 2.5G (`RTL8221B/8226B`) + 3× 1G + Dual USB + **Wi-Fi 6** (`MT7916`) | <kbd>🔵 Testing</kbd><br>TTL flash with U-Boot env change (downlink FTTR port unadapted) | `sysupgrade.bin` + `initramfs.itb`<br>[TTL guide](docs/flashing/ttl-flash-f7615uv3b.md) |
 | **Skyworth SK-D849N CU**<br>*(CU `vid=2`)* | `skyworth_sk-d849n-cu` | ZX279133 (2-core)<br>512M / 256M SPI-NAND | 10G PON + 1× 2.5G (`RTL8221B`) + 3× 1G + Dual USB + Optional **Wi-Fi 6** (`MT7916`) | <kbd>🔵 Testing</kbd><br>TTL flash with U-Boot env change (enable `mt76` in `menuconfig` if Wi-Fi module is installed) | `sysupgrade.bin` + `initramfs.itb`<br>[TTL guide](docs/flashing/ttl-flash-sk-d849n-cu.md) |
+| **Skyworth SK-D849N CM**<br>*(CMCC `vid=2`)* | `skyworth_sk-d849n-cm` | ZX279133 (2-core)<br>512M / 256M SPI-NAND | GPON/XG-PON + 1× 2.5G (`RTL8226/8221B`) + 3× 1G + Dual USB + **Wi-Fi 6** (`MT7916`) | <kbd>🟢 Verified</kbd><br>Stock `zxboot-ubi`, 196M concatenated UBI, 6 OEM partitions RO; `zwrt-ppu-selftest` 9 PASS / 0 FAIL | `sysupgrade.bin` + `initramfs.itb`<br>[TTL flash guide](docs/flashing/ttl-flash-sk-d849n-cm.md) |
 | **CMDC DCMG150**<br>*(Combo PON + FTTR)* | `cmdc_dcmg150` | ZX279133 (2-core)<br>512M / 256M Parallel NAND | Combo PON + 1× 2.5G (`ZX279201A`+`YT8821`) + 3× 1G + `UX3326C` FTTR + **Wi-Fi 6** | <kbd>🟡 Partial</kbd><br>Persistent install and cold boot verified (185 MiB UBI). [Known issues](docs/flashing/ttl-flash-dcmg150.md#九已知问题) | `sysupgrade.bin` + `initramfs.itb`<br>[Installation and recovery](docs/flashing/ttl-flash-dcmg150.md) |
 | **CMCC FXM6000**<br>*(Fanxing FTTR)* | `cmcc_fxm6000` | ZX279133 (2-core)<br>512M / 256M Parallel NAND | XG-PON + 1× 2.5G (`ZX279201`+`YT8821C`) + 3× 1G + USB 3.0 + `UX3326` FTTR + **Wi-Fi 6** | <kbd>🟢 Verified</kbd><br>Hardware verified (parallel-NAND stock `zxboot-ubi`, 185 MiB UBI + `zwrt-ppu-selftest` pass) | `sysupgrade.bin` + `initramfs.itb`<br>[TTL Flashing Guide](docs/flashing/ttl-flash-fxm6000.md) |
 | **ZTE ZXHN G7611V2**<br>*(`vid=81` 4×GE FTTR)* | `zte_g7611v2` | ZX279133 (2-core)<br>512M / 256M SPI-NAND | 10G PON + 4× 1G + Dual USB + `ZX279201` internal FTTR + **Wi-Fi 6** (`MT7916`) | <kbd>🧪 RAM-only</kbd><br>All factory partitions kept read-only for TFTP RAM-boot testing | **`initramfs.itb` only**<br>[TFTP RAM boot](docs/flashing/README.en.md) |
@@ -184,4 +185,12 @@ Thanks as well to every user who tested `initramfs` builds over TFTP, shared `zw
 
 ### 4. License
 
-This repository is distributed under **[GPL-2.0-only](COPYING)**, while individual bundled packages, firmware blobs, and themes remain governed by their respective open-source licenses (GPL-2.0, Apache-2.0, BSD, MIT, AGPL-3.0, etc.).
+The open-source codebase of this repository is distributed under **[GPL-2.0-only](COPYING)**, while individual bundled open-source packages and themes remain governed by their respective open-source licenses (GPL-2.0, Apache-2.0, BSD, MIT, AGPL-3.0, etc.). **Proprietary vendor firmware binaries listed in Section 5 below are explicitly excluded from these open-source licenses.**
+
+### 5. Proprietary Vendor Firmware Notice & Disclaimer
+
+The proprietary binary [`package/firmware/zte/flies/zx279133-npu.bin`](package/firmware/zte/flies/zx279133-npu.bin) and the other stock vendor binaries in the same directory (`sr1010-uboot.bin` and `sr1010-header.bin`, see [`package/firmware/zte/README.md`](package/firmware/zte/README.md)) originate from the **official ZTE SR1010 stock firmware**. All copyrights and intellectual property rights remain with the original copyright holder (ZTE Corporation), and these files are **NOT covered by any open-source license of this repository**.
+
+- **Research & Educational Purpose**: These vendor binaries are referenced solely for embedded hardware research, study, and technical verification, not as a substitute for official vendor firmware distribution.
+- **No Redistribution or Commercial Profit**: This project neither holds nor grants any redistribution or commercial license for these proprietary firmware binaries. **Downstream developers, derivative projects, and end users are strictly prohibited from privately redistributing these firmware binaries or using them for any commercial gain, paid packaging, or for-profit flashing services.** Any copyright or compliance liability arising from unauthorized redistribution or commercial use rests solely with the distributor/user.
+- **Copyright Infringement & Takedown**: If the copyright holder or authorized rights owner believes any of these proprietary binary files infringe their rights, please contact the maintainers via a **GitHub Issue**. Upon verification, the relevant files and references will be removed promptly.

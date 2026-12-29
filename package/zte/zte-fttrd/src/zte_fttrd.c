@@ -290,8 +290,10 @@ static void load_uci_config(struct fttr_ctx *ctx)
 	ctx->cfg.drift_limit = FTTR_DRIFT_LIMIT;
 	ctx->cfg.drift_interval_ms = FTTR_DRIFT_INTERVAL_MS;
 	ctx->cfg.urx_profile = FTTR_URX_AUTO;
-	/* The G7615V2 reads the same chip ID, but the setup was never tried there */
-	ctx->native_stock = board_is("zte,g7615av5");
+	/* Both read the same chip ID, but were tested with different setups */
+	ctx->native_auto = board_is("zte,g7615av5") ? FTTR_NATIVE_STOCK :
+			   board_is("zte,g7615v2") ? FTTR_NATIVE_G7615V2 :
+			   FTTR_NATIVE_LEGACY;
 	/* static DBA by default until live-verified; 0 = stock value (zte_fttr.config, rpcd and LuCI agree) */
 	ctx->cfg.dba_mode = FTTR_DBA_STATIC;
 	ctx->cfg.guaranteed_mbps = 0;

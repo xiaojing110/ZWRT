@@ -500,7 +500,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  		goto free_hif2_irq;
 --- /dev/null
 +++ b/mt7996/zte_woe.c
-@@ -0,0 +1,2078 @@
+@@ -0,0 +1,2131 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279133 hardware WOE adapter for mt76 / mt7996e (MT7993, "MT7990")
@@ -622,8 +622,9 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	struct sk_buff_head punt_q;
 +	bool punt_hold;		/* the IDM NAPI waits for a kick */
 +	spinlock_t sg_lock;
-+	struct sk_buff *sg_skb;
-+	bool sg_discard;	/* drop fragments up to the next LS */
++	struct sk_buff *sg_skb[ZTE_WOE_MAX_IDM_QUEUES];
++	bool sg_discard[ZTE_WOE_MAX_IDM_QUEUES];	/* per-IDM-queue fragment drop */
++	unsigned long rro_bypass_until;
 +
 +	unsigned long sta_keepalive_next[MT7996_ZTE_WOE_WCID_MAX];
 +	unsigned long sta_active_next[MT7996_ZTE_WOE_WCID_MAX];
@@ -635,6 +636,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	/* punt path counters, debugfs "zte_woe" */
 +	atomic_t st_punt;
 +	atomic_t st_punt_ind_drop;
++	atomic_t st_rro_bypass;
 +	atomic_t st_punt_bad;
 +	atomic_t st_punt_nomem;
 +	atomic_t st_punt_hold;
@@ -782,16 +784,19 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	.notify_rx_ready = mt7996_woe_cb_notify_rx_ready,
 +};
 +
-+/* drop the frame being gathered; @more: the dropped buffer was not LS */
-+static void mt7996_woe_sg_abort(struct mt7996_zte_woe_ctx *ctx, bool more)
++/* drop the frame being gathered on one IDM queue; @more: not LS */
++static void mt7996_woe_sg_abort_q(struct mt7996_zte_woe_ctx *ctx, u8 qid,
++				  bool more)
 +{
 +	struct sk_buff *old;
 +	unsigned long flags;
 +
++	if (qid >= ZTE_WOE_MAX_IDM_QUEUES)
++		qid = 0U;
 +	spin_lock_irqsave(&ctx->sg_lock, flags);
-+	old = ctx->sg_skb;
-+	ctx->sg_skb = NULL;
-+	ctx->sg_discard = more;
++	old = ctx->sg_skb[qid];
++	ctx->sg_skb[qid] = NULL;
++	ctx->sg_discard[qid] = more;
 +	spin_unlock_irqrestore(&ctx->sg_lock, flags);
 +	if (old)
 +		dev_kfree_skb_any(old);
@@ -799,7 +804,21 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +
 +static void mt7996_woe_sg_reset(struct mt7996_zte_woe_ctx *ctx)
 +{
-+	mt7996_woe_sg_abort(ctx, false);
++	struct sk_buff *olds[ZTE_WOE_MAX_IDM_QUEUES];
++	unsigned long flags;
++	unsigned int q;
++
++	spin_lock_irqsave(&ctx->sg_lock, flags);
++	for (q = 0; q < ZTE_WOE_MAX_IDM_QUEUES; q++) {
++		olds[q] = ctx->sg_skb[q];
++		ctx->sg_skb[q] = NULL;
++		ctx->sg_discard[q] = false;
++	}
++	spin_unlock_irqrestore(&ctx->sg_lock, flags);
++	for (q = 0; q < ZTE_WOE_MAX_IDM_QUEUES; q++) {
++		if (olds[q])
++			dev_kfree_skb_any(olds[q]);
++	}
 +}
 +
 +/*
@@ -934,6 +953,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	unsigned long flags;
 +	bool ls0, drop = false, over, first;
 +	u8 reason;
++	u8 qid = info->queue_id < ZTE_WOE_MAX_IDM_QUEUES ? info->queue_id : 0U;
 +	void *va;
 +
 +	if (!trap_skb)
@@ -959,18 +979,22 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	    reason == MT_DMA_WED_IND_REASON_OLDPKT) {
 +		atomic_inc(&ctx->st_punt_ind_drop);
 +		drop = true;
++	} else if (reason != 0U) {
++		atomic_inc(&ctx->st_rro_bypass);
++		WRITE_ONCE(ctx->rro_bypass_until,
++			   (jiffies + msecs_to_jiffies(200)) ?: 1UL);
 +	}
 +
 +	if (!dw0 || (dw2 & MT_DMA_CTL_SDP0_H)) {
 +		atomic_inc(&ctx->st_punt_bad);
-+		mt7996_woe_sg_abort(ctx, !ls0);
++		mt7996_woe_sg_abort_q(ctx, qid, !ls0);
 +		return;
 +	}
 +
 +	va = zte_woe_rx_slab_pa_to_va(MT7996_ZTE_WOE_RX_WOE_ID, dw0, &slot_pa);
 +	if (!va) {
 +		atomic_inc(&ctx->st_punt_bad);
-+		mt7996_woe_sg_abort(ctx, !ls0);
++		mt7996_woe_sg_abort_q(ctx, qid, !ls0);
 +		return;
 +	}
 +
@@ -983,24 +1007,24 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +			atomic_inc(over ? &ctx->st_punt_over :
 +					  &ctx->st_punt_bad);
 +		zte_woe_rx_slab_recycle_any(MT7996_ZTE_WOE_RX_WOE_ID, slot_pa);
-+		mt7996_woe_sg_abort(ctx, !ls0);
++		mt7996_woe_sg_abort_q(ctx, qid, !ls0);
 +		return;
 +	}
 +
 +	dma_rmb();
 +	spin_lock_irqsave(&ctx->sg_lock, flags);
-+	if (ctx->sg_discard) {
-+		ctx->sg_discard = !ls0;
++	if (ctx->sg_discard[qid]) {
++		ctx->sg_discard[qid] = !ls0;
 +		spin_unlock_irqrestore(&ctx->sg_lock, flags);
 +		zte_woe_rx_slab_recycle_any(MT7996_ZTE_WOE_RX_WOE_ID, slot_pa);
 +		return;
 +	}
-+	sg = ctx->sg_skb;
++	sg = ctx->sg_skb[qid];
 +	first = !sg;
 +	if (first) {
 +		if (!mt7996_woe_rx_hdr_plan(ctx, va, frame_len, dw1, &head,
 +					    &skip)) {
-+			ctx->sg_discard = !ls0;
++			ctx->sg_discard[qid] = !ls0;
 +			spin_unlock_irqrestore(&ctx->sg_lock, flags);
 +			zte_woe_rx_slab_recycle_any(MT7996_ZTE_WOE_RX_WOE_ID,
 +						    slot_pa);
@@ -1017,17 +1041,17 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +			if (sg) {
 +				skb_reserve(sg, 64U);
 +				sg->zte_wifi_punted = 1;
-+				ctx->sg_skb = sg;
++				ctx->sg_skb[qid] = sg;
 +			}
 +		}
 +		if (sg && skb_tailroom(sg) >= frame_len) {
 +			mt7996_woe_rx_copy(sg, va, frame_len, head, skip);
 +		} else {
 +			if (sg) {
-+				ctx->sg_skb = NULL;
++				ctx->sg_skb[qid] = NULL;
 +				dev_kfree_skb_any(sg);
 +			}
-+			ctx->sg_discard = true;
++			ctx->sg_discard[qid] = true;
 +			atomic_inc(&ctx->st_punt_nomem);
 +		}
 +		spin_unlock_irqrestore(&ctx->sg_lock, flags);
@@ -1035,7 +1059,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +		return;
 +	}
 +
-+	ctx->sg_skb = NULL;
++	ctx->sg_skb[qid] = NULL;
 +	spin_unlock_irqrestore(&ctx->sg_lock, flags);
 +	if (sg) {
 +		if (skb_tailroom(sg) >= frame_len) {
@@ -1671,11 +1695,39 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	local_bh_enable();
 +}
 +
-+/* RRO 3.1 of the MT7993 reorders on chip, nothing is left for mt76 */
++/*
++ * F-3: Only bypass mt76 SW reorder when RRO 3.1 is actively bound for this
++ * authenticated STA and the frame arrived via the RRO3.1 RXDMAD_C path
++ * without a recent RRO bypass/exception event. Non-RRO / bypass frames fall
++ * back to mt76_rx_aggr_reorder() instead of blindly returning true.
++ */
 +static bool mt7996_woe_op_rx_ba_hw_offloaded(struct mt76_dev *mdev, u16 wcid,
 +					     u8 tid)
 +{
++	struct mt7996_zte_woe_ctx *ctx = mt7996_woe_ctx(mdev);
++	unsigned long bypass_until;
++
++	(void)tid;
++	if (!ctx || !READ_ONCE(ctx->active) || !READ_ONCE(ctx->rx_bound) ||
++	    READ_ONCE(ctx->ser_in_progress) ||
++	    mdev->hwrro_mode != MT76_HWRRO_V3_1)
++		return false;
++	if (wcid >= MT7996_ZTE_WOE_WCID_MAX || !test_bit(wcid, ctx->sta_valid))
++		return false;
++	bypass_until = READ_ONCE(ctx->rro_bypass_until);
++	if (bypass_until && time_before_eq(jiffies, bypass_until))
++		return false;
 +	return true;
++}
++
++static enum mt76_zte_woe_rx_action
++mt7996_woe_op_rx_ba_classify(struct mt76_dev *mdev, struct sk_buff *skb,
++			     u16 wcid, u8 tid)
++{
++	if (!skb || !skb->zte_wifi_punted)
++		return MT76_ZTE_WOE_RX_SW_REORDER;
++	return mt7996_woe_op_rx_ba_hw_offloaded(mdev, wcid, tid) ?
++	       MT76_ZTE_WOE_RX_HW_OWNED : MT76_ZTE_WOE_RX_SW_REORDER;
 +}
 +
 +static const struct mt76_zte_woe_ops mt7996_mt76_woe_ops = {
@@ -1689,6 +1741,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +	.rx_cleanup = mt7996_woe_op_rx_cleanup,
 +	.rx_poll_complete = mt7996_woe_op_rx_poll_complete,
 +	.rx_ba_hw_offloaded = mt7996_woe_op_rx_ba_hw_offloaded,
++	.rx_ba_classify = mt7996_woe_op_rx_ba_classify,
 +};
 +
 +/*
@@ -2692,9 +2745,9 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  
  #define __MT_WED_Q(_type, _n)	(MT_QFLAG_WED | \
  				 FIELD_PREP(MT_QFLAG_WED_TYPE, _type) | \
-@@ -2092,6 +2093,24 @@ struct mt76_zte_woe_ops {
- 	void (*rx_poll_complete)(struct mt76_dev *dev, enum mt76_rxq_id qid);
- 	bool (*rx_ba_hw_offloaded)(struct mt76_dev *dev, u16 wcid, u8 tid);
+@@ -2116,6 +2117,24 @@
+ 	bool (*rx_nonba_dedup)(struct mt76_dev *dev, struct sk_buff *skb,
+ 			       u16 wcid, u8 tid);
  };
 +
 +/* frames that may use the reserve of the WOE CPU rings */
@@ -2719,7 +2772,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  static inline bool mt76_zte_woe_active(const struct mt76_dev *dev)
 --- a/mt7915/zte_woe.c
 +++ b/mt7915/zte_woe.c
-@@ -1329,23 +1329,6 @@ static bool mt7915_woe_op_tx_sync_idx(struct mt76_dev *mdev,
+@@ -1487,23 +1487,6 @@
  	return true;
  }
  
@@ -2743,7 +2796,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  static bool mt7915_woe_op_tx_has_space(struct mt76_dev *mdev,
  				       struct mt76_queue *q,
  				       const struct sk_buff *skb,
-@@ -1359,7 +1342,7 @@ static bool mt7915_woe_op_tx_has_space(struct mt76_dev *mdev,
+@@ -1517,7 +1500,7 @@
  	if (!b)
  		return true;
  
@@ -2752,7 +2805,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  	need = is_vip ? 0U :
  	       (READ_ONCE(b->non_vip_throttled) ?
  		MT7915_ZTE_WOE_NON_VIP_WAKE : MT7915_ZTE_WOE_VIP_RESERVE);
-@@ -1520,7 +1503,7 @@ static bool mt7915_woe_tx_is_vip(const struct mt76_txwi_cache *t)
+@@ -1678,7 +1661,7 @@
  {
  	if (!t || !t->skb)
  		return true;

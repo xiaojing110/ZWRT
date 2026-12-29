@@ -14,7 +14,7 @@ static void parse_wlan(struct zmesh_node_ir *nd, const char *json)
 
 	memset(&root, 0, sizeof(root));
 	assert(tp_js_parse(json, json + strlen(json), &root, 0) != NULL);
-	tp_parse_wlan_json(nd, &root);
+	tp_parse_wlan_json(NULL, nd, &root);
 }
 
 /* Only the given fields go out, what the node cannot do is refused */

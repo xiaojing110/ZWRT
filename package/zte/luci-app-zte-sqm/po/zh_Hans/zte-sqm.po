@@ -951,3 +951,9 @@ msgstr "动态调速最低保底（基准带宽 %）"
 
 msgid "Maximum shaper bound (%)"
 msgstr "动态调速最高上限（基准带宽 %）"
+
+msgid "SQM is off. Without SQM only a rule that blocks a whole device works; rate limits, queues, quotas and rules for single applications or categories start to work when SQM is enabled."
+msgstr "SQM 未启用：此时只有「整机阻断」规则（精准阻断且受控业务范围与配额留空）生效；限速、队列、配额以及只针对应用/分类的规则需启用 SQM 后才生效。"
+
+msgid "Not active: SQM is off"
+msgstr "未生效：SQM 未启用"

@@ -3,8 +3,8 @@
  * Canonical ZX279132 Reference Device Tree for ZTE ZXHN G7615 V1
  * (CU/CT/CMCC & CMCC FTTR HX5-FM1Pro, project-132SG)
  *
- * Verified against Syzygy M6.16-OPEN U-Boot (prod-single-104), OEM CU
- * (V2.0.5P1N11, vid=57) + CT (V2.0.0P1N55, vid=91/141) SPI-NAND backups, and
+ * Verified against Syzygy M6.16/M6.19-OPEN U-Boot (prod-single-104), OEM CU
+ * (V2.0.5P1N11, vid=57) + CT (V2.0.0P1N51/P1N55, vid=91/105/141) SPI-NAND backups, and
  * CMCC G7615 / FTTR HX5-FM1Pro (vid=155) board GPIO & pinmux tables:
  *  - SoC:      ZTE ZXIC ZX279132 (28nm 4x Cortex-A53 @ 250..1100 MHz, pvt@600100)
  *  - Memory:   512 MiB DDR @ 0x80000000:
@@ -75,7 +75,7 @@
 
 	soc {
 		/*
-		 * Fallback hardware metadata for zte-pon-tools (CU vid=57 / CT vid=91,141).
+		 * Fallback hardware metadata for zte-pon-tools (CU vid=57 / CT vid=91,105,141).
 		 * Keep vendor-neutral (no hardcoded optical_info_vendor) so BOSA
 		 * auto-detection in zte-pon-calibrate / zte-ponctl remains authoritative.
 		 */
@@ -88,7 +88,7 @@
 	};
 
 	/*
-	 * All 12 front-panel active-low LEDs verified from OEM vid=57/91/141 GPIO
+	 * All 12 front-panel active-low LEDs verified from OEM vid=57/91/105/141 GPIO
 	 * descriptors (1:1 linear mapping on 16+16+16+16+8 gpio0..gpio4). Keep
 	 * unhyphenated "lan1".."lan4" and "power"/"pon"/"los"/"net" function names
 	 * so 01_leds and zte-pond bind them automatically.
@@ -316,7 +316,7 @@
 		 *      * CU (vid=57) & CMCC / HX5-FM1Pro (vid=155):
 		 *          paramtag+bob in "parameter tags" (0x500000),
 		 *          MT7916 caldata in "wlan" (0x700000)
-		 *      * CT (vid=91/141):
+		 *      * CT (vid=91/105/141):
 		 *          paramtag+bob in "wlan" (0x700000),
 		 *          MT7916 caldata+paramtag in "wlan_ext" (0x900000)
 		 *  - 0x00d00000..0x01900000 (12 MiB): 64-bit FIT kernel (conf@132SG)

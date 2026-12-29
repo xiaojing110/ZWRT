@@ -1793,6 +1793,45 @@ msgstr ""
 msgid "Settings saved. Reboot required for mt7915e WOE offload change to take effect."
 msgstr ""
 
+msgid "Pin 6G"
+msgstr ""
+
+msgid "Prefer / Pin 6G"
+msgstr ""
+
+msgid "Post-Association Roam Grace (ms)"
+msgstr ""
+
+msgid "Post-BTM Accept Lock (ms)"
+msgstr ""
+
+msgid "Weak-Signal Confirm Samples"
+msgstr ""
+
+msgid "Enable Post-Roam Cooldown"
+msgstr ""
+
+msgid "Lock steering for the cooldown seconds after an accepted roam (anti-ping-pong)"
+msgstr ""
+
+msgid "Post-Roam Cooldown (seconds)"
+msgstr ""
+
+msgid "Anti-Ping-Pong Protection"
+msgstr ""
+
+msgid "Block bouncing straight back to the previous node unless signal is <= -80 dBm"
+msgstr ""
+
+msgid "Anti-Ping-Pong Window (ms)"
+msgstr ""
+
+msgid "Anti-Ping-Pong Release RSSI (dBm)"
+msgstr ""
+
+msgid "BTM Reject Retry Backoff (ms)"
+msgstr ""
+
 msgid "Client AP binding policy saved"
 msgstr ""
 
@@ -1965,4 +2004,622 @@ msgid "The list is empty"
 msgstr ""
 
 msgid "Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client can still connect there"
+msgstr ""
+
+msgid "Wireless Networks (VLAN)"
+msgstr ""
+
+msgid "AP Groups & RRM"
+msgstr ""
+
+msgid "WIDS & Access Guard"
+msgstr ""
+
+msgid "Enterprise Wireless Networks & 802.1Q VLANs"
+msgstr ""
+
+msgid "Declarative multi-SSID templates (wlan_profile) with orthogonal 802.11r Mobility Domains per VLAN and automatic heterogeneous AP degradation."
+msgstr ""
+
+msgid "Force Reconcile"
+msgstr ""
+
+msgid "Add Wireless Network"
+msgstr ""
+
+msgid "Configured Profiles"
+msgstr ""
+
+msgid "Management Bridge / VLAN"
+msgstr ""
+
+msgid "Base 802.11r MDID"
+msgstr ""
+
+msgid "Local Gateway 6-Domain State"
+msgstr ""
+
+msgid "SSID / Profile ID"
+msgstr ""
+
+msgid "802.1Q VLAN"
+msgstr ""
+
+msgid "Radio Bands"
+msgstr ""
+
+msgid "Rate Limit (Down/Up)"
+msgstr ""
+
+msgid "Untagged (Native)"
+msgstr ""
+
+msgid "L2 Isolated"
+msgstr ""
+
+msgid "Unlimited"
+msgstr ""
+
+msgid "Enable Wireless Network"
+msgstr ""
+
+msgid "SSID (Network Name)"
+msgstr ""
+
+msgid "Security Mode"
+msgstr ""
+
+msgid "WPA2-PSK / WPA3-SAE Mixed"
+msgstr ""
+
+msgid "WPA3-SAE Personal"
+msgstr ""
+
+msgid "WPA2-PSK (CCMP)"
+msgstr ""
+
+msgid "Wi-Fi Passphrase"
+msgstr ""
+
+msgid "802.1Q VLAN ID"
+msgstr ""
+
+msgid "Auto-Provision Isolated L3 Gateway & DHCP"
+msgstr ""
+
+msgid "Gateway Subnet CIDR (Optional)"
+msgstr ""
+
+msgid "Broadcast on 2.4 GHz"
+msgstr ""
+
+msgid "Broadcast on 5 GHz"
+msgstr ""
+
+msgid "Broadcast on 5 GHz High"
+msgstr ""
+
+msgid "Broadcast on 6 GHz"
+msgstr ""
+
+msgid "Client L2 Isolation (AP Isolation)"
+msgstr ""
+
+msgid "Hide SSID Broadcast"
+msgstr ""
+
+msgid "802.11r Fast BSS Transition"
+msgstr ""
+
+msgid "Per-SSID Download Limit (kbps, 0 = unlimited)"
+msgstr ""
+
+msgid "Per-SSID Upload Limit (kbps, 0 = unlimited)"
+msgstr ""
+
+msgid "Save & Reconcile"
+msgstr ""
+
+msgid "Edit Wireless Network Profile"
+msgstr ""
+
+msgid "Add Wireless Network Profile"
+msgstr ""
+
+msgid "Delete Wireless Profile"
+msgstr ""
+
+msgid "AP Policy Groups & Soft Load Balancing"
+msgstr ""
+
+msgid "Organize floor or zone APs into policy groups with distinct multi-SSID VLAN sets and neighbor-guarded 802.11v soft load balancing."
+msgstr ""
+
+msgid "RRM Channel Plan (Non-DFS)"
+msgstr ""
+
+msgid "RRM Channel Plan (Allow DFS)"
+msgstr ""
+
+msgid "Add AP Group"
+msgstr ""
+
+msgid "Group Name / ID"
+msgstr ""
+
+msgid "Bound Wireless Networks"
+msgstr ""
+
+msgid "Assigned APs"
+msgstr ""
+
+msgid "Soft Load Balancing"
+msgstr ""
+
+msgid "Edit AP Policy Group"
+msgstr ""
+
+msgid "Add AP Policy Group"
+msgstr ""
+
+msgid "Save Group"
+msgstr ""
+
+msgid "RRM Lite Static Channel Plan Preview"
+msgstr ""
+
+msgid "Apply Channel Plan"
+msgstr ""
+
+msgid "Pre-Provision Offline AP"
+msgstr ""
+
+msgid "Pre-Provisioned Offline APs"
+msgstr ""
+
+msgid "Pre-Provisioned Offline"
+msgstr ""
+
+msgid "AC Policy & VLAN"
+msgstr ""
+
+msgid "Enterprise AC Device Policy & Port VLANs"
+msgstr ""
+
+msgid "Ethernet Port 802.1Q VLAN Matrix"
+msgstr ""
+
+msgid "Uplink Trunk Locked (Anti-Lockout)"
+msgstr ""
+
+msgid "Protected backhaul trunk — VLAN rewrite disabled to prevent AP management lockout."
+msgstr ""
+
+msgid "Cycle PoE Port"
+msgstr ""
+
+msgid "Cycle PoE Power"
+msgstr ""
+
+msgid "Passive WIDS Rogue-SSID Inspection & Wireless Access Guard"
+msgstr ""
+
+msgid "Configure Access Guard"
+msgstr ""
+
+msgid "Acknowledge All Alerts"
+msgstr ""
+
+msgid "Acknowledge All"
+msgstr ""
+
+msgid "Open WIDS Guard"
+msgstr ""
+
+msgid "AC 6-Domain & VLAN Convergence"
+msgstr ""
+
+msgid "Passive WIDS Engine"
+msgstr ""
+
+msgid "Active (0 Deauth TX)"
+msgstr ""
+
+msgid "Unacknowledged Alerts"
+msgstr ""
+
+msgid "Global MAC ACL"
+msgstr ""
+
+msgid "PoE Watchdog 24h Cap"
+msgstr ""
+
+msgid "Spoofed SSID"
+msgstr ""
+
+msgid "Rogue BSSID"
+msgstr ""
+
+msgid "Detector AP"
+msgstr ""
+
+msgid "Confirmed Rogue"
+msgstr ""
+
+msgid " supplying AP ["
+msgstr ""
+
+msgid "0 = Untagged primary bridge (br-lan); 1..4094 = Tagged 802.1Q enterprise / guest / IoT VLAN."
+msgstr ""
+
+msgid "180s Offline PoE Watchdog"
+msgstr ""
+
+msgid "2-cycle confirmed passive rogue SSID detection with multi-VAP LA-bit/±16 BSSID exemption (0 active deauth frames transmitted)."
+msgstr ""
+
+msgid "2F East Ceiling AP"
+msgstr ""
+
+msgid "2F Office Zone"
+msgstr ""
+
+msgid "5G wireless-backhaul AP radios remain strictly locked on the upstream backhaul channel to prevent backhaul disconnection."
+msgstr ""
+
+msgid "6-domain AC reconciliation triggered."
+msgstr ""
+
+msgid "8..63 characters"
+msgstr ""
+
+msgid "802.11v BSS Transition Management"
+msgstr ""
+
+msgid "802.1Q Trunk"
+msgstr ""
+
+msgid "AC Management VLAN ID"
+msgstr ""
+
+msgid "AC device policy saved and queued for 6-domain reconciliation."
+msgstr ""
+
+msgid "AC security & access guard policy saved."
+msgstr ""
+
+msgid "AP Download Limit (kbps, 0=off)"
+msgstr ""
+
+msgid "AP MAC"
+msgstr ""
+
+msgid "AP MAC Address"
+msgstr ""
+
+msgid "AP Policy Group"
+msgstr ""
+
+msgid "AP Upload Limit (kbps, 0=off)"
+msgstr ""
+
+msgid "AP group deleted."
+msgstr ""
+
+msgid "AP group policy saved and reconciled."
+msgstr ""
+
+msgid "APs"
+msgstr ""
+
+msgid "Access (Untagged PVID)"
+msgstr ""
+
+msgid "Acknowledge"
+msgstr ""
+
+msgid "Acknowledged"
+msgstr ""
+
+msgid "Actions"
+msgstr ""
+
+msgid "Active"
+msgstr ""
+
+msgid "All active WIDS alerts acknowledged."
+msgstr ""
+
+msgid "Assign to AP Policy Group"
+msgstr ""
+
+msgid "Auto (Orthogonal MDID per VLAN, safe heterogenous fallback)"
+msgstr ""
+
+msgid "Automatically create br-lan.<VID> gateway interface, DHCP pool, and WAN-only firewall zone on the AC gateway."
+msgstr ""
+
+msgid "Bind SSID:"
+msgstr ""
+
+msgid "Bind at least one wireless network profile to this AP group."
+msgstr ""
+
+msgid "Blacklist (Deny Listed MACs)"
+msgstr ""
+
+msgid "Blacklist (Deny)"
+msgstr ""
+
+msgid "Bridge Default"
+msgstr ""
+
+msgid "Cannot reach node /ubus (HTTP 80): plug uplink into sub-router LAN port or allow HTTP/ubus on WAN"
+msgstr ""
+
+msgid "Channel / RSSI"
+msgstr ""
+
+msgid "Channel Utilization Trigger (%)"
+msgstr ""
+
+msgid "Computing interference-graph static channel assignment..."
+msgstr ""
+
+msgid "Consecutive Cycles"
+msgstr ""
+
+msgid "Constraint / Reason"
+msgstr ""
+
+msgid "Current CH"
+msgstr ""
+
+msgid "Cycle PoE"
+msgstr ""
+
+msgid "Default AP Group for New Nodes"
+msgstr ""
+
+msgid "Delete AP Group"
+msgstr ""
+
+msgid "Delete AP policy group ["
+msgstr ""
+
+msgid "Delete failed"
+msgstr ""
+
+msgid "Delete wireless network profile ["
+msgstr ""
+
+msgid "Device Alias"
+msgstr ""
+
+msgid "Device Alias / Location"
+msgstr ""
+
+msgid "Disabled (802.11k/v only)"
+msgstr ""
+
+msgid "Down"
+msgstr ""
+
+msgid "Edit"
+msgstr ""
+
+msgid "Edit AC Security & Access Guard"
+msgstr ""
+
+msgid "Enable 180s Offline PoE Watchdog"
+msgstr ""
+
+msgid "Enable Neighbor-Guarded Soft Load Balancing"
+msgstr ""
+
+msgid "Enable Passive WIDS Spoofed-SSID Detection"
+msgstr ""
+
+msgid "Enter a valid unicast AP MAC address (e.g. 02:5a:00:00:00:80)."
+msgstr ""
+
+msgid "Failed to apply RRM channel plan."
+msgstr ""
+
+msgid "Failed to pre-provision AP."
+msgstr ""
+
+msgid "Failed to save AC access guard policy."
+msgstr ""
+
+msgid "Failed to save AC device policy."
+msgstr ""
+
+msgid "Failed to save AP group."
+msgstr ""
+
+msgid "Failed to save wireless network profile."
+msgstr ""
+
+msgid "Force Enabled"
+msgstr ""
+
+msgid "Global Wireless MAC ACL Policy"
+msgstr ""
+
+msgid "Group Display Name"
+msgstr ""
+
+msgid "Group Identifier"
+msgstr ""
+
+msgid "Group:"
+msgstr ""
+
+msgid "Groups"
+msgstr ""
+
+msgid "Link / Role"
+msgstr ""
+
+msgid "Locked BH"
+msgstr ""
+
+msgid "MAC Address List (One Unicast MAC per Line, max 256)"
+msgstr ""
+
+msgid "Monitors neighbor scans across all managed APs for spoofed enterprise SSIDs (strictly passive: 0 deauthentication frames sent) and enforces cluster-wide MAC ACLs."
+msgstr ""
+
+msgid "No online AP radios reported yet."
+msgstr ""
+
+msgid "No spoofed rogue SSIDs detected across managed APs."
+msgstr ""
+
+msgid "No wireless profiles configured yet. Click “Add Wireless Network” to create one."
+msgstr ""
+
+msgid "None"
+msgstr ""
+
+msgid "Observing (1st Cycle)"
+msgstr ""
+
+msgid "Offline AP pre-provisioned; policy will apply automatically on join."
+msgstr ""
+
+msgid "PVID"
+msgstr ""
+
+msgid "PVID must be between 1 and 4094 on port "
+msgstr ""
+
+msgid "Passive WIDS Rogue-SSID Alert:"
+msgstr ""
+
+msgid "Planned CH"
+msgstr ""
+
+msgid "Please check invalid fields."
+msgstr ""
+
+msgid "PoE PSE Port Index"
+msgstr ""
+
+msgid "PoE PSE Port Index (1..48)"
+msgstr ""
+
+msgid "PoE PSE Switch Target"
+msgstr ""
+
+msgid "PoE Watchdog 24h Max Power-Cycle Cap"
+msgstr ""
+
+msgid "PoE cycle refused"
+msgstr ""
+
+msgid "PoE power-cycle executed."
+msgstr ""
+
+msgid "Power-cycle PSE port "
+msgstr ""
+
+msgid "Pre-Prov"
+msgstr ""
+
+msgid "Pre-Provision AP"
+msgstr ""
+
+msgid "RRM Lite channel plan dispatched (updated radios:"
+msgstr ""
+
+msgid "Reconcile failed"
+msgstr ""
+
+msgid "Register an AP by MAC before physical installation. Once powered on, zmeshd automatically admits it into the selected AP group and reconciles all 6 domains."
+msgstr ""
+
+msgid "Remove Pre-Provisioned AP"
+msgstr ""
+
+msgid "Remove pre-provisioned configuration for offline AP ["
+msgstr ""
+
+msgid "SSIDs"
+msgstr ""
+
+msgid "Save Security Policy"
+msgstr ""
+
+msgid "Security"
+msgstr ""
+
+msgid "Select at least one radio frequency band."
+msgstr ""
+
+msgid "Soft BTM"
+msgstr ""
+
+msgid "Soft Max Associated Clients per Radio"
+msgstr ""
+
+msgid "Standby"
+msgstr ""
+
+msgid "Status"
+msgstr ""
+
+msgid "Stored (leave empty to keep existing passphrase)"
+msgstr ""
+
+msgid "Switch port inventory not yet reported (offline pre-provisioned AP or wireless-only agent)."
+msgstr ""
+
+msgid "Tagged VIDs"
+msgstr ""
+
+msgid "Tagged VIDs must be comma-separated numbers (e.g. 10,20) on port "
+msgstr ""
+
+msgid "Uses pure 802.11v soft BTM (disassoc_imminent=0) only when STA >= -70 dBm and target AP headroom >= 4 STAs (300s per-STA cooldown, zero forced kicks)."
+msgstr ""
+
+msgid "VLAN Mode"
+msgstr ""
+
+msgid "Whitelist (Allow Only Listed MACs)"
+msgstr ""
+
+msgid "Whitelist (Allow)"
+msgstr ""
+
+msgid "Wireless network profile saved and reconciled."
+msgstr ""
+
+msgid "Wireless profile deleted."
+msgstr ""
+
+msgid "] from all bound AP groups?"
+msgstr ""
+
+msgid "]?"
+msgstr ""
+
+msgid "]? Member APs will automatically fall back to group “default”."
+msgstr ""
+
+msgid "]? Uplink ports remain hardware-interlocked against self-cutout."
+msgstr ""
+
+msgid "confirmed spoofed BSSID(s) detected (0 active deauth sent)"
+msgstr ""
+
+msgid "cycles / 24h"
+msgstr ""
+
+msgid "local or PSE MAC (optional)"
+msgstr ""
+
+msgid "zmeshd daemon is offline; start Mesh service to compute live RRM channel plan."
 msgstr ""

@@ -1,8 +1,8 @@
-# 刷机安全须知、五种分区方案与 34 款机型刷机总表
+# 刷机安全须知、五种分区方案与 35 款机型刷机总表
 
 **简体中文** | [English](README.en.md) · [返回项目首页](../../README.md) · [文档目录](../README.md)
 
-本目录汇总 ZWRT 当前支持的全部 **34 款机型** 的 **TTL 串口防变砖注意事项、五种引导/分区方案对比及单机型刷机教程**。
+本目录汇总 ZWRT 当前支持的全部 **35 款机型** 的 **TTL 串口防变砖注意事项、五种引导/分区方案对比及单机型刷机教程**。
 
 > [!WARNING]
 > **刷机前必读五条安全红线**
@@ -19,16 +19,16 @@
 | 方案类型 | 代表机型 | 是否改 U-Boot 变量 | 工作方式与特点 |
 | :--- | :--- | :--- | :--- |
 | **1. 原厂双系统槽**<br>*(`vendor-dualslot`)* | `SR1010`、`SR7420` | **免改** | 保留原厂 A/B 双固件分区与 `Plugin/.owrt` 配置区；`SR1010` 可与原厂自由互切，`SR7420` 从原厂 A 槽命令行 `fw_flashing -f` 首刷 B 槽并支持启动失败自动回退 A 槽 |
-| **2. 原厂 `zxboot-ubi`** | `SG350H`、`HX5-9saLite`、`SK-D840N`、`SK-D841N`、`SK-D847N`、`SK-D849L`、`DCMG150`、`FXM6000`（及内存版 `SG659HZ`） | **免改** | 直接兼容原厂 `zxboot` 引导机制，读取 `kernel1` 纯 FIT 内核槽（自动匹配本机 `ZXICVID`），其余可写空间拼接为大容量动态 UBI |
+| **2. 原厂 `zxboot-ubi`** | `SG350H`、`HX5-9saLite`、`SK-D840N`、`SK-D841N`、`SK-D847N`、`SK-D849L`、`DCMG150`、`FXM6000`、`SK-D849N CM`（及内存版 `SG659HZ`） | **免改** | 直接兼容原厂 `zxboot` 引导机制，读取 `kernel1` 纯 FIT 内核槽（自动匹配本机 `ZXICVID`），其余可写空间拼接为大容量动态 UBI |
 | **3. 标准 `nand-ubi`** | `SR1010 Max`、`SG651H`、`F7005MV3/TV3`、`F7015MV3/TV3/UV3b`、`F7615MV3/MV30/UV3b`、`G7615AV5`、`G7615V2`、`G7715V5`、`SK-D849N CU`、`SK-D840L`、`HX5-FM1Pro`、`G100P-17N3（256M）` | **需改 `bootcmd`/`mtdparts`**<br>*(SR1010 Max 免改)* | 原厂引导与校准分区只读保留，后部合并为裸 FIT `kernel` + 大空间 `linux,ubi`（合并后无原厂双系统回退槽，刷前务必做好备份） |
 | **4. Syzygy 双 UBI**<br>*(`prod-single-104`)* | `G7615`（V1）、`G7615A` | 需先刷现代 **Syzygy U-Boot** | 面向 `ZX279132` 四核机型：`13M` 只读保护区 + `12M` 64-bit FIT `kernel` + `1M` `bootmeta` + `104M` `rootfs` UBI + `125M` `rootfs_data` UBIFS（若设备仍为原厂 2016.01 U-Boot，升级脚本会自动拒绝写入以防变砖） |
 | **5. 仅内存启动测试**<br>*(`IMAGES :=`)* | `SG659HZ`、`G100S-17N3`、`G7611V2`、`Ruijie T60G` | **不写闪存** | 默认仅编译生成 `*-initramfs.itb`，通过串口 + TFTP 加载到内存运行，断电重启即恢复原厂系统 |
 
 ---
 
-## 二、34 款机型刷机教程索引
+## 二、35 款机型刷机教程索引
 
-> 状态标识：<kbd>🟢 已验证</kbd>（15 款） · <kbd>🟡 部分可用</kbd>（6 款） · <kbd>🔵 测试中</kbd>（8 款） · <kbd>🧪 仅内存版</kbd>（5 款）
+> 状态标识：<kbd>🟢 已验证</kbd>（16 款） · <kbd>🟡 部分可用</kbd>（6 款） · <kbd>🔵 测试中</kbd>（8 款） · <kbd>🧪 仅内存版</kbd>（5 款）
 
 ### 1. 无线 / 有线路由器（4 款，无光纤口）
 
@@ -55,7 +55,7 @@
 | **中兴 ZXHN F7015UV3b** *(联通 `vid=80`)* | `zte_f7015uv3b` | <kbd>🔵 测试中</kbd> | `nand-ubi` 需改 env (`16M @0x1700000 + 216M UBI`) | `sysupgrade.bin` + `initramfs.itb` | [ttl-flash-f7015uv3b.md](ttl-flash-f7015uv3b.md) |
 | **星网锐捷 STAR SG651H** | `star_sg651h` | <kbd>🟢 已验证</kbd> | `nand-ubi` (`12M @0x200000 + 224M UBI`) | `sysupgrade.bin` + `initramfs.itb` | 通用 `nand-ubi` 流程（保留原厂 `usercfg`/`parameter tags` 只读） |
 
-### 3. Wi-Fi 6 / Wi-Fi 7 光猫与 FTTR 主网关（18 款，含 `ZX279133` 与 `ZX279132`）
+### 3. Wi-Fi 6 / Wi-Fi 7 光猫与 FTTR 主网关（19 款，含 `ZX279133` 与 `ZX279132`）
 
 | 机型 | Profile 名称 | 状态 | 分区 / 引导方案 | 默认固件产物 | 刷机教程 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -71,6 +71,7 @@
 | **中兴 ZXHN G7615V2** *(联通 FTTR `vid=77`)* | `zte_g7615v2` | <kbd>🔵 测试中</kbd> | `nand-ubi` 需改 env (`16M @0x1700000 + 216M UBI`) | `sysupgrade.bin` + `initramfs.itb` | [ttl-flash-g7615v2.md](ttl-flash-g7615v2.md) |
 | **中兴 ZXHN F7615UV3b** *(联通 FTTR `vid=63`)* | `zte_f7615uv3b` | <kbd>🔵 测试中</kbd> | `nand-ubi` 需改 env (`16M @0x1700000 + 216M UBI`) | `sysupgrade.bin` + `initramfs.itb` | [ttl-flash-f7615uv3b.md](ttl-flash-f7615uv3b.md) |
 | **创维 Skyworth SK-D849N CU** *(联通 `vid=2`)* | `skyworth_sk-d849n-cu` | <kbd>🔵 测试中</kbd> | `nand-ubi` 需改 env (`22M @0x200000 + 224M UBI`) | `sysupgrade.bin` + `initramfs.itb` | [ttl-flash-sk-d849n-cu.md](ttl-flash-sk-d849n-cu.md) |
+| **创维 Skyworth SK-D849N CM** *(移动 `vid=2`)* | `skyworth_sk-d849n-cm` | <kbd>🟢 已验证</kbd> | 原厂 `zxboot-ubi`（`32M @0x2200000` 纯 FIT `kernel1` + `196M` 拼接 UBI），免改 env | `initramfs.itb` + `squashfs-sysupgrade.bin` | [ttl-flash-sk-d849n-cm.md](ttl-flash-sk-d849n-cm.md) |
 | **中移铁通 CMDC DCMG150** *(并行 NAND + FTTR)* | `cmdc_dcmg150` | <kbd>🟡 部分可用</kbd> | 原厂 `zxboot-ubi`（32 MiB 内核槽 + 185 MiB UBI），已验证持久化及冷启动 | `sysupgrade.bin` + `initramfs.itb` | [ttl-flash-dcmg150.md](ttl-flash-dcmg150.md) |
 | **中国移动 FXM6000** *(繁星并行 NAND FTTR)* | `cmcc_fxm6000` | <kbd>🟢 已验证</kbd> | 原厂 `zxboot-ubi`（32 MiB 内核槽 + 185 MiB UBI），已验证持久化冷启动与 `sysupgrade` | `sysupgrade.bin` + `initramfs.itb` | [ttl-flash-fxm6000.md](ttl-flash-fxm6000.md) |
 | **中兴 ZXHN G7611V2** *(4×1G + 内部 FTTR `vid=81`)* | `zte_g7611v2` | <kbd>🧪 仅内存版</kbd> | TFTP 内存引导（全原厂分区只读） | 仅 `initramfs.itb` | 下方第三节通用 TFTP 内存启动步骤 |

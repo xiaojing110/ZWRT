@@ -1,0 +1,72 @@
+From: gcshr <gcshr@users.noreply.github.com>
+Subject: [PATCH] bwl: ignore stale invalid-vap nl80211 events
+
+With patch 180, stock OpenWrt hostapd is reloaded through
+`ubus call hostapd config_set` after WSC M2 onboarding. During that reload
+hostapd can emit AP-ENABLED and AP-STA-DISCONNECTED events before prplMesh
+refreshes its VAP id mapping. Those events carry vap_id=-2. The NL80211
+handler logs "Invalid vap_id -2" and returns false, which terminates the
+beerocks_fronthaul event loop ("Event loop failure!") and resets the Agent
+to STATE_INIT. The controller then onboards it again, and the cycle repeats
+roughly every 20 seconds.
+
+Treat an event with an unresolved VAP as stale and keep the event loop
+alive. Handling of valid-VAP events is unchanged.
+
+Tested on a Cudy TR3000 v1 (MT7981) running OpenWrt 25.12.6 with
+wpad-mbedtls and an EasyMesh R2 upstream controller. After a reboot the
+Agent re-onboards automatically, both radios are configured via hostapd
+config_set, and it stays up without repeated STATE_INIT or event-loop
+failures.
+
+---
+--- a/common/beerocks/bwl/nl80211/ap_wlan_hal_nl80211.cpp
++++ b/common/beerocks/bwl/nl80211/ap_wlan_hal_nl80211.cpp
+@@ -1782,8 +1782,9 @@
+         memset(msg_buff.get(), 0, sizeof(sACTION_APMANAGER_CLIENT_ASSOCIATED_NOTIFICATION));
+ 
+         if (vap_id < 0) {
+-            LOG(ERROR) << "Invalid vap_id " << vap_id;
+-            return false;
++            // A hostapd reload can emit stale events before the VAP mapping is refreshed.
++            LOG(DEBUG) << "Ignoring stale nl80211 event with invalid vap_id " << vap_id;
++            return true;
+         }
+ 
+         std::string src_mac      = parsed_obj[bwl::EVENT_KEYLESS_PARAM_MAC];
+@@ -1849,8 +1850,9 @@
+         memset(msg_buff.get(), 0, sizeof(sACTION_APMANAGER_CLIENT_DISCONNECTED_NOTIFICATION));
+ 
+         if (vap_id < 0) {
+-            LOG(ERROR) << "Invalid vap_id " << vap_id;
+-            return false;
++            // A hostapd reload can emit stale events before the VAP mapping is refreshed.
++            LOG(DEBUG) << "Ignoring stale nl80211 event with invalid vap_id " << vap_id;
++            return true;
+         }
+ 
+         // Store the MAC address of the disconnected STA
+@@ -1946,8 +1948,9 @@
+             vap_id = beerocks::IFACE_RADIO_ID;
+         }
+         if (vap_id == beerocks::IFACE_ID_INVALID) {
+-            LOG(ERROR) << "Invalid vap_id " << vap_id;
+-            return false;
++            // A hostapd reload can emit stale events before the VAP mapping is refreshed.
++            LOG(DEBUG) << "Ignoring stale nl80211 event with invalid vap_id " << vap_id;
++            return true;
+         }
+         msg->vap_id = vap_id;
+ 
+@@ -1966,8 +1969,9 @@
+             vap_id = beerocks::IFACE_RADIO_ID;
+         }
+         if (vap_id == beerocks::IFACE_ID_INVALID) {
+-            LOG(ERROR) << "Invalid vap_id " << vap_id;
+-            return false;
++            // A hostapd reload can emit stale events before the VAP mapping is refreshed.
++            LOG(DEBUG) << "Ignoring stale nl80211 event with invalid vap_id " << vap_id;
++            return true;
+         }
+         msg->vap_id = vap_id;
+ 

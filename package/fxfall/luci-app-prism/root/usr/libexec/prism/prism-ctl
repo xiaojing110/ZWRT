@@ -908,7 +908,7 @@ ipv6_to_proc_hex_re() {
 
 load_uci_cfg() {
 	config_load prism
-	config_get CFG_ENABLED config enabled "0"
+	config_get_bool CFG_ENABLED config enabled 0
 	config_get CFG_CORE_TYPE config core_type "mihomo"
 	case "$CFG_CORE_TYPE" in
 		singbox|sing-box) CFG_CORE_TYPE="singbox" ;;
@@ -916,7 +916,7 @@ load_uci_cfg() {
 	esac
 	config_get CFG_MODE config mode "rule"
 	config_get CFG_LOG_LEVEL config log_level "warning"
-	config_get CFG_IPV6 config ipv6 "1"
+	config_get_bool CFG_IPV6 config ipv6 1
 	config_get CFG_DNS_V6 config dns_ipv6 "inherit"
 	config_get CFG_CORE_MODE config core_mode "github"
 	config_get CFG_MIHOMO_CORE_PATH config core_path "/etc/prism/core/mihomo"
@@ -932,7 +932,8 @@ load_uci_cfg() {
 	esac
 	config_get CFG_PLUGIN_REPO config plugin_repo ""
 	config_get CFG_STORAGE config storage_dir "/etc/prism"
-	config_get CFG_NPU config npu_offload "1"
+	config_get_bool CFG_NPU config npu_offload 1
+	config_get_bool CFG_SEC config sec_offload 1
 	config_get CFG_DATAPLANE_MODE config dataplane_mode "tun"
 	case "$CFG_DATAPLANE_MODE" in
 		hybrid) ;;
@@ -1041,10 +1042,10 @@ load_uci_cfg() {
 		blacklist|whitelist) ;;
 		*) CFG_ACL_MODE="disabled" ;;
 	esac
-	config_get CFG_PPU_DPORT config ppu_dport "1"
-	config_get CFG_DL_DIRECT config dl_direct "1"
-	config_get CFG_SQM_TUNNEL_QOS config sqm_tunnel_qos "1"
-	config_get CFG_KTLS_TX config ktls_tx "1"
+	config_get_bool CFG_PPU_DPORT config ppu_dport 1
+	config_get_bool CFG_DL_DIRECT config dl_direct 1
+	config_get_bool CFG_SQM_TUNNEL_QOS config sqm_tunnel_qos 1
+	config_get_bool CFG_KTLS_TX config ktls_tx 1
 	config_get CFG_XFRMI_DEV config xfrmi_dev ""
 	config_get CFG_XFRMI_IF_ID config xfrmi_if_id ""
 	case "$CFG_XFRMI_DEV" in
@@ -1062,22 +1063,56 @@ load_uci_cfg() {
 set_tunable() {
 	local path="$1" value="$2" old new
 	[ -w "$path" ] || return 0
-	old="$(cat "$path" 2>/dev/null)"
-	echo "$value" > "$path" 2>/dev/null || return 0
-	new="$(cat "$path" 2>/dev/null)"
-	[ "$old" != "$new" ] || return 0
-	grep -qsF "$path " "$TUNABLES_FILE" || printf '%s %s %s\n' "$path" "$old" "$new" >> "$TUNABLES_FILE"
+	# Repeated firewall reloads must not overwrite an administrator's change.
+	grep -qsF "$path " "$TUNABLES_FILE" && return 0
+	old="$(cat "$path" 2>/dev/null)" || return 0
+	# Open the snapshot before changing the kernel. Read back its canonical
+	# value (e.g. Y for 1), and undo the write if we cannot record it.
+	{
+		echo "$value" > "$path" || return 0
+		if ! new="$(cat "$path")" || ! printf '%s %s %s\n' "$path" "$old" "$new"; then
+			echo "$old" > "$path" || true
+		fi
+	} 2>/dev/null >> "$TUNABLES_FILE" || return 0
 }
 
 # A value that somebody else changed after Prism set it is left alone.
+# During fw-reload, restore just one directory and retain the other saved values.
 restore_tunables() {
-	local path old new
+	local path old new current dir="${1:-}" keep="$TUNABLES_FILE.keep"
 	[ -f "$TUNABLES_FILE" ] || return 0
+	if [ -n "$dir" ]; then
+		grep -qsF "$dir/" "$TUNABLES_FILE" || return 0
+	fi
 	while read -r path old new; do
-		[ -w "$path" ] && [ "$(cat "$path" 2>/dev/null)" = "$new" ] || continue
-		echo "$old" > "$path" 2>/dev/null || true
-	done < "$TUNABLES_FILE"
-	rm -f "$TUNABLES_FILE"
+		if [ -z "$dir" ] || [ "${path%/*}" = "$dir" ]; then
+			[ "$old" != "$new" ] && [ -e "$path" ] || continue
+			if current="$(cat "$path" 2>/dev/null)"; then
+				[ "$current" = "$new" ] || continue
+				echo "$old" 2>/dev/null > "$path" && continue
+			fi
+		fi
+		# Retain unrelated settings and retry transient failures next time.
+		printf '%s %s %s\n' "$path" "$old" "$new" || return 1
+	done < "$TUNABLES_FILE" > "$keep" || return 1
+	if [ -s "$keep" ]; then
+		mv -f "$keep" "$TUNABLES_FILE"
+	else
+		rm -f "$TUNABLES_FILE" "$keep"
+	fi
+}
+
+sync_sec_tunables() {
+	local dir="$1"
+	if [ "$CFG_NPU" != "1" ] || [ "$CFG_SEC" != "1" ]; then
+		restore_tunables "$dir"
+		return
+	fi
+	[ -d "$dir" ] || return 0
+	set_tunable "$dir/cached_arena" 1
+	set_tunable "$dir/spin_us" 150
+	set_tunable "$dir/coal_pkts" 1
+	set_tunable "$dir/coal_ticks" 1
 }
 
 ensure_xfrmi_dev_up() {
@@ -2464,7 +2499,7 @@ EOF
 			    key == "routing-mark" || key == "interface-name" || key == "external-controller" || key == "secret" ||
 			    key == "external-ui" || key == "external-ui-url" || key == "external-ui-name" ||
 			    key == "external-controller-cors" || key == "geox-url" ||
-			    key == "geodata-mode" || key == "geo-auto-update" ||
+			    key == "geodata-mode" || key == "geodata-loader" || key == "geo-auto-update" ||
 			    key == "profile" || key == "tun" || key == "sniffer" || key == "dns") {
 				skip = 1
 				next
@@ -2693,6 +2728,7 @@ write_runtime_singbox_json_to() {
 
 	local out="${dst_json}.next.$$"
 	if ! synth_err="$(
+		umask 077
 		PRISM_PID="$$" \
 		PRISM_SRC_PROFILE="$src_profile" \
 		PRISM_DST_JSON="$out" \
@@ -3388,7 +3424,11 @@ emit_prism_nft_file() {
 
 build_and_apply_firewall() {
 	load_uci_cfg
-	[ "$CFG_ENABLED" = "1" ] || return 0
+	if [ "$CFG_ENABLED" != "1" ]; then
+		# A late hotplug event is harmless, but an explicit reload did no work.
+		[ "${1:-}" != "fw-reload" ] || return 1
+		return 0
+	fi
 	if [ "$CFG_DNS_HIJACK" = "1" ]; then
 		check_flowproxy_conflict || return 1
 	fi
@@ -3544,12 +3584,7 @@ build_and_apply_firewall() {
 	fi
 	set_tunable /proc/sys/net/core/rmem_max 2097152
 	set_tunable /proc/sys/net/core/wmem_max 2097152
-	if [ "${CFG_NPU_OFFLOAD:-1}" = "1" ] && [ -d /sys/module/zx279133_ipsec/parameters ]; then
-		set_tunable /sys/module/zx279133_ipsec/parameters/cached_arena 1
-		set_tunable /sys/module/zx279133_ipsec/parameters/spin_us 150
-		set_tunable /sys/module/zx279133_ipsec/parameters/coal_pkts 1
-		set_tunable /sys/module/zx279133_ipsec/parameters/coal_ticks 1
-	fi
+	sync_sec_tunables /sys/module/zx279133_ipsec/parameters
 	ip route replace "${CFG_FAKE4:-198.18.0.0/15}" dev "$CFG_TUN_DEV" 2>/dev/null || true
 	del_ip_rules_by_pref "" "$RT_PREF"
 	ip rule add fwmark "${FWMARK_HEX}/${FWMARK_MASK}" lookup "$RT_TABLE" pref "$RT_PREF"
@@ -5758,7 +5793,9 @@ cmd_status() {
 
 	json_init
 	json_add_string prism_version "$(prism_pkg_version)"
-	json_add_boolean enabled "$( [ "$CFG_ENABLED" = "1" ] && echo 1 || echo 0 )"
+	json_add_boolean enabled "$CFG_ENABLED"
+	json_add_boolean npu_offload "$CFG_NPU"
+	json_add_boolean sec_offload "$CFG_SEC"
 	json_add_boolean running "$running"
 	json_add_string pid "${pid:-}"
 	json_add_string core_type "$CFG_CORE_TYPE"
@@ -5825,7 +5862,7 @@ case "${1:-status}" in
 	prepare) cmd_prepare ;;
 	sync-cron) cmd_sync_cron ;;
 	post-up) cmd_post_up ;;
-	fw-reload) with_lock build_and_apply_firewall ;;
+	fw-reload) with_lock build_and_apply_firewall fw-reload ;;
 	fw-heal) cmd_fw_heal ;;
 	core-down) cmd_core_down "${2:-}" ;;
 	down) with_lock teardown_dataplane ;;

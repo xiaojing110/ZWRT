@@ -63,6 +63,12 @@ typedef enum {
 #define ZMESH_CAP_PORTS          (1U << 6)
 #define ZMESH_CAP_LOCATE         (1U << 7)
 #define ZMESH_CAP_11R_FT         (1U << 8)
+#define ZMESH_CAP_8021Q_VAP      (1U << 9)
+#define ZMESH_CAP_PORT_VLAN      (1U << 10)
+#define ZMESH_CAP_QOS_LIMIT      (1U << 11)
+#define ZMESH_CAP_WIDS_PASSIVE   (1U << 12)
+#define ZMESH_CAP_POE_PSE        (1U << 13)
+#define ZMESH_CAP_EASYMESH_R2    (1U << 14)
 
 #define ZMESH_MAX_PORTS          12U
 #define ZMESH_MAX_NR_ENTRIES     12U
@@ -130,6 +136,10 @@ struct zmesh_radio_ir {
 	char            cfg_htmode[12];
 	int8_t          cfg_txpower;    /* dBm, 0 = driver default */
 	uint8_t         cfg_err;        /* ZMESH_RCFG_ERR_*: why the last settings were refused */
+	uint8_t         band_src;       /* 0=unset, 1=0x85 single-band cap, 2=0x03 mtype, 3=channel, 4=0x8F/MAP RUID */
+	uint8_t         band_locked;    /* authoritative band source; ambiguous 0x85 must not overwrite */
+	uint8_t         htmode_src;     /* 0=unset, 1=bw-only fallback, 2=explicit protocol+bw */
+	bool            eht_capable;    /* true once Wi-Fi 7 (EHT / MediaType 0x0109 / 320MHz) seen */
 };
 
 #define ZMESH_RV_CHANNEL         (1U << 0)
@@ -221,6 +231,7 @@ struct zmesh_node_ir {
 	uint16_t              link_rx_mbps;
 	int8_t                light_state; /* -1=unknown, 0=off, 1=on */
 	uint16_t              caps_mask;
+	uint32_t              ext_caps;    /* ZMesh-Ext v1 advertised capability bitmap */
 	bool                  ssh_managed;
 	bool                  online;
 	uint64_t              last_seen_ms;
@@ -280,8 +291,12 @@ typedef enum {
 	ZMESH_ACT_UNBIND        = 12,
 	ZMESH_ACT_ADOPT         = 13,
 	ZMESH_ACT_SYNC_NR       = 14,
-	ZMESH_ACT_ROAM_FLUSH    = 15,
-	ZMESH_ACT_SYNC_FT       = 16
+	ZMESH_ACT_ROAM_FLUSH      = 15,
+	ZMESH_ACT_SYNC_FT         = 16,
+	ZMESH_ACT_APPLY_VAP_PLAN  = 17,
+	ZMESH_ACT_APPLY_PORT_VLAN = 18,
+	ZMESH_ACT_APPLY_QOS_LIMIT = 19,
+	ZMESH_ACT_WIDS_SCAN_REQ   = 20
 } zmesh_action_kind_t;
 
 struct zmesh_action_ir {
@@ -292,6 +307,8 @@ struct zmesh_action_ir {
 	char                            power_level[16]; /* "high", "middle", "low", "0", "1", "2" */
 	int8_t                          txpower_dbm;
 	bool                            disabled;
+	bool                            channel_set;     /* true when RPC explicitly carried "channel" */
+	bool                            disabled_set;    /* true when RPC explicitly carried "disabled" */
 	uint8_t                         sta_mac[6];
 	uint8_t                         src_bssid[6];
 	uint8_t                         target_bssid[6];
@@ -308,6 +325,18 @@ struct zmesh_action_ir {
 	/* ABI v4: which of channel, htmode, ... were given (ZMESH_SET_*) */
 	uint8_t                         set;
 	uint8_t                         subband;         /* 1 = second 5G */
+	/* ABI v5: Enterprise AC v3.1 wire payload pointer & management VID */
+	const void                     *ac_payload;
+	uint16_t                        mgmt_vid;
+};
+
+/* Per-band credential block carried in the optional EXT_INTENT_DELTA tail */
+#define ZMESH_EXT_MAX_BAND_CREDS 3U
+struct zmesh_intent_band_cred {
+	uint8_t  band_bit;      /* 0=2.4G, 1=5G, 2=6G */
+	char     ssid[33];
+	char     passphrase[65];
+	uint8_t  akm_mask;      /* 0 = fall back to intent-wide akm_mask */
 };
 
 struct zmesh_intent_ir {
@@ -329,6 +358,8 @@ struct zmesh_intent_ir {
 	char     ssid_5gh[33];
 	char     passphrase_5gh[65];
 	uint8_t  akm_mask_5gh;
+	uint8_t  n_band_creds;
+	struct zmesh_intent_band_cred band_creds[ZMESH_EXT_MAX_BAND_CREDS];
 };
 
 struct zmesh_roam_req_ir {

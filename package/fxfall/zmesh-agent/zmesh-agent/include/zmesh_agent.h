@@ -87,6 +87,36 @@ struct zmesh_agent_backend_ops {
 	bool mac_acl;
 	/* Settings that had to wait can be applied now, with ZMESH_BAND_NONE */
 	bool (*radio_cfg_due)(void);
+
+	/* v2.0 / v3.0 Controlled-Node Takeover & Enterprise AC Ops (NULL-safe) */
+	zmesh_err_t (*apply_radio_cfg)(uint8_t band, uint8_t channel, int8_t txpower_dbm,
+				       const char *htmode, bool disabled,
+				       char *log_buf, size_t log_sz);
+	zmesh_err_t (*setup_bsta)(uint8_t band, const char *ssid, const char *passphrase,
+				  uint8_t akm_mask, const uint8_t target_bssid[6],
+				  uint8_t channel, char *log_buf, size_t log_sz);
+	zmesh_err_t (*set_bsta_enabled)(bool enabled, char *log_buf, size_t log_sz);
+	zmesh_err_t (*adopt_wan_bridge)(const char *wan_ifname, uint16_t deadman_sec,
+					char *log_buf, size_t log_sz);
+	zmesh_err_t (*restore_standalone)(char *log_buf, size_t log_sz);
+	zmesh_err_t (*set_led)(uint8_t mode, uint16_t duration_sec,
+			       char *log_buf, size_t log_sz);
+	zmesh_err_t (*exec_node_ctrl)(uint8_t cmd, const char *arg1, const char *arg2,
+				      char *log_buf, size_t log_sz);
+	zmesh_err_t (*collect_node_telem)(struct zmesh_ext_node_telem_msg *out);
+	zmesh_err_t (*apply_ac_vap_plan)(const struct zmesh_ext_ac_vap_plan_msg *plan,
+					 char *log_buf, size_t log_sz);
+	zmesh_err_t (*apply_ac_port_vlan)(const uint8_t ctrl_mac[6],
+					  const struct zmesh_ext_ac_port_vlan_msg *pv,
+					  char *log_buf, size_t log_sz);
+	zmesh_err_t (*apply_ac_qos_limit)(const struct zmesh_ext_ac_qos_limit_msg *qos,
+					  char *log_buf, size_t log_sz);
+	/* OS v1.1 direct 0x0C radio cfg & 802.11k Beacon Report (0x12/0x13) */
+	zmesh_err_t (*apply_ext_radio_cfg)(const struct zmesh_ext_radio_cfg_msg *cfg,
+					   char *log_buf, size_t log_sz);
+	zmesh_err_t (*req_beacon)(const struct zmesh_beacon_req_ir *req,
+				  struct zmesh_beacon_rep_ir *rep_out,
+				  char *log_buf, size_t log_sz);
 };
 
 struct zmesh_agent_ctx {
@@ -106,6 +136,15 @@ struct zmesh_agent_ctx {
 	char                                  vendor[32];
 	char                                  model[48];
 	char                                  gpon_sn[24];
+	/* OS v1.1 WSC reject observability, fw_ver & OTA firmware upgrade state */
+	bool                                  pairing_required;
+	char                                  last_reject[32];
+	char                                  fw_ver[48];
+	char                                  controller_fw[48];
+	uint8_t                               upgrade_stage; /* 0 idle 1 dl 2 verify 3 flash 4 err */
+	uint8_t                               upgrade_err;
+	uint64_t                              upgrade_stage_ms;
+	char                                  upgrade_msg[64];
 	char                                  active_backend[32];
 	const struct zmesh_agent_backend_ops *backends[ZMESH_AGENT_MAX_BACKENDS];
 	size_t                                backend_count;
@@ -197,6 +236,29 @@ zmesh_err_t zmesh_agent_sync_neighbors(struct zmesh_agent_ctx *ag,
 				       size_t count, char *log_buf, size_t log_sz);
 zmesh_err_t zmesh_agent_rollback(struct zmesh_agent_ctx *ag, uint32_t tx_id,
 				 char *log_buf, size_t log_sz);
+zmesh_err_t zmesh_agent_apply_radio_cfg(struct zmesh_agent_ctx *ag, uint8_t band,
+					uint8_t channel, int8_t txpower_dbm,
+					const char *htmode, bool disabled,
+					char *log_buf, size_t log_sz);
+zmesh_err_t zmesh_agent_apply_ext_radio_cfg(struct zmesh_agent_ctx *ag,
+					    const struct zmesh_ext_radio_cfg_msg *cfg,
+					    char *log_buf, size_t log_sz);
+zmesh_err_t zmesh_agent_setup_bsta(struct zmesh_agent_ctx *ag, uint8_t band,
+				   const char *ssid, const char *passphrase,
+				   uint8_t akm_mask, const uint8_t target_bssid[6],
+				   uint8_t channel, char *log_buf, size_t log_sz);
+zmesh_err_t zmesh_agent_set_bsta_enabled(struct zmesh_agent_ctx *ag, bool enabled,
+					 char *log_buf, size_t log_sz);
+zmesh_err_t zmesh_agent_adopt_wan_bridge(struct zmesh_agent_ctx *ag,
+					 const char *wan_ifname, uint16_t deadman_sec,
+					 char *log_buf, size_t log_sz);
+zmesh_err_t zmesh_agent_restore_standalone(struct zmesh_agent_ctx *ag,
+					   char *log_buf, size_t log_sz);
+zmesh_err_t zmesh_agent_set_led(struct zmesh_agent_ctx *ag, uint8_t mode,
+				uint16_t duration_sec, char *log_buf, size_t log_sz);
+zmesh_err_t zmesh_agent_exec_node_ctrl(struct zmesh_agent_ctx *ag, uint8_t cmd,
+				       const char *arg1, const char *arg2,
+				       char *log_buf, size_t log_sz);
 void        zmesh_agent_tick(struct zmesh_agent_ctx *ag, uint64_t now_ms);
 /* Let the next AP-Autoconfig Response/Renew replace the pinned controller */
 void        zmesh_agent_expire_controller_pin(struct zmesh_agent_ctx *ag);
@@ -231,6 +293,9 @@ const struct zmesh_agent_backend_ops *zmesh_agent_backend_qwrt_qcom_ops(void);
 #endif
 #ifdef ZMESH_AGENT_MOD_ZWRT
 const struct zmesh_agent_backend_ops *zmesh_agent_backend_zwrt_ops(void);
+#endif
+#ifdef ZMESH_AGENT_MOD_MIWIFI
+const struct zmesh_agent_backend_ops *zmesh_agent_backend_miwifi_ops(void);
 #endif
 
 #ifdef __cplusplus

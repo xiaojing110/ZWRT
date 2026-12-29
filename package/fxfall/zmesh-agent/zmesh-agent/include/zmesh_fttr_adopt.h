@@ -124,6 +124,16 @@ bool zmesh_fttr_unbind_script(const struct zmesh_fttr_adopt_ctx *fc,
 			      char *buf, size_t cap);
 bool zmesh_fttr_unbind(struct zmesh_fttr_adopt_ctx *fc);
 
+/* Physical button / CLI 120s pairing window helpers (compatible with zmesh_onboard_fsm) */
+bool zmesh_fttr_open_pair_window(const char *root_prefix,
+				 const char *work_dir,
+				 uint16_t duration_sec);
+void zmesh_fttr_close_pair_window(const char *root_prefix,
+				  const char *work_dir);
+bool zmesh_fttr_pair_window_active(const char *root_prefix,
+				   const char *work_dir,
+				   uint32_t *rem_sec_out);
+
 #ifdef __cplusplus
 }
 #endif

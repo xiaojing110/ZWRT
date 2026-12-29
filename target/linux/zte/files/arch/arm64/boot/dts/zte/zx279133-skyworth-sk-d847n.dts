@@ -239,6 +239,22 @@
 };
 
 /*
+ * Release p4-3 (pin 59 = gpio3.15 = led-pon) from pcie0_pins and p4-5
+ * (pin 61 = gpio4.1 = led-wlan, hw-verified in #625) from pcie1_pins.
+ * pinctrl-zx279133 enforces .strict = true with gpiochip_generic_request,
+ * so claiming p4-3/p4-5 on &pcie0 causes leds-gpio to abort with -EINVAL
+ * on led-pon / led-wlan (or blocks &pcie0 if leds-gpio probes first).
+ * Keep only p4-2 (bit 4) and p4-4 (bit 6) muxed to PCIe (0x10e20010 = 0xa5).
+ */
+&pcie0_pins {
+	pins = "p4-2";
+};
+
+&pcie1_pins {
+	pins = "p4-4";
+};
+
+/*
  * Realtek RTL8226 / RTL8221B C45 2.5G PHY at MDIO1 address 5 (verified by OEM
  * pon_plat mdio_8226_id=1 and rlt8226b.ko .data+0x4=0x05; pure MDIO soft-reset
  * with cold-boot MMD30 protection via patch 266, and dynamic 2500Base-X / SGMII
@@ -389,6 +405,9 @@
 };
 
 &pcie0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie0_pins &pcie1_pins>;
+	max-link-speed = <1>;
 	status = "okay";
 };
 
@@ -397,6 +416,8 @@
 };
 
 &pcie1 {
+	max-link-speed = <1>;
+	zte,pcie-retrain;
 	status = "okay";
 };
 

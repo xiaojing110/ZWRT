@@ -1014,6 +1014,141 @@ static void test_waiting_radio_cfg(void)
 	printf("[PASS] Radio settings that waited: applied once, confirmed, not lost\n");
 }
 
+static void test_beacon_req_rep_roundtrip(void)
+{
+	struct zmesh_cmdu_writer w;
+	struct zmesh_tlv_index *tlvs = calloc(1U, sizeof(*tlvs));
+	struct zmesh_beacon_req_ir req, req_out;
+	struct zmesh_beacon_rep_ir rep, rep_out;
+	uint8_t buf[256];
+	size_t flen = 0U, plen = 0U;
+	const uint8_t *p;
+	uint8_t r_sta[6], r_bss[6], r_ch = 0U;
+	int8_t r_rssi = ZMESH_RSSI_INVALID;
+
+	assert(tlvs != NULL);
+	memset(&req, 0, sizeof(req));
+	req.sta_mac[0] = 0x02; req.sta_mac[5] = 0x03;
+	req.src_bssid[0] = 0x02; req.src_bssid[5] = 0x12;
+	req.op_class = 115U;
+	req.channel = 36U;
+	(void)snprintf(req.ssid, sizeof(req.ssid), "ZMesh-Test");
+	zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_VENDOR_SPECIFIC, 42U, ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_ext_put_beacon_req(&w, &req, 0U) == ZMESH_OK);
+	assert(zmesh_cmdu_finish(&w, &flen) == ZMESH_OK);
+	assert(zmesh_tlv_scan(buf + ZMESH_1905_HDR_LEN, flen - ZMESH_1905_HDR_LEN, tlvs) == ZMESH_OK);
+	p = zmesh_ext_find_sub(tlvs, ZMESH_EXT_SUB_BEACON_REQ, NULL, &plen);
+	assert(p != NULL && zmesh_ext_parse_beacon_req(p, plen, &req_out) == ZMESH_OK);
+	assert(req_out.channel == 36U && strcmp(req_out.ssid, "ZMesh-Test") == 0);
+
+	memset(&rep, 0, sizeof(rep));
+	memcpy(rep.sta_mac, req.sta_mac, 6U);
+	rep.count = 1U;
+	rep.items[0].bssid[0] = 0x02; rep.items[0].bssid[5] = 0x02;
+	rep.items[0].rssi_dbm = -42;
+	rep.items[0].channel = 36U;
+	zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_VENDOR_SPECIFIC, 43U, ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_ext_put_beacon_rep(&w, &rep, 0U) == ZMESH_OK);
+	assert(zmesh_cmdu_finish(&w, &flen) == ZMESH_OK);
+	assert(zmesh_tlv_scan(buf + ZMESH_1905_HDR_LEN, flen - ZMESH_1905_HDR_LEN, tlvs) == ZMESH_OK);
+	p = zmesh_ext_find_sub(tlvs, ZMESH_EXT_SUB_BEACON_REP, NULL, &plen);
+	assert(p != NULL && zmesh_ext_parse_beacon_rep(p, plen, &rep_out) == ZMESH_OK);
+	assert(rep_out.count == 1U && rep_out.items[0].rssi_dbm == -42 && rep_out.items[0].channel == 36U);
+
+	assert(zmesh_parse_11k_beacon_resp_line(
+		"BEACON-RESP-RX 02:11:22:33:44:03 1 00 73240000000000000000320000880002aabbccdd02",
+		r_sta, r_bss, &r_rssi, &r_ch));
+	assert(r_ch == 36U && r_rssi == -42);
+	assert(zmesh_parse_wifitool_bcnrpt_line(
+		" \t02 aa bb cc dd 02\t 36 \t 156 ", r_bss, &r_rssi, &r_ch));
+	assert(r_bss[0] == 0x02 && r_bss[5] == 0x02 && r_ch == 36U && r_rssi == -32);
+	assert(!zmesh_parse_wifitool_bcnrpt_line(" \t01 aa bb cc dd 02\t 36 \t 156 ", r_bss, &r_rssi, &r_ch));
+	free(tlvs);
+	printf("[PASS] 802.11k Beacon Req/Rep roundtrip\n");
+}
+
+static unsigned g_alias_nr_calls;
+static zmesh_err_t alias_sync_nr(const struct zmesh_nr_entry_ir *entries,
+				 size_t count, char *log_buf, size_t log_sz)
+{
+	(void)entries; (void)count;
+	g_alias_nr_calls++;
+	if (log_buf && log_sz > 0U)
+		(void)snprintf(log_buf, log_sz, "nr-synced");
+	return ZMESH_OK;
+}
+
+static void test_ext_split_band_and_aliases(void)
+{
+	struct zmesh_agent_ctx *ag = calloc(1U, sizeof(*ag));
+	struct zmesh_agent_backend_ops ops;
+	const uint8_t ctrl_mac[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x77 };
+	const uint8_t nonce[8] = { 9, 8, 7, 6, 5, 4, 3, 2 };
+	const uint8_t psk[] = "zmesh-split-ext-psk";
+	struct zmesh_intent_ir intent;
+	struct zmesh_cmdu_writer w;
+	uint8_t cmdu[512], reply[512];
+	size_t clen = 0U, rlen = 0U;
+
+	assert(ag != NULL);
+	ops = g_mock_backend;
+	ops.id = "zwrt";
+	ops.name = "zwrt-alias-mock";
+	ops.apply_intent = split_mock_apply;
+	ops.sync_neighbors = alias_sync_nr;
+
+	g_split_seen_cnt = 0U;
+	g_alias_nr_calls = 0U;
+	memset(g_split_seen, 0, sizeof(g_split_seen));
+
+	zmesh_agent_init(ag, "br-lan", "/tmp");
+	zmesh_agent_set_psk(ag, psk, sizeof(psk) - 1U);
+	assert(zmesh_agent_register_backend(ag, &ops) == ZMESH_OK);
+	assert(zmesh_agent_select_backend(ag, "openwrt") == ZMESH_OK);
+	assert(zmesh_agent_select_backend(ag, "generic") == ZMESH_OK);
+	assert(zmesh_agent_select_backend(ag, "mac80211") == ZMESH_OK);
+
+	ag->rx_nr_entries[0].bssid[0] = 0x02;
+	ag->rx_nr_entries[0].bssid[5] = 0x02;
+	(void)snprintf(ag->rx_nr_entries[0].ssid, sizeof(ag->rx_nr_entries[0].ssid), "Split-5G");
+	(void)snprintf(ag->rx_nr_entries[0].nr_hex26, sizeof(ag->rx_nr_entries[0].nr_hex26),
+		       "02aabbccdd020608260073240e");
+	ag->rx_nr_count = 1U;
+
+	memset(&intent, 0, sizeof(intent));
+	intent.tx_id = 77U;
+	intent.band_mask = 0x03U;
+	intent.akm_mask = ZMESH_AKM_PSK2;
+	(void)snprintf(intent.ssid, sizeof(intent.ssid), "Split-2G");
+	(void)snprintf(intent.passphrase, sizeof(intent.passphrase), "pass-2g-1234");
+	intent.n_band_creds = 2U;
+	intent.band_creds[0].band_bit = 0U;
+	intent.band_creds[0].akm_mask = ZMESH_AKM_PSK2;
+	(void)snprintf(intent.band_creds[0].ssid, sizeof(intent.band_creds[0].ssid), "Split-2G");
+	(void)snprintf(intent.band_creds[0].passphrase, sizeof(intent.band_creds[0].passphrase), "pass-2g-1234");
+	intent.band_creds[1].band_bit = 1U;
+	intent.band_creds[1].akm_mask = ZMESH_AKM_SAE;
+	(void)snprintf(intent.band_creds[1].ssid, sizeof(intent.band_creds[1].ssid), "Split-5G");
+	(void)snprintf(intent.band_creds[1].passphrase, sizeof(intent.band_creds[1].passphrase), "pass-5g-5678");
+
+	zmesh_cmdu_init(&w, cmdu, sizeof(cmdu), ZMESH_CMDU_VENDOR_SPECIFIC, 55U, ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_ext_put_intent(&w, &intent, 0U) == ZMESH_OK);
+	assert(zmesh_ext_sign_cmdu(&w, psk, sizeof(psk) - 1U, 1U, nonce) == ZMESH_OK);
+	assert(zmesh_cmdu_finish(&w, &clen) == ZMESH_OK);
+
+	assert(zmesh_agent_handle_cmdu(ag, ctrl_mac, cmdu, clen, reply, sizeof(reply), &rlen) == ZMESH_OK);
+	assert(g_split_seen_cnt == 2U);
+	assert(g_split_seen[0].band_mask == 0x01U && strcmp(g_split_seen[0].ssid, "Split-2G") == 0);
+	assert(g_split_seen[1].band_mask == 0x02U && strcmp(g_split_seen[1].ssid, "Split-5G") == 0);
+	assert(g_split_seen[1].akm_mask == ZMESH_AKM_SAE);
+	assert(ag->nr_due);
+	zmesh_agent_tick(ag, ag->nr_due_ms + 1ULL);
+	assert(g_alias_nr_calls == 1U && !ag->nr_due);
+
+	free(ag);
+	printf("[PASS] Split-band EXT intent, OpenWrt aliases, and deferred neighbor resync\n");
+}
+
 int main(void)
 {
 	test_zero_backend_base();
@@ -1026,6 +1161,8 @@ int main(void)
 #endif
 	test_split_band_ft_reapply();
 	test_waiting_radio_cfg();
+	test_beacon_req_rep_roundtrip();
+	test_ext_split_band_and_aliases();
 #ifndef ZMESH_NO_WSC
 	test_split_band_renew();
 #endif

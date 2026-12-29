@@ -1,0 +1,34 @@
+From: ZWRT-Mod <zwrt-mod@users.noreply.github.com>
+Subject: [PATCH] wifi: mt76: mt7996: mt7990: A-MSDU up to 7991 bytes for VHT stations
+
+Some older VHT clients announce 11454 bytes but lose frames of that size. The
+stock driver of the G100P stays at 7991 bytes for VHT stations up to 80 MHz.
+
+---
+ mt7996/mcu.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index e9514d2..58d17b8 100644
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -1938,6 +1938,19 @@ mt7996_mcu_sta_amsdu_tlv(struct mt7996_dev *dev, struct sk_buff *skb,
+ 
+ 	switch (link_sta->agg.max_amsdu_len) {
+ 	case IEEE80211_MAX_MPDU_LEN_VHT_11454:
++		/*
++		 * Some older VHT clients announce 11454 bytes but lose frames
++		 * of that size. The stock driver of the G100P stays at 7991
++		 * for VHT stations up to 80 MHz, too.
++		 */
++		if (is_mt7990(&dev->mt76) &&
++		    link_sta->vht_cap.vht_supported &&
++		    !link_sta->he_cap.has_he &&
++		    link_sta->bandwidth <= IEEE80211_STA_RX_BW_80) {
++			amsdu->max_mpdu_size =
++				IEEE80211_VHT_CAP_MAX_MPDU_LENGTH_7991;
++			return;
++		}
+ 		amsdu->max_mpdu_size =
+ 			IEEE80211_VHT_CAP_MAX_MPDU_LENGTH_11454;
+ 		return;

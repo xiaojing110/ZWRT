@@ -4,7 +4,8 @@
  * in service. Runs zx201_olt.c and omci_olt.c against a small model of the
  * mini-OLT and two slaves, with its own clock. Also slaves that lose their
  * light or hang, after a start of the daemon (zx201_olt_hw_init) with either
- * receiver, with the static map and with the hardware DBA:
+ * receiver, with the static map and with the hardware DBA. And the register
+ * set each board and mini-OLT gets:
  *   cc -std=gnu11 -Wall -Wextra -I../src test_rereg.c ../src/loid_auth.c ../src/zx201_dba.c
  */
 #include <arpa/inet.h>
@@ -49,6 +50,8 @@ static struct slave {
 	unsigned int bad;	/* registrations from now on that come out bad */
 	bool quiet;		/* bad, but without BIP errors */
 	bool noisy;		/* BIP errors, but every answer gets through */
+	bool flood;		/* bad: an error in every burst, not every third */
+	bool idle;		/* hardware DBA: only the one OMCC burst per map */
 	bool cut;		/* its light does not arrive */
 	bool gasp;		/* sends a dying gasp */
 	bool hung;		/* sends bursts, but answers no OMCI */
@@ -62,6 +65,14 @@ static struct slave {
 	int64_t said_us;	/* last PLOAMu */
 	uint32_t det;		/* bursts counted since the last read */
 } sl[2];
+
+/* The board and its setting for the next hw_start() */
+static uint32_t chip_id = 0x201d0000U;
+static uint8_t native_auto, urx_profile;
+/* Writes of the last hw_start(), and what it told every slave */
+static struct { uint32_t reg, val; } wlog[8192];
+static unsigned int wlog_n;
+static uint8_t sent_t3[2], sent_flags;
 
 static struct fttr_ctx ctx;
 static int64_t now_us;
@@ -98,10 +109,13 @@ static int sim_usleep(unsigned int us)
 		for (int i = 0; i < 2; i++) {
 			if (sl[i].st != 5U || sl[i].cut)
 				continue;
+			if (sl[i].idle && ctx.dba_hw &&
+			    regs[ZX201_REG_DTX_SUPERCNT] % FTTR_DBA_FRAMES_PER_MAP)
+				continue;
 			sop++;
 			sl[i].det += !sl[i].uncounted;
 			if (((is_bad(&sl[i]) && !sl[i].quiet) || sl[i].noisy) &&
-			    sop % 3U == 0U)
+			    (sl[i].flood || sop % 3U == 0U))
 				bip++;
 		}
 	}
@@ -117,6 +131,12 @@ static void ploamd(void)
 		(uint8_t)d1, (uint8_t)(d2 >> 24), (uint8_t)(d2 >> 16), (uint8_t)(d2 >> 8)
 	};
 
+	if (d0 >> 16 == 0xff01U)
+		sent_flags = (uint8_t)(d2 >> 16);
+	if (d0 >> 16 == 0xff14U) {
+		sent_t3[0] = (uint8_t)(d0 >> 8);
+		sent_t3[1] = (uint8_t)d0;
+	}
 	for (int i = 0; i < 2; i++) {
 		struct slave *s = &sl[i];
 
@@ -229,6 +249,10 @@ static int sim_ioctl(int fd, unsigned long cmd, ...)
 	if (cmd == ZX201_IOC_WRITE) {
 		val = (uint32_t)r->data[0] << 24 | (uint32_t)r->data[1] << 16 |
 		      (uint32_t)r->data[2] << 8 | r->data[3];
+		if (wlog_n < sizeof(wlog) / sizeof(wlog[0])) {
+			wlog[wlog_n].reg = reg;
+			wlog[wlog_n++].val = val;
+		}
 		if (reg == ZX201_REG_PLOAMD_CTRL)
 			ploamd();
 		else if (reg == ZX201_REG_URX_GASP)
@@ -258,7 +282,7 @@ static int sim_ioctl(int fd, unsigned long cmd, ...)
 		val = 1U;
 		break;
 	case ZX201_REG_CHIP_ID:
-		val = 0x201d0000U;
+		val = chip_id;
 		break;
 	case ZX201_REG_DBA_CHS:		/* sn_end, tbl_ack, ch_sel */
 		val = 7U;
@@ -715,12 +739,16 @@ static void hw_start(bool native, uint8_t dba_mode)
 	regs[ZX201_REG_PON_SERDES_RATE] = native ? 0x62002200U : 0x60002200U;
 	regs[ZX201_REG_GREG_XGPON_SEL] = 0x02000254U;
 	regs[ZX201_REG_URX_PON_201] = 0x07f907ffU;
+	regs[0x38] = 0x12345678U;	/* read path probe, for chip ID 0xffffffff */
+	wlog_n = 0;
+	sent_t3[0] = sent_t3[1] = sent_flags = 0;
 	ctx.periph_fd = -1;
 	ctx.omci_sock = 5;
 	assert(!fttr_loid_parse_cfg(&ctx.cfg, &lo));
 	ctx.cfg.enabled = true;
 	ctx.cfg.auto_auth = true;
-	ctx.cfg.urx_profile = FTTR_URX_AUTO;
+	ctx.cfg.urx_profile = urx_profile;
+	ctx.native_auto = native_auto;
 	ctx.cfg.dba_mode = dba_mode;
 	ctx.cfg.drift_mode = FTTR_DRIFT_AUTO;
 	ctx.cfg.drift_limit = FTTR_DRIFT_LIMIT;
@@ -741,6 +769,103 @@ static void two_up(bool native, uint8_t dba_mode)
 		run(60, false);
 		assert(ctx.onus[i].state == ONU_STATE_OMCI_SYNCED && sl[i].regs == 1U);
 	}
+}
+
+static void board(uint32_t id, uint8_t set, uint8_t profile)
+{
+	chip_id = id;
+	native_auto = set;
+	urx_profile = profile;
+}
+
+/* The receiver registers in the order they were written, and the preambles */
+static void check_set(bool native, const char *name, const uint32_t (*want)[2], unsigned int n,
+		      uint8_t opt_ctrl, uint8_t t3_pre, uint8_t t3_ranged, uint8_t flags)
+{
+	unsigned int i = 0;
+
+	hw_start(native, FTTR_DBA_STATIC);
+	assert(!strcmp(zx201_native_profile(&ctx), name));
+	assert(regs[ZX201_REG_OPT_CTRL_CFG] == opt_ctrl);
+	assert(sent_t3[0] == t3_pre && sent_t3[1] == t3_ranged && sent_flags == flags);
+	while (i < wlog_n && wlog[i].reg != ZX201_REG_URX_TRDIS)
+		i++;
+	assert(i + n + 1U < wlog_n);
+	for (unsigned int k = 0; k < n; k++) {
+		if (wlog[i + 1U + k].reg == want[k][0] && wlog[i + 1U + k].val == want[k][1])
+			continue;
+		printf("%s, write %u: 0x%06x = 0x%08x, not 0x%06x = 0x%08x\n", name, k,
+		       wlog[i + 1U + k].reg, wlog[i + 1U + k].val, want[k][0], want[k][1]);
+		assert(0);
+	}
+	assert(wlog[i + 1U + n].reg == ZX201_REG_ROGUE_CFG0);
+}
+
+static void test_receivers(void)
+{
+	static const uint32_t g7615v2[][2] = {
+		{ 0x030223U, 0x2fab5983U }, { 0x030222U, 0x00000344U }, { 0x03022fU, 1U },
+		{ 0x030221U, 0x0000010cU }, { 0x03028bU, 0x00010400U }, { 0x030224U, 0x3f173019U },
+		{ 0x030225U, 0x962ca337U }, { 0x03022dU, 0x40000000U }, { 0x03004aU, 0x02000f54U },
+		{ 0x030224U, 0x3f173019U }, { 0x030290U, 0x000d0034U }, { 0x030291U, 0x0000142fU },
+		{ 0x030225U, 0x962ca337U }, { 0x030251U, 0x07fd07ffU },
+	};
+	static const uint32_t stock[][2] = {
+		{ 0x030223U, 0x2fab5983U }, { 0x030251U, 0x07f907ffU }, { 0x030290U, 0U },
+		{ 0x030291U, 0U }, { 0x030222U, 0x00000344U }, { 0x03022fU, 1U },
+		{ 0x030221U, 0x0000010cU }, { 0x03028bU, 0x00010400U }, { 0x030224U, 0x00041f1bU },
+		{ 0x030225U, 0xa62c9937U }, { 0x03022dU, 0x40000000U }, { 0x03021bU, 0x00007f80U },
+		{ 0x03004aU, 0x02000354U }, { 0x030ad4U, 0x31013100U },
+	};
+	static const uint32_t legacy[][2] = {
+		{ 0x030221U, 0x000010eeU }, { 0x030223U, 0x2fab5983U }, { 0x03004aU, 0x02000e54U },
+		{ 0x03022fU, 0U }, { 0x030224U, 0x3f173019U }, { 0x030290U, 0x000d0034U },
+		{ 0x030291U, 0x0000142fU }, { 0x030225U, 0x142ca637U }, { 0x030251U, 0x07fd07ffU },
+	};
+	static const uint32_t rx2x[][2] = {
+		{ 0x030223U, 0x2fab5983U }, { 0x03004aU, 0x00000f54U },
+		{ ZX201_REG_URX_DEL_CFG1, 0x2fab5983U }, { 0x030222U, 0x00000344U }, { 0x03022fU, 1U },
+		{ 0x030221U, 0x0000010cU }, { 0x03028bU, 0x00010400U }, { 0x030224U, 0x301d211dU },
+		{ 0x030225U, 0xa62e9939U }, { 0x03022dU, 0x40000000U }, { 0x030290U, 0x000d0039U },
+		{ 0x030291U, 0x0000142eU }, { ZX201_REG_URX_BCDR_SETCFG, 0x00001430U },
+		{ 0x030225U, 0xa62e9939U }, { 0x030251U, 0x07fd07ffU }, { ZX201_REG_URX_AES_SM4, 0U },
+		{ 0x030ad4U, 0x31013100U }, { 0x030adcU, 0x51014200U },
+	};
+	static const uint8_t sets[] = { FTTR_NATIVE_LEGACY, FTTR_NATIVE_STOCK, FTTR_NATIVE_G7615V2 };
+#define CHECK(native, name, set, ...) \
+	check_set(native, name, set, sizeof(set) / sizeof(set[0]), __VA_ARGS__)
+
+	for (unsigned int i = 0; i < sizeof(sets); i++) {
+		/* 'auto' goes by the board, the other two do not */
+		board(0xffffffffU, sets[i], FTTR_URX_AUTO);
+		if (sets[i] == FTTR_NATIVE_G7615V2)
+			CHECK(true, "g7615v2", g7615v2, 0x08U, 0x77U, 0x11U, 0x20U);
+		else if (sets[i] == FTTR_NATIVE_STOCK)
+			CHECK(true, "stock", stock, 0x08U, 0x77U, 0x11U, 0x20U);
+		else
+			CHECK(true, "legacy", legacy, 0x0bU, 0x77U, 0x77U, 0U);
+		board(0xffffffffU, sets[i], FTTR_URX_STOCK);
+		CHECK(true, "stock", stock, 0x08U, 0x77U, 0x11U, 0x20U);
+		board(0xffffffffU, sets[i], FTTR_URX_LEGACY);
+		CHECK(true, "legacy", legacy, 0x0bU, 0x77U, 0x77U, 0U);
+		/* Another chip ID, and a 2x receiver whatever its chip ID is */
+		board(0x201d0000U, sets[i], FTTR_URX_AUTO);
+		CHECK(true, "legacy", legacy, 0x0bU, 0x77U, 0x77U, 0U);
+		CHECK(false, "legacy", rx2x, 0x08U, 0x77U, 0x11U, 0x20U);
+		board(0xffffffffU, sets[i], FTTR_URX_AUTO);
+		CHECK(false, "legacy", rx2x, 0x08U, 0x77U, 0x11U, 0x20U);
+	}
+#undef CHECK
+	/* The RSSI trigger of a slave with ONU-ID 1 */
+	for (unsigned int i = 0; i <= sizeof(sets); i++) {
+		board(0xffffffffU, i ? sets[i - 1U] : FTTR_NATIVE_G7615V2, FTTR_URX_AUTO);
+		two_up(i, FTTR_DBA_STATIC);
+		assert(ctx.onus[1].onu_id == 1U);
+		assert(regs[ZX201_REG_RSSI_TRIG] ==
+		       (ctx.native_set == FTTR_NATIVE_G7615V2 ? 0xc001112bU : 0xc100012bU));
+	}
+	board(0x201d0000U, FTTR_NATIVE_LEGACY, FTTR_URX_AUTO);
+	printf("receiver setups: passed\n");
 }
 
 /* Seconds until a slave is taken offline */
@@ -904,6 +1029,101 @@ static void test_hung(bool native, uint8_t dba_mode)
 	       native ? "native" : "2x", dba_mode == FTTR_DBA_HW ? "hardware" : "static", t);
 }
 
+/*
+ * Native receivers. The setup of the G7615V2 has drift control, the BIP watch
+ * and the second try of a bad registration; the others have none of them.
+ */
+static void test_native_recovery(uint8_t set, uint8_t dba_mode, bool idle)
+{
+	const bool v2 = set == FTTR_NATIVE_G7615V2;
+	unsigned int n;
+
+	board(0xffffffffU, set, FTTR_URX_AUTO);
+	hw_start(true, dba_mode);
+	sl[0].idle = idle;
+	assert(fttr_drift_mode(&ctx) == (v2 ? FTTR_DRIFT_ON : FTTR_DRIFT_OFF));
+	ctx.cfg.drift_mode = FTTR_DRIFT_OFF;
+	assert(fttr_drift_mode(&ctx) == FTTR_DRIFT_OFF);
+	ctx.cfg.drift_mode = FTTR_DRIFT_AUTO;
+
+	/* A lone slave in service with a few errors: left alone, not retuned */
+	sl[0].here = true;
+	run(120, false);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
+	sl[0].noisy = true;
+	run(600, false);
+	assert(sl[0].regs == 1U && !laser_restarts && !ctx.tune_mono);
+	assert(!ctx.bip_watch_total == !v2);
+
+	/* An error in every burst, but its OMCI still gets through: the laser
+	 * restarts, not more often than the cap while that does not help
+	 */
+	sl[0].flood = true;
+	run(20, false);
+	assert(laser_restarts == v2);
+	run(7200, false);
+	assert(laser_restarts == (v2 ? FTTR_MAX_RELOCKS : 0U) && !ctx.tune_mono);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
+
+	/* It helps: one restart */
+	hw_start(true, dba_mode);
+	sl[0].idle = idle;
+	sl[0].here = true;
+	run(120, false);
+	sl[0].bad = 1;
+	sl[0].flood = true;
+	run(20, false);
+	assert(laser_restarts == v2);
+	if (v2) {
+		run(600, false);
+		assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
+		assert(sl[0].regs == 2U && laser_restarts == 1U && !ctx.relocks);
+	}
+
+	/* It never gets well and its OMCI hardly gets through: it goes offline
+	 * as silent and comes back by itself, which renews the budget. Alone
+	 * the laser goes on restarting then, but a second slave gets into
+	 * service and ends that.
+	 */
+	hw_start(true, dba_mode);
+	sl[0].idle = idle;
+	sl[0].bad = ~0U;
+	sl[0].flood = true;
+	sl[0].here = true;
+	for (int i = 0; i < 12; i++) {
+		n = laser_restarts;
+		run(600, false);
+		assert(laser_restarts - n <= 2U * FTTR_MAX_RELOCKS_BRINGUP);
+	}
+	assert(v2 ? laser_restarts > FTTR_MAX_RELOCKS : laser_restarts <= FTTR_MAX_RELOCKS);
+	printf("never cured, native receiver, %s setup, %s DBA: %u laser restart(s) in 2 h\n",
+	       zx201_native_profile(&ctx), ctx.dba_hw ? "hardware" : "static", laser_restarts);
+	sl[1].here = true;
+	assert(run(60, true));
+	n = laser_restarts;
+	run(3600, false);
+	assert(laser_restarts == n && sl[1].regs == 1U);
+	assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED);
+
+	/* Another slave is in service: the laser stays on, whatever the errors */
+	hw_start(true, dba_mode);
+	sl[0].idle = sl[1].idle = idle;
+	sl[0].here = true;
+	run(60, false);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
+	sl[1].bad = 1;
+	sl[1].flood = true;
+	sl[1].here = true;
+	run(200, false);
+	assert(!ctx.rereg_mono == !v2 && !laser_restarts);
+	assert(ctx.onus[0].state == ONU_STATE_OMCI_SYNCED && sl[0].regs == 1U);
+	if (v2)
+		assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED && sl[1].regs == 2U);
+	printf("recovery, native receiver, %s setup, %s DBA%s: %s\n", zx201_native_profile(&ctx),
+	       ctx.dba_hw ? "hardware" : "static", idle ? ", OMCC bursts only" : "",
+	       v2 ? "passed" : "off");
+}
+
 int main(void)
 {
 	test_due();
@@ -926,6 +1146,16 @@ int main(void)
 	test_hung(false, FTTR_DBA_HW);
 	test_hung(false, FTTR_DBA_STATIC);
 	test_hung(true, FTTR_DBA_STATIC);
+	test_receivers();
+	/* The native receiver with the setup of the G7615V2 */
+	board(0xffffffffU, FTTR_NATIVE_G7615V2, FTTR_URX_AUTO);
+	test_no_light(true, FTTR_DBA_STATIC);
+	test_hung(true, FTTR_DBA_STATIC);
+	test_native_recovery(FTTR_NATIVE_G7615V2, FTTR_DBA_STATIC, false);
+	test_native_recovery(FTTR_NATIVE_G7615V2, FTTR_DBA_HW, false);
+	test_native_recovery(FTTR_NATIVE_G7615V2, FTTR_DBA_HW, true);
+	test_native_recovery(FTTR_NATIVE_STOCK, FTTR_DBA_STATIC, false);
+	test_native_recovery(FTTR_NATIVE_LEGACY, FTTR_DBA_STATIC, false);
 	unlink(ZX201_DBA_SAVE);
 	unlink(ZX201_DBA_GUARD);
 	printf("test_rereg: all passed\n");

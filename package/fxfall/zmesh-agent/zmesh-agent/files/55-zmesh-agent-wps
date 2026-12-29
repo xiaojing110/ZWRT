@@ -1,0 +1,205 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Normative physical button trigger for zmesh-agent 120s onboarding window & long-press unbind.
+#
+# Counter-proved rules (FG-ZMA-11, FG-ZMA-12, FG-ZMA-20):
+#   1. Covers full OpenWrt / ZWRT / QWRT / Xiaomi button names:
+#      wps, WPS, mesh, MESH, BTN_0, BTN_9, reset_wps, rfkill, wlan, WIFI.
+#   2. NEVER intercepts `BUTTON=reset` or `SEEN >= 5` factory-reset holds on shared buttons.
+#   3. Enforces 1s debounce stamp so contact bounce never double-triggers.
+#   4. Active-WAN standalone router guard (FG-ZMA-12): on shared Wi-Fi toggle buttons
+#      (`rfkill|wlan|WIFI`), if the router is NOT bound and has an active WAN default
+#      route, requires holding 2..4 seconds (`2 <= SEEN <= 4`) so a `<2s` Wi-Fi toggle
+#      tap never accidentally opens Mesh takeover.
+#   5. Invokes `zmesh-agent --work-dir <dir> --open-pair 120` directly so the `until_ms=`
+#      `CLOCK_MONOTONIC` timestamp is 100% unified with C `zmesh_onboard_evaluate()`.
+
+[ "$ACTION" = "released" ] || exit 0
+case "$BUTTON" in
+	wps|WPS|mesh|MESH|BTN_0|BTN_9|reset_wps|rfkill|wlan|WIFI) ;;
+	*) exit 0 ;;
+esac
+
+ROOT_PFX="${ZMESH_BTN_ROOT:-}"
+AGENT_BIN="${ZMESH_AGENT_BIN:-${ROOT_PFX}/usr/sbin/zmesh-agent}"
+if [ ! -x "$AGENT_BIN" ] && [ -x "${ROOT_PFX}/data/zmesh-agent/zmesh-agent" ]; then
+	AGENT_BIN="${ROOT_PFX}/data/zmesh-agent/zmesh-agent"
+fi
+[ -x "$AGENT_BIN" ] || exit 0
+
+if [ -n "${ZMESH_WORK_DIR:-}" ]; then
+	WORK_DIR="$ZMESH_WORK_DIR"
+elif [ -f "${ROOT_PFX}/etc/xiaoqiang_version" ]; then
+	WORK_DIR="${ROOT_PFX}/data/zmesh-agent"
+else
+	WORK_DIR="${ROOT_PFX}/tmp/zmesh-agent"
+fi
+
+seen="${SEEN:-0}"
+case "$seen" in
+	''|*[!0-9]*) seen=0 ;;
+esac
+
+uci_get() {
+	if [ -n "$ROOT_PFX" ]; then
+		uci -q -c "${ROOT_PFX}/etc/config" get "$1" 2>/dev/null
+	else
+		uci -q get "$1" 2>/dev/null
+	fi
+}
+
+role="$(uci_get zmesh.global.role)"
+enabled="$(uci_get zmesh.global.enabled)"
+fttr_slave="$(uci_get zmesh.global.fttr_slave)"
+[ "$fttr_slave" = "1" ] || fttr_slave="$(uci_get network.lan.fttr_slave)"
+bridge="$(uci_get zmesh.global.bridge)"
+[ -n "$bridge" ] || bridge="br-lan"
+
+is_bound=0
+if [ "$fttr_slave" = "1" ] || [ "$role" = "agent" ] || [ -f "${WORK_DIR}/binding.state" ]; then
+	is_bound=1
+fi
+
+# FG-ZMA-11: Protect factory reset (>= 5s) on shared reset_wps / wlan / rfkill buttons,
+# and ignore 5..7s dead-zone on dedicated WPS/Mesh buttons.
+case "$BUTTON" in
+	reset_wps|rfkill|wlan|WIFI)
+		[ "$seen" -ge 5 ] && exit 0
+		;;
+	*)
+		if [ "$seen" -ge 5 ] && [ "$seen" -lt 8 ]; then
+			exit 0
+		fi
+		;;
+esac
+
+# 1s contact-bounce guard via /proc/uptime integer seconds
+STAMP_FILE="${WORK_DIR}/btn_debounce.stamp"
+mkdir -p "$WORK_DIR" 2>/dev/null || true
+now_up=""
+if [ -r "${ROOT_PFX}/proc/uptime" ]; then
+	read -r up_raw _ < "${ROOT_PFX}/proc/uptime"
+	now_up="${up_raw%%.*}"
+elif [ -r /proc/uptime ]; then
+	read -r up_raw _ < /proc/uptime
+	now_up="${up_raw%%.*}"
+fi
+if [ -n "$now_up" ] && [ -r "$STAMP_FILE" ]; then
+	read -r prev_up < "$STAMP_FILE" 2>/dev/null || prev_up=""
+	case "$prev_up" in
+		''|*[!0-9]*) ;;
+		*)
+			if [ "$now_up" -le "$prev_up" ]; then
+				exit 0
+			fi
+			;;
+	esac
+fi
+[ -n "$now_up" ] && printf '%s\n' "$now_up" > "$STAMP_FILE" 2>/dev/null || true
+
+# Long press (>= 8s) on dedicated WPS/Mesh button: unbind adopted Agent back to standalone
+if [ "$seen" -ge 8 ]; then
+	if [ "$fttr_slave" = "1" ]; then
+		"$AGENT_BIN" --work-dir "$WORK_DIR" --bridge "$bridge" --fttr-unbind >/dev/null 2>&1 &
+		exit 0
+	elif [ "$is_bound" = "1" ]; then
+		"$AGENT_BIN" --work-dir "$WORK_DIR" --close-pair >/dev/null 2>&1 || true
+		rm -f "${WORK_DIR}/binding.state" 2>/dev/null || true
+		if [ -z "$ROOT_PFX" ] && [ -f /etc/config/zmesh ]; then
+			uci -q set zmesh.global.role='controller'
+			uci -q set zmesh.global.onboard_state='standalone'
+			uci -q set zmesh.global.user_disabled='1'
+			uci -q commit zmesh
+			[ -x /etc/init.d/zmesh-agent ] && /etc/init.d/zmesh-agent restart >/dev/null 2>&1 &
+		fi
+		exit 0
+	fi
+	exit 0
+fi
+
+# Never open Agent pairing on an active FTTR Master OLT, Xiaomi CAP master, or configured ZMesh Controller
+if [ -f "${ROOT_PFX}/tmp/zte_fttrd.status" ] && \
+   grep -q '"laser_on"[[:space:]]*:[[:space:]]*true' "${ROOT_PFX}/tmp/zte_fttrd.status" 2>/dev/null; then
+	[ "$(uci_get zmesh.global.fttr_cascade)" = "1" ] || exit 0
+fi
+
+if [ -f "${ROOT_PFX}/etc/xiaoqiang_version" ]; then
+	xq_nm="$(uci_get xiaoqiang.common.NETMODE)"
+	[ "$xq_nm" = "whc_cap" ] || [ "$xq_nm" = "cap" ] && exit 0
+fi
+
+if [ "$enabled" = "1" ] && [ "$role" != "agent" ] && [ "$fttr_slave" != "1" ] && \
+   [ -S "${ROOT_PFX}/var/run/zmesh/zmeshd.sock" ]; then
+	psk="$(uci_get zmesh.global.passphrase)"
+	[ -n "$psk" ] || psk="$(uci_get zmesh.global.key)"
+	ssid="$(uci_get zmesh.global.ssid)"
+	tok="$(uci_get zmesh.global.mesh_token)"
+	if [ "$role" = "master" ] || [ -n "$psk" ] || [ -n "$tok" ] || \
+	   { [ -n "$ssid" ] && [ "$ssid" != "ZMesh" ]; }; then
+		exit 0
+	fi
+fi
+
+# FG-ZMA-12: Shared wireless toggle button (`rfkill|wlan|WIFI`) on an unbound router with
+# an active WAN default route requires a deliberate 2..4s hold (prevents accidental <2s tap).
+case "$BUTTON" in
+	rfkill|wlan|WIFI)
+		if [ "$is_bound" = "0" ]; then
+			has_wan_rt=0
+			if [ -r "${ROOT_PFX}/proc/net/route" ]; then
+				awk -v br="$bridge" 'NR>1 && $2=="00000000" && $8=="00000000" && $1!="lo" && $1!=br {found=1} END {exit(found?0:1)}' \
+					"${ROOT_PFX}/proc/net/route" 2>/dev/null && has_wan_rt=1
+			elif command -v ip >/dev/null 2>&1 && ip route show default 2>/dev/null | grep -q '^default'; then
+				has_wan_rt=1
+			fi
+			if [ "$has_wan_rt" = "1" ] && [ "$seen" -lt 2 ]; then
+				exit 0
+			fi
+		fi
+		;;
+esac
+
+if [ -z "$ROOT_PFX" ] && [ -f /etc/config/zmesh ]; then
+	uci -q delete zmesh.global.user_disabled 2>/dev/null || true
+	uci -q delete zmesh.global.agent_disabled 2>/dev/null || true
+	uci -q commit zmesh 2>/dev/null || true
+fi
+if [ -z "$ROOT_PFX" ] && [ -x /etc/init.d/zmesh-agent ]; then
+	/etc/init.d/zmesh-agent start >/dev/null 2>&1 || true
+fi
+if [ "${ZMESH_BTN_SYNC:-0}" = "1" ]; then
+	"$AGENT_BIN" --work-dir "$WORK_DIR" --open-pair 120 >/dev/null 2>&1
+else
+	"$AGENT_BIN" --work-dir "$WORK_DIR" --open-pair 120 >/dev/null 2>&1 &
+	if [ -z "$ROOT_PFX" ]; then
+		# Trigger Multi-AP bSTA WPS PBC on active wpa_supplicant / MTK apcli backhaul interfaces
+		if [ -d /var/run/wpa_supplicant ] && command -v wpa_cli >/dev/null 2>&1; then
+			for _ws in /var/run/wpa_supplicant/*; do
+				[ -S "$_ws" ] || continue
+				wpa_cli -p /var/run/wpa_supplicant -i "${_ws##*/}" wps_pbc >/dev/null 2>&1 &
+			done
+		fi
+		if command -v iwpriv >/dev/null 2>&1; then
+			for _ap in apclix0 apcli0; do
+				if [ -d "/sys/class/net/${_ap}" ]; then
+					(iwpriv "$_ap" set WscConfMode=1; iwpriv "$_ap" set WscMode=2; iwpriv "$_ap" set WscGetConf=1) >/dev/null 2>&1 &
+					break
+				fi
+			done
+		fi
+		# Non-blocking pairing window LED blink feedback
+		if [ -x /usr/sbin/xqled ]; then
+			/usr/sbin/xqled sys_booting >/dev/null 2>&1 &
+		elif [ -d /sys/class/leds ]; then
+			for _lp in /sys/class/leds/*wps* /sys/class/leds/*mesh* /sys/class/leds/*status*; do
+				if [ -w "${_lp}/trigger" ]; then
+					echo timer > "${_lp}/trigger" 2>/dev/null || true
+					break
+				fi
+			done
+		fi
+	fi
+fi
+command -v logger >/dev/null 2>&1 && \
+	logger -t zmesh-agent "Button ${BUTTON} (${seen}s): opened 120s agent pairing window" || true
+exit 0

@@ -835,7 +835,7 @@ static void test_m4_r3_r4_backoff_hysteresis_and_killswitch(void)
 	assert(st->roam.soft_btm_sent == 1U && st->roam.hard_btm_sent == 0U);
 	assert(count_l2_to(al_n1, ZMESH_CMDU_CLIENT_STEER_REQ) == 1U);
 
-	/* Reject #1 via real 0x8015 (TLV 0x9E) status_code=1 -> 45s backoff */
+	/* Reject #1 via real 0x8015 (TLV 0x9E) status_code=1 -> 1x base (10s) backoff */
 	memset(&bev, 0, sizeof(bev));
 	memcpy(bev.src_bssid, bss_n1, 6U);
 	memcpy(bev.sta_mac, sta_stub, 6U);
@@ -843,31 +843,32 @@ static void test_m4_r3_r4_backoff_hysteresis_and_killswitch(void)
 	assert(zmesh_1905_build_btm_report(cmdu, sizeof(cmdu), &clen, 1U, &bev) == ZMESH_OK);
 	assert(process_rx_cmdu(st, al_n1, ctrl_mac, ZMESH_ETH_P_1905, cmdu, clen, NULL) == ZMESH_OK);
 	/* Re-stamp simulated clock t because process_rx_cmdu uses wall mono_ms */
-	zmeshd_roam_find_sta(&st->roam, sta_stub)->cooldown_until_ms = t + 45000ULL;
+	zmeshd_roam_find_sta(&st->roam, sta_stub)->cooldown_until_ms = t + 10000ULL;
 
-	zmeshd_run_roam_arbitrator_tick(st, t + 10000ULL);
-	zmeshd_run_roam_arbitrator_tick(st, t + 44900ULL);
-	assert(st->roam.soft_btm_sent == 1U); /* Strictly 0 retries inside <45s window! */
+	zmeshd_run_roam_arbitrator_tick(st, t + 5000ULL);
+	zmeshd_run_roam_arbitrator_tick(st, t + 9900ULL);
+	assert(st->roam.soft_btm_sent == 1U); /* Strictly 0 retries inside <10s window! */
 
-	t += 45000ULL;
+	t += 10000ULL;
 	zmeshd_run_roam_arbitrator_tick(st, t);
-	assert(st->roam.soft_btm_sent == 2U); /* Retry #2 at 45s */
+	assert(st->roam.soft_btm_sent == 2U); /* Retry #2 at 10s */
 
-	/* Reject #2 -> 120s backoff */
+	/* Reject #2 -> 3x base (30s) backoff */
+	zmeshd_roam_on_btm_report(&st->roam, sta_stub, 1U, NULL, t);
+	zmeshd_run_roam_arbitrator_tick(st, t + 15000ULL);
+	zmeshd_run_roam_arbitrator_tick(st, t + 29900ULL);
+	assert(st->roam.soft_btm_sent == 2U); /* Strictly 0 retries inside <30s window! */
+
+	t += 30000ULL;
+	(void)zmeshd_roam_observe_sta(&st->roam, al_n1, 0, &cli, -76, -72, t);
+	zmeshd_run_roam_arbitrator_tick(st, t);
+	assert(st->roam.soft_btm_sent == 3U); /* Retry #3 at 30s */
+
+	/* Reject #3 -> 12x base (120s) backoff */
 	zmeshd_roam_on_btm_report(&st->roam, sta_stub, 1U, NULL, t);
 	zmeshd_run_roam_arbitrator_tick(st, t + 60000ULL);
 	zmeshd_run_roam_arbitrator_tick(st, t + 119900ULL);
-	assert(st->roam.soft_btm_sent == 2U); /* Strictly 0 retries inside <120s window! */
-
-	t += 120000ULL;
-	zmeshd_run_roam_arbitrator_tick(st, t);
-	assert(st->roam.soft_btm_sent == 3U); /* Retry #3 at 120s */
-
-	/* Reject #3 -> 1800s (30m) backoff */
-	zmeshd_roam_on_btm_report(&st->roam, sta_stub, 1U, NULL, t);
-	zmeshd_run_roam_arbitrator_tick(st, t + 300000ULL);
-	zmeshd_run_roam_arbitrator_tick(st, t + 1799000ULL);
-	assert(st->roam.soft_btm_sent == 3U); /* Strictly 0 retries inside <1800s window! */
+	assert(st->roam.soft_btm_sent == 3U); /* Strictly 0 retries inside <120s window! */
 
 	/* Signal recovers to -58 dBm -> exponential backoff immediately cleared! */
 	cli.signal_dbm = -55;
@@ -905,10 +906,11 @@ static void test_m4_r3_r4_backoff_hysteresis_and_killswitch(void)
 		zmeshd_run_roam_arbitrator_tick(st, t + 11600ULL);
 	}
 	assert(st->roam.hard_btm_sent == 1U);
-	/* Put sta_stub into cooldown so remaining tests isolate midpoint & bucket STAs */
+	/* Put sta_stub into long cooldown so remaining tests isolate midpoint & bucket STAs */
 	zmeshd_roam_on_btm_report(&st->roam, sta_stub, 1U, NULL, t + 12000ULL);
 	zmeshd_roam_on_btm_report(&st->roam, sta_stub, 1U, NULL, t + 12100ULL);
 	zmeshd_roam_on_btm_report(&st->roam, sta_stub, 1U, NULL, t + 12200ULL);
+	zmeshd_roam_find_sta(&st->roam, sta_stub)->cooldown_until_ms = t + 1800000ULL;
 
 	/* 2. M4-R4a: Midpoint dwell (-70 dBm vs -68 dBm, diff < 8 dB) for 600s -> 0 steers! */
 	t += 20000ULL;
@@ -1367,6 +1369,83 @@ static void test_hostapd_lines(void)
 	printf("[PASS] beacon request and reports of hostapd\n");
 }
 
+static void test_anti_pingpong_and_662e1e4_hardening(struct zmeshd_roam_engine *eng)
+{
+	struct zmesh_roam_cand_bss c[4];
+	struct zmesh_sta_track_entry *e;
+	struct zmesh_client_ir cli;
+	uint64_t t = 500000ULL;
+	uint64_t acc_before;
+	const uint8_t bss_a[6] = { 0x02, 0x11, 0x00, 0x00, 0x00, 0x01 };
+	const uint8_t bss_b[6] = { 0x02, 0x22, 0x00, 0x00, 0x00, 0x02 };
+
+	/* 1. Mode 0x02 (Incapable) immediately marks meas_unsup */
+	e = meas_setup(eng, c, 1U, -88, t);
+	assert(meas_tick(eng, c, true, t) == 0U && g_meas.calls == 1U);
+	zmeshd_roam_on_beacon_report(eng, g_sta, 1U, 2U, NULL, 0U, t + 200ULL);
+	assert(e->meas_unsup);
+	assert(meas_tick(eng, c, true, t + 1000ULL) == 1U && g_meas.calls == 1U);
+
+	/* 2. Toggling anti_pingpong off releases active 20m bounce lock immediately */
+	e->bounce_until_ms = t + ZMESH_ROAM_BOUNCE_LOCK_MS;
+	e->move_ms[0] = t;
+	zmeshd_roam_set_timing(eng, 8000U, 10000U, 2U, false, 45U, false, 60000U, -80, 10000U);
+	assert(e->bounce_until_ms == 0ULL && e->move_ms[0] == 0ULL);
+
+	/* 3. Duplicate BSS-TM-RESP accept after btm already closed is deduplicated */
+	zmeshd_roam_mark_btm_sent(eng, g_sta, g_al[0], bss_a, g_al[1], bss_b, false, t + 5000ULL);
+	acc_before = eng->btm_accepted;
+	zmeshd_roam_on_btm_report(eng, g_sta, 0U, bss_b, t + 5200ULL);
+	assert(eng->btm_accepted == acc_before + 1U);
+	zmeshd_roam_on_btm_report(eng, g_sta, 0U, bss_b, t + 6500ULL);
+	assert(eng->btm_accepted == acc_before + 1U);
+
+	/* 4. zmeshd_roam_on_pin_changed clears locks; identical pin reload preserves locks */
+	e->bounce_until_ms = t + 1200000ULL;
+	e->cooldown_until_ms = t + 45000ULL;
+	e->reject_streak = 2U;
+	e->reject_from_weak = true;
+	zmeshd_roam_on_pin_changed(eng, g_sta);
+	assert(e->bounce_until_ms == 0ULL && e->cooldown_until_ms == 0ULL &&
+	       e->reject_streak == 0U && !e->reject_from_weak);
+
+	/* 5. #627: strong-signal band-steer reject backoff is NOT cleared by >= -62 dBm recovery */
+	zmeshd_roam_init(eng);
+	memset(&cli, 0, sizeof(cli));
+	memcpy(cli.mac, g_sta, 6U);
+	memcpy(cli.bssid, bss_a, 6U);
+	(void)snprintf(cli.conn_type, sizeof(cli.conn_type), "wifi");
+	(void)snprintf(cli.band, sizeof(cli.band), "2.4G");
+	cli.signal_dbm = -52;
+	e = zmeshd_roam_observe_sta(eng, g_al[0], 0, &cli, -78, -74, t);
+	zmeshd_roam_mark_btm_sent(eng, g_sta, g_al[0], bss_a, g_al[0], bss_b, false, t + 1000ULL);
+	zmeshd_roam_on_btm_report(eng, g_sta, 1U, bss_b, t + 1200ULL);
+	assert(e->reject_streak == 1U && !e->reject_from_weak && e->cooldown_until_ms > t + 1200ULL);
+	(void)zmeshd_roam_observe_sta(eng, g_al[0], 0, &cli, -78, -74, t + 2000ULL);
+	assert(e->reject_streak == 1U && e->cooldown_until_ms > t + 1200ULL);
+
+	/* 6. Short-term anti-ping-pong blocks return to prev_owner_al above anti_pingpong_rssi */
+	e = meas_setup(eng, c, 1U, -78, t + 100000ULL);
+	eng->meas_req = NULL;
+	zmeshd_roam_set_timing(eng, 8000U, 10000U, 2U, false, 45U, true, 60000U, -80, 10000U);
+	memcpy(e->prev_owner_al, g_al[1], 6U);
+	e->prev_owner_ms = t + 100000ULL;
+	e->consecutive_weak_samples = 3U;
+	c[0].est_sta_rssi_dbm = -88;
+	c[2].est_sta_rssi_dbm = -58;
+	c[3].est_sta_rssi_dbm = -58;
+	assert(zmeshd_roam_arbitrate(eng, c, 4U, true, true, -78, -74, 8, false,
+				     t + 115000ULL, eng->plan_scratch,
+				     ZMESH_ROAM_MAX_PLANS_TICK) == 0U);
+	/* Dropping to <= -80 dBm releases anti-ping-pong protection */
+	e->rssi_q4 = (int16_t)(-82 * 16);
+	assert(zmeshd_roam_arbitrate(eng, c, 4U, true, true, -78, -74, 8, false,
+				     t + 116000ULL, eng->plan_scratch,
+				     ZMESH_ROAM_MAX_PLANS_TICK) == 1U);
+
+	printf("[PASS] anti-ping-pong, 662e1e4 hardening, and #627 band-steer backoff verified\n");
+}
+
 int main(void)
 {
 	test_m4_r1_r2_seven_protocol_matrix();
@@ -1379,6 +1458,7 @@ int main(void)
 		test_beacon_many_channels(eng);
 		test_bounce_lock(eng);
 		test_client_pins(eng);
+		test_anti_pingpong_and_662e1e4_hardening(eng);
 		free(eng);
 	}
 	test_hostapd_lines();

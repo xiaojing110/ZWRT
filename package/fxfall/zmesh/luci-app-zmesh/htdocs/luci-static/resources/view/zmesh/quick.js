@@ -135,6 +135,26 @@ return view.extend({
 
 		var band2gChk = E('input', { 'type': 'checkbox', 'checked': cfg.band_2g_disabled ? null : 'checked' });
 		var band5gChk = E('input', { 'type': 'checkbox', 'checked': cfg.band_5g_disabled ? null : 'checked' });
+		function buildHtSelect(band, curVal) {
+			var opts = (band === '2g') ? [
+				[ '', _('Auto / Follow Node') ],
+				[ 'HE20', '20 MHz (HE20)' ],
+				[ 'HE40', '40 MHz (HE40)' ]
+			] : [
+				[ '', _('Auto / Follow Node') ],
+				[ 'HE40', '40 MHz (HE40)' ],
+				[ 'HE80', '80 MHz (HE80)' ],
+				[ 'HE160', '160 MHz (HE160)' ],
+				[ 'EHT160', '160 MHz (Wi-Fi 7 / EHT160)' ],
+				[ 'EHT320', '320 MHz (Wi-Fi 7 / EHT320)' ]
+			];
+			var sel = E('select', { 'class': 'zmesh-select' }, opts.map(function(o) {
+				return E('option', { 'value': o[0], 'selected': (curVal === o[0]) ? 'selected' : null }, o[1]);
+			}));
+			return sel;
+		}
+		var ht2Sel = buildHtSelect('2g', cfg.band_2g_htmode || '');
+		var ht5Sel = buildHtSelect('5g', cfg.band_5g_htmode || '');
 		var hiddenChk = E('input', { 'type': 'checkbox', 'checked': cfg.hidden ? 'checked' : null });
 
 		var wifi5CompatChk = E('input', { 'type': 'checkbox', 'checked': cfg.wifi5_compat ? 'checked' : null });
@@ -274,6 +294,7 @@ return view.extend({
 				band2gChk, band5gChk,
 				ssid5gInput, key5gInput, showPwd5g, enc5gSel,
 				ssid5ghInput, key5ghInput, showPwd5gh, enc5ghSel,
+				ht2Sel, ht5Sel,
 				hiddenChk, wifi5CompatChk, iotEn, iotSsid, iotKey,
 				guestEn, guestSsid, guestKey, guestDurSel, addBssBtn
 			].forEach(function(el) {
@@ -309,6 +330,8 @@ return view.extend({
 					encryption_5gh: enc5ghSel.value,
 					band_2g_disabled: !band2gChk.checked,
 					band_5g_disabled: !band5gChk.checked,
+					band_2g_htmode: ht2Sel.value,
+					band_5g_htmode: ht5Sel.value,
 					hidden: hiddenChk.checked,
 					smart_connect: scInput.checked,
 					wifi5_compat: wifi5CompatChk.checked,
@@ -384,6 +407,8 @@ return view.extend({
 							E('div', { 'class': 'zmesh-sub' }, _('Applies to this unit and all nodes. To switch a band off on one node only, use the Nodes page.'))
 						])
 					]),
+					E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('2.4G Default Channel Width')), ht2Sel ]),
+					E('div', { 'class': 'zmesh-row' }, [ E('label', {}, _('5G Default Channel Width')), ht5Sel ]),
 					E('div', { 'class': 'zmesh-row' }, [
 						E('label', {}, _('Smart Connect (Dual-Band Merge)')),
 						E('label', { 'style': 'font-size:12.5px;color:var(--zmesh-muted);display:flex;align-items:center;gap:6px;' }, [

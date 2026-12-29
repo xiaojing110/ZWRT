@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/*
+ * Device Tree for Skyworth SK-D849N CM (China Mobile GPON/XG-PON ONU +
+ * MT7916AN Wi-Fi 6, vid=2)
+ *  - SoC:      ZTE ZXIC ZX279133 (dual Cortex-A53 @ 1.0 GHz)
+ *  - Memory:   512 MiB DDR3 @ 0x80000000
+ *  - Flash:    256 MiB SPI-NAND on &spifc @ 50 MHz, using the same
+ *              zxboot-ubi concatenated scheme as the sibling Skyworth
+ *              SK-D847N / SK-D840N (the stock physical layout is identical to
+ *              SK-D847N, byte for byte):
+ *                * 32 MiB stock `kernel1` pure-FIT slot @ 0x02200000, booted
+ *                  directly by U-Boot (`bootcmd` -> `nand read 0x2200000`).
+ *                * 196 MiB concatenated shared dynamic UBI
+ *                  (`ubiconcat0` 32M @ 0x00200000 = reclaimed OEM kernel0 +
+ *                  `ubiconcat1` 164M @ 0x05c00000 = merged phoneapp0/1 +
+ *                  osgi0/1 + plugin_data + awifi).
+ *                * Read-only factory/calibration partitions preserved
+ *                  in-place: u-boot (2M @ 0x0), others (6M @ 0x4200000),
+ *                  parameter tags (4M @ 0x4800000), usercfg (8M @ 0x4c00000),
+ *                  middleware (4M @ 0x5400000) and wlan (4M @ 0x5800000,
+ *                  MT7916 factory RF calibration source).
+ *              NOTE: the China Mobile SK-D849N CM shares the housing with the
+ *              Unicom SK-D849N CU but has a COMPLETELY different stock flash
+ *              layout -- do not reuse the CU partition table here.
+ *              NOTE: reclaiming kernel0 means the stock system can no longer
+ *              be started from U-Boot (`run boot_stock`); back up the full
+ *              flash (or at least kernel0, 32 MiB) before first flashing if a
+ *              rollback to stock is wanted.
+ *  - Ethernet: 1x 2.5GbE (Realtek RTL8226/RTL8221B C45 @ MDIO1 PHY 5 -> NPPT)
+ *              3x 1GbE   (Internal GE PHY 0xb..0xd @ MDIO0 -> SMAC1..3)
+ *  - Optical:  GN28L97 BOSA on &pon_i2c (gpio0.7/0.8), txp=gpio2.2,
+ *              opsd=gpio2.1.
+ *  - Wi-Fi 6:  MediaTek MT7916AN dual-band DBDC over dual 1-lane PCIe
+ *              (pcie0 + pcie1), next-branch native mt76 + WOE (zfp-woe-mtk)
+ *              0-CPU offload; per-unit factory RF calibration EEPROM is
+ *              auto-loaded from the read-only "wlan" partition by
+ *              zte-wlan-caldata.
+ *  - USB:      xHCI (&usb2 @ 0x15008000 and &usb3 @ 0x15010000)
+ *
+ * Board parameters from the real-device community port
+ * nianqing126/sk-d849n-cm-zwrt, adapted to the native ZWRT wireless
+ * packaging (kmod-mt7915e + kmod-mt7916-firmware + zte-wlan-caldata).
+ */
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+#include "zx279133-xgpon-onu.dtsi"
+
+/ {
+	model = "Skyworth SK-D849N CM";
+	compatible = "skyworth,sk-d849n-cm", "zte,zx279133";
+
+	aliases {
+		led-boot = &led_power;
+		led-failsafe = &led_power;
+		led-running = &led_power;
+		led-upgrade = &led_power;
+	};
+
+	reserved-memory {
+		/*
+		 * 32 MiB Wi-Fi WOE hardware offload buffer @ 0x93000000.
+		 * Required by next-branch zfp-woe-mtk 0-CPU offload for MT7916.
+		 * se_ddr_reserved @ 0x91000000 stays inherited from dtsi.
+		 */
+		woe_ddr_reserved: buffer@93000000 {
+			reg = <0x0 0x93000000 0x0 0x02000000>;
+			no-map;
+		};
+
+		secmon_reserved: buffer@9ff70000 {
+			reg = <0x0 0x9ff70000 0x0 0x00090000>;
+			no-map;
+		};
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		button-reset {
+			label = "reset";
+			gpios = <&gpio0 0 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+
+		/* Stock keys (vid=2): keys@restore g2.0, keys@wps g1.7, keys@wlan g1.6 */
+		button-wps {
+			label = "wps";
+			gpios = <&gpio1 7 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_WPS_BUTTON>;
+			debounce-interval = <60>;
+		};
+
+		button-wlan {
+			label = "wlan";
+			gpios = <&gpio1 6 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_WLAN>;
+			debounce-interval = <60>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led_power: led-power {
+			function = LED_FUNCTION_POWER;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio0 10 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
+
+		/* PON / LOS / "net" are auto-discovered by userspace zte-pond
+		 * via OF_FULLNAME=/.../led-{pon,los,net} and :{pon,los,net}
+		 * suffixes (yielding automatically if overridden in LuCI/UCI). */
+		led-pon {
+			function = "pon";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio3 15 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-los {
+			function = "los";
+			color = <LED_COLOR_ID_RED>;
+			gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-net {
+			function = "net";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio1 8 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		/* Front-panel LAN1..4 lamps follow the stock zxic,zx-leds leds_2
+		 * table (led_lan0..led_lan3 = gpio4.2..4.5) and are auto-discovered
+		 * by /etc/board.d/01_leds via :lan1..:lan4 classdev suffixes.
+		 * LAN1 is the SoC GPIO, NOT the RTL8221B PHY LED. */
+		led-lan1 {
+			function = "lan1";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio4 2 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-lan2 {
+			function = "lan2";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio4 3 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-lan3 {
+			function = "lan3";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio4 4 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-lan4 {
+			function = "lan4";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio4 5 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-wlan {
+			function = LED_FUNCTION_WLAN;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio4 1 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-wps {
+			function = LED_FUNCTION_WPS;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio0 13 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-usb1 {
+			function = LED_FUNCTION_USB;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio1 5 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "usbport";
+			trigger-sources = <&usb2_port1>, <&usb3_port1>;
+			default-state = "off";
+		};
+
+		/* Stock leds_2 led_usb2 = gpio2.3 (distinct LED from led_usb1). */
+		led-usb2 {
+			function = "usb2";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio2 3 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-phone1 {
+			function = "phone";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio1 10 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+	};
+
+	/*
+	 * Concatenate the two non-contiguous reclaimable SPI-NAND spans into a
+	 * single 196 MiB (0x0c400000) shared dynamic UBI ("ubi0:rootfs" +
+	 * "ubi0:rootfs_data"), identical to the sibling SK-D847N / SK-D840N
+	 * ports, while preserving `parameter tags`, `usercfg`, `middleware` and
+	 * `wlan` read-only at their stock offsets (BOSA / RF calibration LUTs):
+	 *  - ubiconcat0:  32 MiB @ 0x00200000 (reclaimed OEM kernel0)
+	 *  - ubiconcat1: 164 MiB @ 0x05c00000 (merged phoneapp0..awifi)
+	 * zte,boot-mode-mask/match = 0x3 gates the concat to normal NAND boot
+	 * (same boot-ctrl bits as SK-D847N / SK-D840N on ZX279133).
+	 */
+	ubi-concat {
+		compatible = "mtd-concat";
+		zte,boot-mode-mask = <0x3>;
+		zte,boot-mode-match = <0x3>;
+		devices = <&ubiconcat0 &ubiconcat1>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				compatible = "linux,ubi";
+				label = "ubi";
+				reg = <0x00000000 0x0c400000>;
+			};
+		};
+	};
+};
+
+/* Both xHCI blocks are populated on this board (USB2 @ 0x15008000 and
+ * USB3 @ 0x15010000). The template already enables usb3 by default; only
+ * usb2 needs enabling here so the other socket probes. */
+&usb2 {
+	status = "okay";
+};
+
+/* OEM S45BSP_power_and_driver_cap writes 0x10e20058=0x228420a2 for vid=2
+ * (optical I2C1 pad drive). PCIe/MSI pinmux defaults come from the SoC
+ * dtsi, as on the SK-D849N CU. */
+&pinctrl {
+	zte,pad-cfg = <0x58 0x228420a2>;
+};
+
+/* Drop p0-9 from pwm_pins: gpio0.10 maps to p0-9 and drives this board's
+ * PWR LED (same pad-override rationale as the SK-D849N CU). */
+&pwm_pins {
+	pins = "p0-13";
+};
+
+/* RTL8226/RTL8221B C45 PHY at MDIO1 PHY 5 (address 5 is hardware-wired;
+ * do NOT copy boards using addr 1). Front-panel LAN1 lamp is the SoC GPIO
+ * gpio4.2 (see led-lan1 above), not the PHY LED0, so no PHY leds node. */
+&mdio1 {
+	status = "okay";
+
+	rtl8221b: ethernet-phy@5 {
+		compatible = "ethernet-phy-ieee802.3-c45";
+		reg = <0x5>;
+	};
+};
+
+/* Inherit template defaults for &nppt (2500base-x, xpcs0, uni_serdes). */
+&nppt {
+	label = "lan1";
+	phy-handle = <&rtl8221b>;
+};
+
+&direct_ge_ports {
+	port@1 {
+		label = "lan2";
+	};
+
+	port@2 {
+		label = "lan3";
+	};
+
+	port@3 {
+		label = "lan4";
+	};
+};
+
+&pon_port {
+	txp-gpios = <&gpio2 2 GPIO_ACTIVE_LOW>;
+	opsd-gpios = <&gpio2 1 GPIO_ACTIVE_HIGH>;
+};
+
+&spifc {
+	spi-max-frequency = <50000000>;
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		partitions-only;
+		spi-max-frequency = <50000000>;
+		spi-tx-bus-width = <1>;
+		spi-rx-bus-width = <1>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			/* zxboot-ubi concat layout, identical to Skyworth SK-D847N
+			 * (the stock SK-D849N CM flash map has the same physical
+			 * boundaries): only the factory partitions that hold
+			 * identity / calibration data stay read-only, everything
+			 * else (kernel0, phoneapp0/1, osgi0/1, plugin_data, awifi)
+			 * is reclaimed into one 196 MiB UBI. */
+
+			partition@0 {
+				label = "u-boot";
+				reg = <0x00000000 0x00200000>;
+				read-only;
+			};
+
+			/*
+			 * Reclaimed OEM kernel0 (32 MiB). Stock zxboot checks
+			 * for 0x99999999 magic, skips UBI ("UBI#"), and boots
+			 * kernel1 @ 0x02200000 automatically.
+			 */
+			ubiconcat0: partition@200000 {
+				label = "ubiconcat0";
+				reg = <0x00200000 0x02000000>;
+			};
+
+			/* Stock kernel1 slot, reused as the ZWRT raw FIT kernel */
+			partition@2200000 {
+				label = "kernel";
+				reg = <0x02200000 0x02000000>;
+			};
+
+			partition@4200000 {
+				label = "others";
+				reg = <0x04200000 0x00600000>;
+				read-only;
+			};
+
+			partition@4800000 {
+				label = "parameter tags";
+				reg = <0x04800000 0x00400000>;
+				read-only;
+			};
+
+			partition@4c00000 {
+				label = "usercfg";
+				reg = <0x04c00000 0x00800000>;
+				read-only;
+			};
+
+			partition@5400000 {
+				label = "middleware";
+				reg = <0x05400000 0x00400000>;
+				read-only;
+			};
+
+			/* MT7916 factory calibration source partition */
+			partition@5800000 {
+				label = "wlan";
+				reg = <0x05800000 0x00400000>;
+				read-only;
+			};
+
+			/*
+			 * Merged OEM phoneapp0 (2M) + phoneapp1 (2M) + osgi0 (30M)
+			 * + osgi1 (30M) + plugin_data (96M) + awifi (4M) = 164 MiB.
+			 */
+			ubiconcat1: partition@5c00000 {
+				label = "ubiconcat1";
+				reg = <0x05c00000 0x0a400000>;
+			};
+		};
+	};
+};
+
+&msi0 {
+	status = "okay";
+};
+
+&pcie0 {
+	status = "okay";
+};
+
+&msi1 {
+	status = "okay";
+};
+
+&pcie1 {
+	status = "okay";
+};
+
+&woe {
+	memory-region = <&woe_ddr_reserved>;
+	status = "okay";
+};

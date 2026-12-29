@@ -16,6 +16,7 @@
 
 #include "zmesh_agent.h"
 #include "zmesh_agent_net.h"
+#include "zmesh_crypto.h"
 #include "zmesh_fttr_adopt.h"
 #ifdef ZMESH_AGENT_MOD_QWRT
 #include "zmesh_backend_qwrt.h"
@@ -24,11 +25,15 @@
 #include "zmesh_backend_zwrt.h"
 #include "zmesh_backhaul.h"
 #endif
+#ifdef ZMESH_AGENT_MOD_MIWIFI
+#include "zmesh_backend_miwifi.h"
+#endif
 
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/wait.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,6 +86,8 @@ static void usage(const char *prog)
 		"  --work-dir <dir>       Tmpfs dir (default: /tmp/zmesh-agent)\n"
 		"  --backend <id>         Backend (qwrt; aliases: qwrt-qcom, qwrt-mtk)\n"
 		"  --pair-psk <secret>    HMAC-SHA256 PSK for ZMesh-Ext v1\n"
+		"  --psk-file <path>      Load HMAC-SHA256 PSK from file (empty=disabled)\n"
+		"  --eth-wan-adopt        Allow daemon-mode Ethernet WAN-bridge adoption\n"
 		"  --udp-port <port>      UDP 'ZM19' port (default: 19051, 0=off)\n"
 		"  --controller-ip <ip>   Controller IPv4 for L3 UDP unicast\n"
 		"  --persist-uci          Opt-in /etc/config/wireless commit\n"
@@ -95,6 +102,7 @@ static void usage(const char *prog)
 		"  --flush-sta <sta> [if]\n"
 		"  --setup-bsta <radio> <bsta_if> <ssid> [psk] [akm]\n"
 		"  --reconcile-backhaul [ctrl_mac]\n"
+		"  --open-pair [sec] | --close-pair | --adopt-wan <if> | --restore-standalone\n"
 		"  --fttr-adopt | --fttr-dry-run | --fttr-probe-once | --fttr-unbind\n",
 		prog);
 }
@@ -562,6 +570,9 @@ static int run_daemon_loop(struct zmesh_agent_ctx *ag,
 			need_reopen_l2 = true;
 
 		now_ms = zmesh_mono_ms();
+		/* Reap exited locate/upgrade/deadman helper children to avoid zombies */
+		while (waitpid(-1, NULL, WNOHANG) > 0)
+			;
 		zmesh_agent_tick(ag, now_ms);
 
 		if (fc->enabled) {
@@ -655,6 +666,101 @@ static int run_daemon_loop(struct zmesh_agent_ctx *ag,
 	return 0;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static int run_fttr_probe_once(struct zmesh_agent_ctx *ag,
+			       const char *bridge, bool verbose)
+{
+	struct zmesh_fttr_adopt_ctx *fc = calloc(1U, sizeof(*fc));
+	struct zmesh_fttr_l1_info l1;
+	char y_reason[96] = "", l2_reason[96] = "", ctrl_s[18] = "00:00:00:00:00:00";
+	char y_esc[192], l2_esc[192], vend_esc[64], eq_esc[64];
+	bool yielded, l1_ok, l2_ok, bridged, cascade, l3_ok = false;
+
+	if (!fc)
+		return 1;
+	(void)zmesh_agent_refresh_telemetry(ag);
+	zmesh_fttr_adopt_init(fc, bridge, true, true, verbose);
+	yielded = zmesh_fttr_should_yield(fc, y_reason, sizeof(y_reason));
+	bridged = zmesh_fttr_is_pon_bridged(fc);
+	cascade = zmesh_fttr_cascade_enabled(fc);
+	l1_ok   = zmesh_fttr_check_l1(fc, &l1);
+	l2_ok   = zmesh_fttr_check_l2(fc, l2_reason, sizeof(l2_reason));
+
+	if (!yielded && !bridged && l1_ok && l2_ok) {
+		uint64_t end_ms = zmesh_mono_ms() + 5000ULL;
+		while (zmesh_mono_ms() < end_ms && !l3_ok) {
+			bool reopen = false;
+			zmesh_fttr_adopt_tick(fc, ag, zmesh_mono_ms(), &reopen);
+			if (fc->probe_fd >= 0) {
+				struct pollfd pfd = { .fd = fc->probe_fd, .events = POLLIN };
+				int prc = poll(&pfd, 1U, 250);
+				if (prc > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+					(void)poll(NULL, 0U, 100);
+				} else if (prc > 0 && (pfd.revents & POLLIN)) {
+					if (zmesh_fttr_handle_probe_rx(fc, ag)) {
+						l3_ok = true;
+						zmesh_format_mac(fc->ctrl_mac, ctrl_s);
+					}
+				}
+			} else {
+				break;
+			}
+		}
+	}
+	(void)zmesh_json_escape(y_esc, sizeof(y_esc), y_reason);
+	(void)zmesh_json_escape(l2_esc, sizeof(l2_esc), l2_reason);
+	(void)zmesh_json_escape(vend_esc, sizeof(vend_esc), l1.olt_vendor);
+	(void)zmesh_json_escape(eq_esc, sizeof(eq_esc), l1.olt_equipment_id);
+	printf("{\"yielded\":%s,\"yield_reason\":\"%s\",\"pon_bridged\":%s,"
+	       "\"fttr_cascade\":%s,"
+	       "\"l1_ok\":%s,\"pond\":%s,\"auth_ok\":%s,"
+	       "\"olt_vendor\":\"%s\",\"olt_eq\":\"%s\","
+	       "\"service_ready\":%s,\"pon_carrier\":%s,"
+	       "\"l2_ok\":%s,\"l2_reason\":\"%s\","
+	       "\"l3_ok\":%s,\"l3_tx\":%u,\"l3_ctrl_mac\":\"%s\"}\n",
+	       yielded ? "true" : "false", y_esc,
+	       bridged ? "true" : "false",
+	       cascade ? "true" : "false",
+	       l1_ok ? "true" : "false",
+	       l1.pond_reachable ? "true" : "false",
+	       l1.auth_ok ? "true" : "false",
+	       vend_esc, eq_esc,
+	       l1.service_ready ? "true" : "false",
+	       l1.pon_carrier ? "true" : "false",
+	       l2_ok ? "true" : "false", l2_esc,
+	       l3_ok ? "true" : "false", (unsigned)fc->probe_tx_cnt, ctrl_s);
+	zmesh_fttr_adopt_close(fc);
+	free(fc);
+	return 0;
+}
+
+static bool load_psk_from_file(const char *path, uint8_t *out, size_t cap, size_t *out_len)
+{
+	FILE *fp;
+	size_t n;
+
+	if (!path || !path[0] || !out || cap == 0U || !out_len)
+		return false;
+	*out_len = 0U;
+	fp = fopen(path, "rb");
+	if (!fp)
+		return false;
+	n = fread(out, 1U, cap, fp);
+	if (ferror(fp)) {
+		fclose(fp);
+		zmesh_wipe_secret(out, cap);
+		return false;
+	}
+	fclose(fp);
+	while (n > 0U && (out[n - 1U] == '\n' || out[n - 1U] == '\r' ||
+			  out[n - 1U] == ' ' || out[n - 1U] == '\t'))
+		--n;
+	*out_len = n;
+	return true;
+}
+
 int main(int argc, char **argv)
 {
 	struct zmesh_agent_ctx *ag;
@@ -662,6 +768,7 @@ int main(int argc, char **argv)
 	const char *work_dir      = "/tmp/zmesh-agent";
 	const char *backend       = NULL;
 	const char *pair_psk      = NULL;
+	const char *psk_file      = NULL;
 	const char *ctrl_ip       = NULL;
 	const char *opt_ssid      = NULL;
 	const char *opt_psk       = "";
@@ -671,8 +778,10 @@ int main(int argc, char **argv)
 	const char *bsta_wifi     = NULL, *bsta_if = NULL, *bsta_ssid = NULL;
 	const char *bsta_psk      = "", *bsta_akm = "psk2-sae";
 	const char *reconcile_mac = NULL;
+	const char *adopt_wan_if  = NULL;
 	uint16_t udp_port         = ZMESH_UDP_FALLBACK_PORT;
 	uint16_t deadman_override = 0U;
+	uint16_t open_pair_sec    = 120U;
 	uint8_t opt_ch2g          = 0U, opt_ch5g = 0U, btm_ch = 0U;
 	uint32_t tx_arg           = 0U;
 	bool list_only            = false;
@@ -685,12 +794,16 @@ int main(int argc, char **argv)
 	bool reconcile_bh         = false;
 	bool persist_uci          = false;
 	bool no_preempt           = false;
+	bool eth_wan_adopt        = false;
 	bool detach_bg            = false;
 	bool verbose              = false;
 	bool fttr_adopt           = false;
 	bool fttr_dry_run         = false;
 	bool fttr_probe_once      = false;
 	bool fttr_unbind          = false;
+	bool open_pair_now        = false;
+	bool close_pair_now       = false;
+	bool restore_sa_now       = false;
 	int i, rc = 0;
 
 	ag = calloc(1U, sizeof(*ag));
@@ -707,6 +820,10 @@ int main(int argc, char **argv)
 			backend = argv[++i];
 		} else if (strcmp(argv[i], "--pair-psk") == 0 && i + 1 < argc) {
 			pair_psk = argv[++i];
+		} else if (strcmp(argv[i], "--psk-file") == 0 && i + 1 < argc) {
+			psk_file = argv[++i];
+		} else if (strcmp(argv[i], "--eth-wan-adopt") == 0) {
+			eth_wan_adopt = true;
 		} else if (strcmp(argv[i], "--udp-port") == 0 && i + 1 < argc) {
 			udp_port = (uint16_t)atoi(argv[++i]);
 		} else if (strcmp(argv[i], "--controller-ip") == 0 && i + 1 < argc) {
@@ -782,6 +899,19 @@ int main(int argc, char **argv)
 			fttr_probe_once = true;
 		} else if (strcmp(argv[i], "--fttr-unbind") == 0) {
 			fttr_unbind = true;
+		} else if (strcmp(argv[i], "--open-pair") == 0) {
+			open_pair_now = true;
+			if (i + 1 < argc && argv[i + 1][0] != '-') {
+				int psec = atoi(argv[++i]);
+				if (psec > 0 && psec <= 3600)
+					open_pair_sec = (uint16_t)psec;
+			}
+		} else if (strcmp(argv[i], "--close-pair") == 0) {
+			close_pair_now = true;
+		} else if (strcmp(argv[i], "--adopt-wan") == 0 && i + 1 < argc) {
+			adopt_wan_if = argv[++i];
+		} else if (strcmp(argv[i], "--restore-standalone") == 0) {
+			restore_sa_now = true;
 		} else if (strcmp(argv[i], "--version") == 0) {
 			printf("zmesh-agent %s (static-only, wsc=%s, easymesh-r2+zmesh-ext-v1)\n",
 			       ZMESH_VERSION_STR,
@@ -801,10 +931,39 @@ int main(int argc, char **argv)
 		}
 	}
 
+	if (open_pair_now) {
+		bool ok = zmesh_fttr_open_pair_window("", work_dir, open_pair_sec);
+		printf("{\"ok\":%s,\"window_sec\":%u}\n",
+		       ok ? "true" : "false", (unsigned)open_pair_sec);
+		free(ag);
+		return ok ? 0 : 1;
+	}
+	if (close_pair_now) {
+		zmesh_fttr_close_pair_window("", work_dir);
+		printf("{\"ok\":true}\n");
+		free(ag);
+		return 0;
+	}
+
 	zmesh_agent_init(ag, bridge, work_dir);
 	ag->verbose = verbose;
-	if (pair_psk && pair_psk[0])
+	(void)eth_wan_adopt;
+	if (pair_psk && pair_psk[0]) {
 		zmesh_agent_set_psk(ag, (const uint8_t *)pair_psk, strlen(pair_psk));
+	} else if (psk_file && psk_file[0]) {
+		uint8_t psk_buf[sizeof(ag->ext_psk)];
+		size_t psk_len = 0U;
+
+		if (!load_psk_from_file(psk_file, psk_buf, sizeof(psk_buf), &psk_len)) {
+			fprintf(stderr, "zmesh-agent: cannot read --psk-file '%s'\n", psk_file);
+			zmesh_wipe_secret(psk_buf, sizeof(psk_buf));
+			free(ag);
+			return 1;
+		}
+		if (psk_len > 0U)
+			zmesh_agent_set_psk(ag, psk_buf, psk_len);
+		zmesh_wipe_secret(psk_buf, sizeof(psk_buf));
+	}
 	zmesh_agent_register_builtins(ag);
 
 	if (backend && zmesh_agent_select_backend(ag, backend) != ZMESH_OK) {
@@ -824,6 +983,27 @@ int main(int argc, char **argv)
 	zmesh_zwrt_set_work_dir(work_dir);
 	zmesh_zwrt_set_options(dry_run_intent, deadman_override, bridge);
 #endif
+#ifdef ZMESH_AGENT_MOD_MIWIFI
+	zmesh_miwifi_set_work_dir(work_dir);
+	zmesh_miwifi_set_options(dry_run_intent, deadman_override, bridge);
+#endif
+
+	if (adopt_wan_if != NULL) {
+		char log_buf[160] = "";
+		rc = (zmesh_agent_adopt_wan_bridge(ag, adopt_wan_if,
+						   deadman_override ? deadman_override : 60U,
+						   log_buf, sizeof(log_buf)) == ZMESH_OK) ? 0 : 1;
+		printf("{\"ok\":%s,\"log\":\"%s\"}\n", (rc == 0) ? "true" : "false", log_buf);
+		free(ag);
+		return rc;
+	}
+	if (restore_sa_now) {
+		char log_buf[160] = "";
+		rc = (zmesh_agent_restore_standalone(ag, log_buf, sizeof(log_buf)) == ZMESH_OK) ? 0 : 1;
+		printf("{\"ok\":%s,\"log\":\"%s\"}\n", (rc == 0) ? "true" : "false", log_buf);
+		free(ag);
+		return rc;
+	}
 
 	if (list_only) {
 		(void)zmesh_agent_list_backends_json(ag, g_json_buf, sizeof(g_json_buf));
@@ -1006,71 +1186,9 @@ int main(int argc, char **argv)
 	}
 
 	if (fttr_probe_once) {
-		struct zmesh_fttr_adopt_ctx *fc = calloc(1U, sizeof(*fc));
-		struct zmesh_fttr_l1_info l1;
-		char y_reason[96] = "", l2_reason[96] = "", ctrl_s[18] = "00:00:00:00:00:00";
-		char y_esc[192], l2_esc[192], vend_esc[64], eq_esc[64];
-		bool yielded, l1_ok, l2_ok, bridged, cascade, l3_ok = false;
-
-		if (!fc) {
-			free(ag);
-			return 1;
-		}
-		(void)zmesh_agent_refresh_telemetry(ag);
-		zmesh_fttr_adopt_init(fc, bridge, true, true, verbose);
-		yielded = zmesh_fttr_should_yield(fc, y_reason, sizeof(y_reason));
-		bridged = zmesh_fttr_is_pon_bridged(fc);
-		cascade = zmesh_fttr_cascade_enabled(fc);
-		l1_ok   = zmesh_fttr_check_l1(fc, &l1);
-		l2_ok   = zmesh_fttr_check_l2(fc, l2_reason, sizeof(l2_reason));
-
-		if (!yielded && !bridged && l1_ok && l2_ok) {
-			uint64_t end_ms = zmesh_mono_ms() + 5000ULL;
-			while (zmesh_mono_ms() < end_ms && !l3_ok) {
-				bool reopen = false;
-				zmesh_fttr_adopt_tick(fc, ag, zmesh_mono_ms(), &reopen);
-				if (fc->probe_fd >= 0) {
-					struct pollfd pfd = { .fd = fc->probe_fd, .events = POLLIN };
-					int prc = poll(&pfd, 1U, 250);
-					if (prc > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
-						(void)poll(NULL, 0U, 100);
-					} else if (prc > 0 && (pfd.revents & POLLIN)) {
-						if (zmesh_fttr_handle_probe_rx(fc, ag)) {
-							l3_ok = true;
-							zmesh_format_mac(fc->ctrl_mac, ctrl_s);
-						}
-					}
-				} else {
-					break;
-				}
-			}
-		}
-		(void)zmesh_json_escape(y_esc, sizeof(y_esc), y_reason);
-		(void)zmesh_json_escape(l2_esc, sizeof(l2_esc), l2_reason);
-		(void)zmesh_json_escape(vend_esc, sizeof(vend_esc), l1.olt_vendor);
-		(void)zmesh_json_escape(eq_esc, sizeof(eq_esc), l1.olt_equipment_id);
-		printf("{\"yielded\":%s,\"yield_reason\":\"%s\",\"pon_bridged\":%s,"
-		       "\"fttr_cascade\":%s,"
-		       "\"l1_ok\":%s,\"pond\":%s,\"auth_ok\":%s,"
-		       "\"olt_vendor\":\"%s\",\"olt_eq\":\"%s\","
-		       "\"service_ready\":%s,\"pon_carrier\":%s,"
-		       "\"l2_ok\":%s,\"l2_reason\":\"%s\","
-		       "\"l3_ok\":%s,\"l3_tx\":%u,\"l3_ctrl_mac\":\"%s\"}\n",
-		       yielded ? "true" : "false", y_esc,
-		       bridged ? "true" : "false",
-		       cascade ? "true" : "false",
-		       l1_ok ? "true" : "false",
-		       l1.pond_reachable ? "true" : "false",
-		       l1.auth_ok ? "true" : "false",
-		       vend_esc, eq_esc,
-		       l1.service_ready ? "true" : "false",
-		       l1.pon_carrier ? "true" : "false",
-		       l2_ok ? "true" : "false", l2_esc,
-		       l3_ok ? "true" : "false", (unsigned)fc->probe_tx_cnt, ctrl_s);
-		zmesh_fttr_adopt_close(fc);
-		free(fc);
+		rc = run_fttr_probe_once(ag, bridge, verbose);
 		free(ag);
-		return 0;
+		return rc;
 	}
 
 	rc = run_daemon_loop(ag, bridge, udp_port, ctrl_ip, no_preempt, detach_bg,

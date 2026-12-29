@@ -2,7 +2,7 @@
 
 - **适用机型**：ZTE ZXHN G7615V2（HW V2.0，`vid=77` / `0x4d`，FTTR Wi-Fi 6 主网关；**中国电信版**原厂 `V3.0.0P1N7` 已实机完整五步刷机验证通过，**中国联通版**原厂 `V3.0.5P1N25` 分区与引导结构一致）
 - **Target Profile**：`zte_g7615v2`
-- **硬件规格**：`ZX279133`（`133s` 硬件安全启动，双核 Cortex-A53）、`512 MiB` DDR（统一 `32 MiB` PON NPU `se-ddr` @ `0x91000000` + `32 MiB` Wi-Fi WOE @ `0x93000000`）、`256 MiB` SPI-NAND（`128 KiB` 擦除块）、10G XG-PON / GPON / XGS-PON / 1G-EPON / 10G-EPON 多模自适应上行光口（本样本出厂 `GN28L97`，上行光管理总线为 **SoC `I2C0`** `gpio0.7`/`0.8`）+ 1× 2.5G（`RTL8226B` / `RTL8221B` @ MDIO0 PHY1）+ 3× 1G + 双 USB + `MT7916` Wi-Fi 6（下行 FTTR `mini-olt` 从光口与 POTS 语音口暂未适配）
+- **硬件规格**：`ZX279133`（`133s` 硬件安全启动，双核 Cortex-A53）、`512 MiB` DDR（统一 `32 MiB` PON NPU `se-ddr` @ `0x91000000` + `32 MiB` Wi-Fi WOE @ `0x93000000`）、`256 MiB` SPI-NAND（`128 KiB` 擦除块）、10G XG-PON / GPON / XGS-PON / 1G-EPON / 10G-EPON 多模自适应上行光口（本样本出厂 `GN28L97`，上行光管理总线为 **SoC `I2C0`** `gpio0.7`/`0.8`）+ 1× 2.5G（`RTL8226B` / `RTL8221B` @ MDIO0 PHY1）+ 3× 1G + 双 USB + `MT7916` Wi-Fi 6（下行 FTTR `mini-olt` 从光口由 `zte-fttrd` 驱动：接收参数来自 mitokohaku 的 ZWRT 分支，该分支固件已用一台 G7615V2 接一台华为 HS8546V5 从光猫重启 24 次验证注册；本仓库版本尚未实机验证，长时间运行与吞吐也未测试；POTS 语音口暂未适配）
 - **引导方案**：**开启 `133s` SecBoot 的 `nand-ubi` 方案**（`16 MiB kernel @ 0x01700000` 裸 FIT `config-1` + `216 MiB ubi @ 0x02700000` 动态共享 UBI），通过修改原厂明文 U-Boot 环境变量 `mtdparts`、`initrd_high` 与 `bootcmd` 绕过 `zxboot` 容器验签
 
 ---

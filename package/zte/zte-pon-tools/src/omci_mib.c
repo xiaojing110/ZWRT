@@ -88,6 +88,7 @@ struct me_spec {
 #define A_RO_DEF1(i, b0)	{ (i), 1,   false, false, true,  CREATE_NONE, 0, {(b0),0,0,0}, 1 }
 #define A_RW_DEF1(i, b0)	{ (i), 1,   true,  false, true,  CREATE_NONE, 0, {(b0),0,0,0}, 1 }
 #define A_RO_RT(i, l)		{ (i), (l), false, false, false, CREATE_NONE, 0, {0}, 0 }
+#define A_RW_RT(i, l)		{ (i), (l), true,  false, false, CREATE_NONE, 0, {0}, 0 }
 #define A_TBL_RO(i, rlen)	{ (i), (rlen), false, true, false, CREATE_NONE, 0, {0}, 0 }
 #define A_TBL_RW(i, rlen)	{ (i), (rlen), true,  true, false, CREATE_NONE, 0, {0}, 0 }
 #define A_END			{ 0, 0, false, false, false, CREATE_NONE, 0, {0}, 0 }
@@ -272,8 +273,20 @@ static const struct me_spec g_me_specs[] = {
 	{ 346, ORIGIN_OLT, ACTS_PM,
 	  { A_RO(1,1), A_RW_REQ(2,2,0), A_RO_RT(3,4), A_RO_RT(4,4),
 	    A_RO_RT(5,4), A_RO_RT(6,4), A_RO_RT(7,4), A_END } },
+	/* ME 350: Huawei ONT Image Mode (runtime-only singleton 0, excluded from MIB Upload) */
+	{ 350, ORIGIN_ONU, ACTS_ONU_RW,
+	  { A_RW_RT(1,1), A_RO_RT(2,1), A_RW_RT(3,1), A_RW_RT(4,1),
+	    A_RO_RT(5,2), A_RW_RT(6,4), A_RO_RT(7,1), A_RW_RT(8,4),
+	    A_RW_RT(9,4), A_RO_RT(10,2), A_RO_RT(11,2), A_RO_RT(12,1),
+	    A_RO_RT(13,2), A_RO_RT(14,4), A_RW_RT(15,6), A_RO_RT(16,1), A_END } },
 	{ 351, ORIGIN_OLT, ACTS_PM,
 	  { A_RO(1,1), A_RW_REQ(2,2,0), A_END } },
+	/* ME 373: Huawei Extended ONT2 Ability (runtime-only singleton 0, excluded from MIB Upload) */
+	{ 373, ORIGIN_ONU, ACTS_GET,
+	  { A_RO_RT(1,2), A_RO_RT(2,2), A_RO_RT(3,2), A_RO_RT(4,2),
+	    A_RO_RT(5,2), A_RO_RT(6,2), A_RO_RT(7,2), A_RO_RT(8,2),
+	    A_RO_RT(9,2), A_RO_RT(10,4), A_RO_RT(11,4), A_RO_RT(12,2),
+	    A_RO_RT(13,2), A_RO_RT(14,2), A_RO_RT(15,2), A_RO_RT(16,2), A_END } },
 	{ 426, ORIGIN_OLT, ACTS_PM,
 	  { A_RO(1,1), A_RW_REQ(2,16,0), A_RO_RT(3,8), A_RO_RT(4,8), A_RO_RT(5,8),
 	    A_RO_RT(6,8), A_RO_RT(7,8), A_RO_RT(8,8), A_RO_RT(9,8), A_RO_RT(10,8),
@@ -1116,21 +1129,26 @@ static void me332_resolve_mode_and_crypto(const struct zte_pond_ctx *ctx,
 	}
 
 	/*
-	 * AUTO negotiation:
-	 *  - Huawei MA5800 (HWTC) advertising HMAC-SHA-256 (0x02), or any OLT
-	 *    advertising HMAC-SHA-256 without AES-CMAC-128 -> ITU-HMAC-SHA256
-	 *  - ZTE OLT (ZTEG) -> 17B row prefix + AES-CMAC-128
-	 *  - Standard ITU-T OLT -> 16B row + AES-CMAC-128
+	 * AUTO negotiation (ITU-T G.988 §9.13.11 strongest mutual algorithm):
+	 *  - ZTE OLT (ZTEG) -> 17B row prefix + AES-CMAC-128 (unless HMAC-only)
+	 *  - Any non-ZTEG OLT advertising HMAC-SHA-256 (0x02), including Huawei
+	 *    MA5800 which triggers ME 332 Step 1 before setting OLT-G (class 131)
+	 *    so olt_vendor_id is still empty -> ITU-HMAC-SHA256
+	 *  - Standard ITU-T OLT advertising AES-CMAC-128 only -> 16B row + AES-CMAC-128
 	 */
-	if ((cap & 0x02U) != 0U &&
-	    ((cap & 0x01U) == 0U || strncasecmp(ctx->olt_vendor_id, "HWTC", 4) == 0)) {
-		*out_mode = ZTE_ENH_ROW_ITU_HMAC_SHA256;
-		*out_crypto = ZTE_ESC_CRYPTO_HMAC_SHA256;
-		return;
-	}
 	if (strncasecmp(ctx->olt_vendor_id, "ZTEG", 4) == 0) {
+		if ((cap & 0x02U) != 0U && (cap & 0x01U) == 0U) {
+			*out_mode = ZTE_ENH_ROW_ITU_HMAC_SHA256;
+			*out_crypto = ZTE_ESC_CRYPTO_HMAC_SHA256;
+			return;
+		}
 		*out_mode = ZTE_ENH_ROW_ZTE17;
 		*out_crypto = ZTE_ESC_CRYPTO_AES_CMAC_128;
+		return;
+	}
+	if ((cap & 0x02U) != 0U) {
+		*out_mode = ZTE_ENH_ROW_ITU_HMAC_SHA256;
+		*out_crypto = ZTE_ESC_CRYPTO_HMAC_SHA256;
 		return;
 	}
 	*out_mode = ZTE_ENH_ROW_ITU16;
@@ -1392,6 +1410,61 @@ static inline bool omci_enh_sec_active(const struct zte_pond_ctx *ctx)
 	       ctx->cfg.pon_mode != ZTE_PON_MODE_GPON;
 }
 
+static void apply_huawei_vendor_attrs(struct zte_pond_ctx *ctx)
+{
+	struct zte_omci_me *e;
+
+	/*
+	 * ITU-T G.988 §11.2.1 attribute mask is MSB-first (bit 15 = Attr 1):
+	 *   - ME 350 mask 0x0200 (0x8000 >> 6)  -> Attr 7  (1B default, or raw hex)
+	 *   - ME 373 mask 0x0004 (0x8000 >> 13) -> Attr 14 (2B default, or raw hex)
+	 */
+	e = mib_find(ctx, 350, 0U);
+	if (e) {
+		static const uint8_t att14_def[4] = { 0x01, 0x08, 0x01, 0x08 };
+		static const uint8_t att15_def[6] = { 0x05, 0x39, 0x77, 0x05, 0x39, 0x77 };
+
+		/* Stock Huawei HG8321R ME 350 defaults (Issue #599) */
+		set_u8(e, 1, 0x00U);
+		set_u8(e, 2, 0x02U);
+		set_u8(e, 3, 0x01U);
+		set_u8(e, 4, 0x02U);
+		set_u16(e, 5, 0x0000U);
+		set_u32(e, 6, 600UL);
+		set_u32(e, 8, 0x07ea0c1bUL);
+		memcpy(e->attrs[14].val, att14_def, sizeof(att14_def));
+		memcpy(e->attrs[15].val, att15_def, sizeof(att15_def));
+		set_u8(e, 16, 0x00U);
+
+		if (ctx->cfg.huawei_me350_attr7_raw_len > 0U &&
+		    ctx->cfg.huawei_me350_attr7_raw_len <= sizeof(e->attrs[7].val)) {
+			e->attrs[7].len = ctx->cfg.huawei_me350_attr7_raw_len;
+			memset(e->attrs[7].val, 0, sizeof(e->attrs[7].val));
+			memcpy(e->attrs[7].val, ctx->cfg.huawei_me350_attr7_raw,
+			       ctx->cfg.huawei_me350_attr7_raw_len);
+		} else {
+			e->attrs[7].len = 1U;
+			memset(e->attrs[7].val, 0, sizeof(e->attrs[7].val));
+			set_u8(e, 7, ctx->cfg.huawei_ont_image_mode);
+		}
+	}
+
+	e = mib_find(ctx, 373, 0U);
+	if (e) {
+		if (ctx->cfg.huawei_me373_attr14_raw_len > 0U &&
+		    ctx->cfg.huawei_me373_attr14_raw_len <= sizeof(e->attrs[14].val)) {
+			e->attrs[14].len = ctx->cfg.huawei_me373_attr14_raw_len;
+			memset(e->attrs[14].val, 0, sizeof(e->attrs[14].val));
+			memcpy(e->attrs[14].val, ctx->cfg.huawei_me373_attr14_raw,
+			       ctx->cfg.huawei_me373_attr14_raw_len);
+		} else {
+			e->attrs[14].len = 2U;
+			memset(e->attrs[14].val, 0, sizeof(e->attrs[14].val));
+			set_u16(e, 14, ctx->cfg.huawei_ext_ont2_ability);
+		}
+	}
+}
+
 void zte_omci_mib_reset(struct zte_pond_ctx *ctx)
 {
 	struct zte_omci_me *e;
@@ -1571,6 +1644,9 @@ void zte_omci_mib_reset(struct zte_pond_ctx *ctx)
 				if (g_me_specs[i].class_id == 332U &&
 				    !omci_enh_sec_active(ctx))
 					continue;
+				if (g_me_specs[i].class_id == 350U ||
+				    g_me_specs[i].class_id == 373U)
+					continue;
 				put_be16(row, g_me_specs[i].class_id);
 				put_be16(key, row_seq++);
 				tbl_insert_sorted(mt, key, 2U, row, 2U);
@@ -1591,6 +1667,11 @@ void zte_omci_mib_reset(struct zte_pond_ctx *ctx)
 			ensure_attr_table(ctx, &e->attrs[7]);
 		}
 	}
+
+	/* ME 350 & ME 373: Huawei vendor singletons (runtime-only, omitted from MIB Upload) */
+	(void)mib_instantiate(ctx, find_me_spec(350), 0U, false);
+	(void)mib_instantiate(ctx, find_me_spec(373), 0U, false);
+	apply_huawei_vendor_attrs(ctx);
 
 	/* ME 65529 & ME 65530: CTC Extended ONU Info & LOID Auth */
 	e = mib_instantiate(ctx, find_me_spec(65529), 0U, false);
@@ -1650,6 +1731,8 @@ void zte_omci_refresh_identity(struct zte_pond_ctx *ctx)
 		set_ascii(e, 4, ctx->cfg.hw_ver);
 		set_ascii(e, 5, ctx->cfg.vendor_id);
 	}
+
+	apply_huawei_vendor_attrs(ctx);
 
 	e = mib_find(ctx, 65529, 0U);
 	if (e)
@@ -2051,81 +2134,6 @@ static size_t zwrt_marker_get(struct zte_pond_ctx *ctx, uint16_t tci,
 		return format_omci_resp(tci, action, dev_id, class_id, entity_id,
 					body, 7U + vlen, tx, tx_cap);
 	}
-	return format_omci_resp(tci, action, dev_id, class_id, entity_id,
-				body, 32U, tx, tx_cap);
-}
-
-#define HW_ONT_IMAGE_MODE_CLASS	350U
-
-/*
- * Huawei proprietary ME 350 ("ONT image mode", instance 0), virtual Get-only.
- * Answered only when talking to a Huawei OLT (OLT-G "HWTC") or spoofing HWTC
- * vendor_id; omitted from MIB upload so non-Huawei OLTs never see it.
- * Attribute layout verified from stock Huawei HG8321R MIB dump (Issue #599).
- */
-static size_t hw_me350_get(struct zte_pond_ctx *ctx, uint16_t tci,
-			   uint8_t action, uint8_t dev_id,
-			   uint16_t class_id, uint16_t entity_id,
-			   uint16_t req_mask, uint8_t *tx, size_t tx_cap)
-{
-	static const struct {
-		uint8_t len;
-		uint8_t val[6];
-	} attrs[16] = {
-		{ 1, { 0x00 } },                         /* Att1  0x8000 */
-		{ 1, { 0x02 } },                         /* Att2  0x4000 */
-		{ 1, { 0x01 } },                         /* Att3  0x2000 */
-		{ 1, { 0x02 } },                         /* Att4  0x1000 */
-		{ 2, { 0x00, 0x00 } },                   /* Att5  0x0800 */
-		{ 4, { 0x00, 0x00, 0x02, 0x58 } },       /* Att6  0x0400 (600) */
-		{ 1, { 0x01 } },                         /* Att7  0x0200 (queried) */
-		{ 4, { 0x07, 0xea, 0x0c, 0x1b } },       /* Att8  0x0100 (date) */
-		{ 4, { 0x00, 0x00, 0x00, 0x00 } },       /* Att9  0x0080 (time) */
-		{ 2, { 0x00, 0x00 } },                   /* Att10 0x0040 */
-		{ 2, { 0x00, 0x00 } },                   /* Att11 0x0020 */
-		{ 1, { 0x00 } },                         /* Att12 0x0010 */
-		{ 2, { 0x00, 0x00 } },                   /* Att13 0x0008 */
-		{ 4, { 0x01, 0x08, 0x01, 0x08 } },       /* Att14 0x0004 */
-		{ 6, { 0x05, 0x39, 0x77, 0x05, 0x39, 0x77 } }, /* Att15 0x0002 */
-		{ 1, { 0x00 } },                         /* Att16 0x0001 */
-	};
-	uint8_t body[64];
-	size_t max_vals = (dev_id == 0x0bU) ? (sizeof(body) - 7U) : 25U;
-	size_t vlen = 0;
-	uint16_t ret_mask = 0, unexec_mask = 0;
-	uint8_t res;
-
-	memset(body, 0, sizeof(body));
-	for (uint8_t idx = 1; idx <= 16U; idx++) {
-		uint16_t bit = attr_bit(idx);
-		uint8_t alen;
-
-		if (!(req_mask & bit))
-			continue;
-		alen = attrs[idx - 1U].len;
-		if (vlen + alen > max_vals) {
-			unexec_mask |= bit;
-			continue;
-		}
-		memcpy(&body[3U + vlen], attrs[idx - 1U].val, alen);
-		vlen += alen;
-		ret_mask |= bit;
-	}
-	res = unexec_mask ? OMCI_RES_ATTR_FAILED : OMCI_RES_SUCCESS;
-	body[0] = res;
-	put_be16(&body[1], ret_mask);
-	ctx->last_tx = (struct zte_pond_last_tx){
-		true, tci, class_id, entity_id, action, res
-	};
-	if (dev_id == 0x0bU) {
-		memmove(&body[7], &body[3], vlen);
-		put_be16(&body[3], 0U);
-		put_be16(&body[5], unexec_mask);
-		return format_omci_resp(tci, action, dev_id, class_id, entity_id,
-					body, 7U + vlen, tx, tx_cap);
-	}
-	put_be16(&body[28], 0U);
-	put_be16(&body[30], unexec_mask);
 	return format_omci_resp(tci, action, dev_id, class_id, entity_id,
 				body, 32U, tx, tx_cap);
 }
@@ -2689,15 +2697,6 @@ int zte_omci_handle_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
 						      get_be16(payload), tx, tx_cap);
 			return 0;
 		}
-		if (action == OMCI_ACT_GET && class_id == HW_ONT_IMAGE_MODE_CLASS &&
-		    entity_id == 0U &&
-		    (strncasecmp(ctx->olt_vendor_id, "HWTC", 4) == 0 ||
-		     strncasecmp(ctx->cfg.vendor_id, "HWTC", 4) == 0)) {
-			*tx_len_out = hw_me350_get(ctx, tci, action, dev_id,
-						   class_id, entity_id,
-						   get_be16(payload), tx, tx_cap);
-			return 0;
-		}
 		if (!e) {
 			*tx_len_out = resp_result_only(ctx, tci, action, dev_id,
 						       class_id, entity_id,
@@ -2856,12 +2855,20 @@ int zte_omci_handle_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
 	}
 
 	case OMCI_ACT_TEST: {
-		uint8_t test_type = (payload_len >= 1U) ? payload[0] : 0x07U;
+		/*
+		 * Support both general/OEM layout (test type 0x07 in payload[0]) and
+		 * ITU-T G.988 A.2.18/A.3.18 optical line supervision (2-byte test
+		 * config header + test type bits 3..0 = 0x07 in payload[2], as used
+		 * by Huawei MA5800 OLTs).
+		 */
+		uint8_t first = (payload_len >= 1U) ? payload[0] : 0x07U;
+		bool is_self_test = ((first & 0x0fU) == 0x07U) ||
+				    (payload_len >= 3U && (payload[2] & 0x0fU) == 0x07U);
 
 		*tx_len_out = resp_result_only(ctx, tci, action, dev_id,
 					       class_id, entity_id,
 					       OMCI_RES_SUCCESS, tx, tx_cap);
-		if (class_id == 263U && test_type == 0x07U) {
+		if (class_id == 263U && is_self_test) {
 			uint8_t tlv[15];
 			struct zte_omci_me *anig = mib_find_aliased(ctx, 263U, entity_id);
 			bool live = anig_read_and_encode_ddm(ctx, anig, tlv);
@@ -2871,7 +2878,7 @@ int zte_omci_handle_pdu(struct zte_pond_ctx *ctx, const uint8_t *rx,
 			zte_pond_log_event(ctx, "omci",
 					   "ANI-G Test(0x07) -> queued TestResult (TCI=%#06x, ddm=%s)",
 					   (unsigned int)tci, live ? "live" : "default");
-		} else if (class_id == 256U && test_type == 0x07U) {
+		} else if (class_id == 256U && is_self_test) {
 			static const uint8_t ok_res[1] = { 0x55U };
 
 			mib_queue_test_result(ctx, tci, dev_id, class_id,

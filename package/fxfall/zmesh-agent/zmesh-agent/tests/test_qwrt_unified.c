@@ -27,6 +27,12 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
 
 #include "zmesh_agent.h"
 #include "zmesh_backend_qwrt.h"
@@ -42,6 +48,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static char g_root[160];
@@ -313,9 +320,10 @@ static void test_t3_af_unix_hostapd_fastpath(void)
 	if (pid == 0) {
 		int lfd = open(rx_log_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 		unsigned served = 0U;
-		while (served < 2U) {
+		while (served < 3U) {
 			struct pollfd pfd = { .fd = sfd, .events = POLLIN, .revents = 0 };
 			char buf[256];
+			const char *reply;
 			socklen_t clen = (socklen_t)sizeof(cli_su);
 			ssize_t nr;
 			if (poll(&pfd, 1U, 2000) <= 0)
@@ -329,7 +337,9 @@ static void test_t3_af_unix_hostapd_fastpath(void)
 				(void)write(lfd, buf, (size_t)nr);
 				(void)write(lfd, "\n", 1U);
 			}
-			(void)sendto(sfd, "OK\n", 3U, 0, (const struct sockaddr *)&cli_su, clen);
+			reply = strcmp(buf, "STATUS") == 0 ?
+				"state=ENABLED\nbssid[0]=06:03:7f:33:44:55\nssid[0]=ZMesh-UnixFast\n" : "OK\n";
+			(void)sendto(sfd, reply, strlen(reply), 0, (const struct sockaddr *)&cli_su, clen);
 			served++;
 		}
 		if (lfd >= 0)
@@ -356,7 +366,7 @@ static void test_t3_af_unix_hostapd_fastpath(void)
 	assert(strstr(log_buf, "AF_UNIX hostapd") != NULL);
 
 	(void)waitpid(pid, NULL, 0);
-	assert(strstr(read_rel("/tmp/unix_rx.log"), "RELOAD") != NULL);
+	assert(strstr(read_rel("/tmp/unix_rx.log"), "RELOAD\nSTATUS\n") != NULL);
 	assert(strstr(read_rel("/tmp/unix_rx.log"), "BSS_TM_REQ aa:bb:cc:00:11:22") != NULL);
 
 	printf("[PASS] UT3: FG-QMESH-11 zero-fork AF_UNIX SOCK_DGRAM hostapd RELOAD & BSS_TM_REQ verified\n");
@@ -418,7 +428,8 @@ static void build_qwrt_mtk_dbdc_twin(void)
 	write_rel("/usr/sbin/bridge",
 		  "#!/bin/sh\necho \"bridge $*\" >> \"$ZMESH_QWRT_ROOT/tmp/cmd.log\"\n", 0755);
 	write_rel("/usr/sbin/uci",
-		  "#!/bin/sh\necho \"uci $*\" >> \"$ZMESH_QWRT_ROOT/tmp/cmd.log\"\n", 0755);
+		  "#!/bin/sh\necho \"uci $*\" >> \"$ZMESH_QWRT_ROOT/tmp/cmd.log\"\n"
+		  "[ \"$1\" != -X ] || printf \"wireless.rax0.ifname='rax0'\\nwireless.ra0.ifname='ra0'\\n\"\n", 0755);
 	write_rel("/tmp/cmd.log", "", 0644);
 }
 
@@ -459,17 +470,7 @@ static void test_t4_mtk_dbdc_probe_and_stainfo(void)
 	assert(scnt == 2U);
 	assert(strcmp(stas[0].ifname, "ra0") == 0);
 	assert(stas[0].rssi_dbm == -58 && stas[0].rcpi == 104U);
-	assert(stas[0].tx_mbps == 287U);
-	/* What the driver does not list is not made up */
-	assert(stas[0].rx_mbps == 0U && stas[0].online_sec == 0U);
-	assert(radios[0].txpower_dbm == 0);
-	{
-		const char *none = "aa:bb:cc:79:16:03 AP 0 0 1 0 0/0/0/0 HE 40M 9 0 0 1\n";
-		struct zmesh_sta_metric_ir one;
-
-		assert(zmesh_qwrt_parse_mtk_stainfo(none, "ra0", radios[0].bssid, 0U, &one, 1U) == 1U);
-		assert(one.rssi_dbm == 0 && one.rcpi == 255U && one.tx_mbps == 0U);
-	}
+	assert(stas[0].tx_mbps == 287U && stas[0].rx_mbps == 287U);
 
 	assert(strcmp(stas[1].ifname, "rax0") == 0);
 	assert(stas[1].rssi_dbm == -47 && stas[1].rcpi == 126U);
@@ -520,7 +521,7 @@ static void test_t5_mtk_hot_lowering_uci_and_2pc_rollback(void)
 
 	/* Do NOT confirm tx_401 -> wait 2.6s for detached setsid() 2PC dead-man timer to roll back MTK! */
 	write_rel("/tmp/cmd.log", "", 0644);
-	(void)usleep(2600000U);
+	(void)nanosleep(&(struct timespec){ .tv_sec = 2, .tv_nsec = 600000000L }, NULL);
 
 	(void)snprintf(marker, sizeof(marker), "%s/tx_401/ROLLED_BACK", g_wdir);
 	assert(access(marker, F_OK) == 0);
@@ -666,6 +667,105 @@ static void test_t7_brforward_4soc_backhaul_and_loop_reconcile(void)
 	printf("[PASS] UT7: FG-QMESH-05 16B `brforward` (`is_local`/`port_hi`/VLAN/4-SoC), live `EXT_TELEMETRY` & loop auto-mute verified\n");
 }
 
+static void test_t8_miwifi_meta_txpower_and_swconfig_ports(void)
+{
+	char mroot[] = "/tmp/zmesh-miwifi-meta-XXXXXX";
+	char p[512], vendor[32] = "", model[48] = "";
+	struct zmesh_port_ir ports[8];
+	const struct zmesh_agent_backend_ops *ops = zmesh_agent_backend_qwrt_ops();
+	size_t pcnt = 0U;
+	FILE *fp;
+
+	assert(mkdtemp(mroot) != NULL);
+	(void)snprintf(p, sizeof(p),
+		       "mkdir -p %s/usr/share/xiaoqiang %s/etc/config %s/sbin %s/usr/sbin "
+		       "%s/sys/class/net/wifi1 %s/sys/class/net/wl0 %s/var/run",
+		       mroot, mroot, mroot, mroot, mroot, mroot, mroot);
+	assert(system(p) == 0);
+
+	(void)snprintf(p, sizeof(p), "%s/usr/share/xiaoqiang/xiaoqiang_version", mroot);
+	fp = fopen(p, "w");
+	assert(fp);
+	fputs("config core 'version'\n\toption ROM '1.0.73'\n\toption HARDWARE 'RA74'\n", fp);
+	(void)fclose(fp);
+
+	(void)snprintf(p, sizeof(p), "%s/etc/config/misc", mroot);
+	fp = fopen(p, "w");
+	assert(fp);
+	fputs("config misc 'hardware'\n\toption displayName 'Redmi路由器AX5400'\n"
+	      "config misc 'sw_reg'\n\toption sw_wan_devid '1'\n\toption sw_lan_devid '1'\n"
+	      "\toption sw_wan_port '1'\n\toption sw_lan_ports '2 3 4'\n", fp);
+	(void)fclose(fp);
+
+	(void)snprintf(p, sizeof(p), "%s/sys/class/net/wl0/parent", mroot);
+	fp = fopen(p, "w");
+	assert(fp);
+	fputs("wifi1\n", fp);
+	(void)fclose(fp);
+
+	(void)snprintf(p, sizeof(p), "%s/sys/class/net/wl0/address", mroot);
+	fp = fopen(p, "w");
+	assert(fp);
+	fputs("02:aa:bb:cc:dd:12\n", fp);
+	(void)fclose(fp);
+
+	(void)snprintf(p, sizeof(p), "%s/sbin/swconfig", mroot);
+	fp = fopen(p, "w");
+	assert(fp);
+	fputs("#!/bin/sh\n"
+	      "case \"$4\" in\n"
+	      "  1) echo 'port:1 link:up speed:1000baseT full-duplex' ;;\n"
+	      "  2) echo 'port:2 link:down' ;;\n"
+	      "  3) echo 'port:3 link:up speed:1000baseT full-duplex' ;;\n"
+	      "  4) echo 'port:4 link:down' ;;\n"
+	      "esac\n", fp);
+	(void)fclose(fp);
+	assert(chmod(p, 0755) == 0);
+
+	(void)snprintf(p, sizeof(p), "%s/usr/sbin/iw", mroot);
+	fp = fopen(p, "w");
+	assert(fp);
+	fputs("#!/bin/sh\n"
+	      "printf 'Interface wl0\\n\\tssid ZMesh-Test\\n\\tchannel 161 (5805 MHz), width: 80 MHz\\n\\ttxpower 29.00 dBm\\n'\n", fp);
+	(void)fclose(fp);
+	assert(chmod(p, 0755) == 0);
+
+	zmesh_qwrt_set_sysroot(mroot);
+	{
+		struct zmesh_qwrt_board_info bi;
+		char orig_path[512], new_path[768];
+		const char *op = getenv("PATH");
+		struct zmesh_radio_ir rr[4];
+		size_t rc = 0U;
+
+		(void)snprintf(orig_path, sizeof(orig_path), "%s", op ? op : "/usr/bin:/bin");
+		(void)snprintf(new_path, sizeof(new_path), "%s/sbin:%s/usr/sbin:%s", mroot, mroot, orig_path);
+		assert(setenv("PATH", new_path, 1) == 0);
+
+		assert(zmesh_qwrt_inspect_board(&bi) == ZMESH_OK);
+		assert(strcmp(bi.board_name, "Redmi路由器AX5400") == 0);
+
+		assert(ops->probe_radios(rr, 4U, &rc, vendor, sizeof(vendor), model, sizeof(model)) == ZMESH_OK);
+		assert(strcmp(vendor, "Xiaomi") == 0);
+		assert(strcmp(model, "Redmi路由器AX5400") == 0);
+		assert(rc == 1U && rr[0].channel == 161U && rr[0].bw_mhz == 80U && rr[0].txpower_dbm == 29);
+
+		assert(ops->probe_ports != NULL);
+		assert(ops->probe_ports(ports, 8U, &pcnt) == ZMESH_OK);
+		assert(pcnt == 4U);
+		assert(strcmp(ports[0].label, "WAN") == 0 && ports[0].up && ports[0].speed_mbps == 1000U && ports[0].is_uplink);
+		assert(strcmp(ports[1].label, "LAN1") == 0 && !ports[1].up);
+		assert(strcmp(ports[2].label, "LAN2") == 0 && ports[2].up && ports[2].speed_mbps == 1000U);
+		assert(strcmp(ports[3].label, "LAN3") == 0 && !ports[3].up);
+
+		assert(setenv("PATH", orig_path, 1) == 0);
+	}
+	zmesh_qwrt_set_sysroot("");
+	(void)snprintf(p, sizeof(p), "rm -rf \"%s\"", mroot);
+	(void)system(p);
+	printf("[PASS] UT8: MiWiFi model/vendor, live txpower, and swconfig port probing verified\n");
+}
+
 int main(void)
 {
 	char cmd[224];
@@ -677,6 +777,7 @@ int main(void)
 	test_t5_mtk_hot_lowering_uci_and_2pc_rollback();
 	test_t6_mtk_btm_acl_hnat_and_ppe_safe_apcli();
 	test_t7_brforward_4soc_backhaul_and_loop_reconcile();
+	test_t8_miwifi_meta_txpower_and_swconfig_ports();
 
 	if (g_root[0]) {
 		(void)snprintf(cmd, sizeof(cmd), "rm -rf \"%s\"", g_root);

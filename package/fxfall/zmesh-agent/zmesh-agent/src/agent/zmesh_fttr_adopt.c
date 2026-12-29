@@ -340,6 +340,7 @@ static bool query_pond_sock(const char *sock_path, const char *req,
 	struct sockaddr_un sun;
 	struct timeval tv;
 	int fd;
+	bool borrowed_fd = false;
 	ssize_t n;
 	size_t off = 0U, rlen;
 
@@ -347,26 +348,35 @@ static bool query_pond_sock(const char *sock_path, const char *req,
 		return false;
 	resp[0] = '\0';
 
-	fd = socket(AF_UNIX, SOCK_STREAM, 0);
-	if (fd < 0)
-		return false;
+	if (strncmp(sock_path, "fd:", 3U) == 0 &&
+	    isdigit((unsigned char)sock_path[3])) {
+		fd = atoi(sock_path + 3);
+		if (fd < 0)
+			return false;
+		borrowed_fd = true;
+	} else {
+		fd = socket(AF_UNIX, SOCK_STREAM, 0);
+		if (fd < 0)
+			return false;
 
-	tv.tv_sec  = 0;
-	tv.tv_usec = 500000; /* 500ms strict non-blocking safety */
-	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-	(void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+		tv.tv_sec  = 0;
+		tv.tv_usec = 500000; /* 500ms strict non-blocking safety */
+		(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		(void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
-	memset(&sun, 0, sizeof(sun));
-	sun.sun_family = AF_UNIX;
-	(void)snprintf(sun.sun_path, sizeof(sun.sun_path), "%.100s", sock_path);
-	if (connect(fd, (struct sockaddr *)&sun, sizeof(sun)) < 0) {
-		close(fd);
-		return false;
+		memset(&sun, 0, sizeof(sun));
+		sun.sun_family = AF_UNIX;
+		(void)snprintf(sun.sun_path, sizeof(sun.sun_path), "%.100s", sock_path);
+		if (connect(fd, (struct sockaddr *)&sun, sizeof(sun)) < 0) {
+			close(fd);
+			return false;
+		}
 	}
 
 	rlen = strlen(req);
 	if (send(fd, req, rlen, 0) != (ssize_t)rlen) {
-		close(fd);
+		if (!borrowed_fd)
+			close(fd);
 		return false;
 	}
 
@@ -378,7 +388,8 @@ static bool query_pond_sock(const char *sock_path, const char *req,
 		if (resp[off - 1U] == '\n' || resp[off - 1U] == '}')
 			break;
 	}
-	close(fd);
+	if (!borrowed_fd)
+		close(fd);
 	resp[off] = '\0';
 	return off > 2U;
 }
@@ -1600,4 +1611,107 @@ void zmesh_fttr_adopt_tick(struct zmesh_fttr_adopt_ctx *fc,
 			       fc->pon_ifname, (unsigned)fc->probe_tx_cnt,
 			       (unsigned)fc->probe_rx_ctrl_cnt);
 	}
+}
+
+static void pair_mk_path(const char *root_prefix, char *dst, size_t cap,
+			 const char *work_dir, const char *leaf)
+{
+	const char *wd = (work_dir && work_dir[0]) ? work_dir : "/tmp/zmesh-agent";
+
+	if (root_prefix && root_prefix[0]) {
+		size_t rplen = strlen(root_prefix);
+		if (strncmp(wd, root_prefix, rplen) == 0 &&
+		    (wd[rplen] == '/' || wd[rplen] == '\0')) {
+			(void)snprintf(dst, cap, "%.180s/%s", wd, leaf);
+			return;
+		}
+		(void)snprintf(dst, cap, "%.95s%s%.110s/%s",
+			       root_prefix, (wd[0] == '/') ? "" : "/", wd, leaf);
+	} else {
+		(void)snprintf(dst, cap, "%.180s/%s", wd, leaf);
+	}
+}
+
+static void pair_mkdir_p(const char *dir)
+{
+	char tmp[240];
+	size_t i, len;
+
+	if (!dir || !dir[0])
+		return;
+	len = strlen(dir);
+	if (len >= sizeof(tmp))
+		return;
+	memcpy(tmp, dir, len + 1U);
+	for (i = 1U; i < len; ++i) {
+		if (tmp[i] == '/') {
+			tmp[i] = '\0';
+			(void)mkdir(tmp, 0700);
+			tmp[i] = '/';
+		}
+	}
+	(void)mkdir(tmp, 0700);
+}
+
+bool zmesh_fttr_open_pair_window(const char *root_prefix,
+				 const char *work_dir,
+				 uint16_t duration_sec)
+{
+	char path[256], dpath[256], *slash;
+	uint64_t dur = duration_sec ? (uint64_t)duration_sec : 120ULL;
+	uint64_t until_ms = zmesh_mono_ms() + dur * 1000ULL;
+	FILE *fp;
+
+	pair_mk_path(root_prefix, path, sizeof(path), work_dir, "pair_window");
+	(void)snprintf(dpath, sizeof(dpath), "%s", path);
+	slash = strrchr(dpath, '/');
+	if (slash && slash != dpath) {
+		*slash = '\0';
+		pair_mkdir_p(dpath);
+	}
+	fp = fopen(path, "wb");
+	if (!fp)
+		return false;
+	(void)fprintf(fp, "until_ms=%llu\n", (unsigned long long)until_ms);
+	return fclose(fp) == 0;
+}
+
+void zmesh_fttr_close_pair_window(const char *root_prefix,
+				  const char *work_dir)
+{
+	char path[256];
+
+	pair_mk_path(root_prefix, path, sizeof(path), work_dir, "pair_window");
+	(void)unlink(path);
+}
+
+bool zmesh_fttr_pair_window_active(const char *root_prefix,
+				   const char *work_dir,
+				   uint32_t *rem_sec_out)
+{
+	char path[256], line[64];
+	unsigned long long until_ms = 0ULL;
+	uint64_t now_ms = zmesh_mono_ms();
+
+	if (rem_sec_out)
+		*rem_sec_out = 0U;
+	pair_mk_path(root_prefix, path, sizeof(path), work_dir, "pair_window");
+	if (!read_line_file(path, line, sizeof(line)))
+		return false;
+	if (strncmp(line, "until_ms=", 9U) == 0)
+		until_ms = strtoull(line + 9, NULL, 10);
+	else if (strncmp(line, "expire_mono=", 12U) == 0)
+		until_ms = strtoull(line + 12, NULL, 10) * 1000ULL;
+	else
+		return false;
+	if (until_ms <= (unsigned long long)now_ms) {
+		(void)unlink(path);
+		return false;
+	}
+	if (rem_sec_out) {
+		uint64_t diff = (uint64_t)until_ms - now_ms;
+		uint64_t rem = (diff + 999ULL) / 1000ULL;
+		*rem_sec_out = (rem > 0ULL) ? (uint32_t)rem : 1U;
+	}
+	return true;
 }

@@ -724,15 +724,32 @@ static void dispatch_hapd_event_line(struct zmeshd_local_hapd *lh,
 	} else if (strncmp(p, "BEACON-RESP-RX ", 15U) == 0) {
 		/* <mac> <token> <mode, hex> <report, hex: RCPI is byte 13, BSSID 15..20> */
 		uint8_t rcpi = 0U, bssid[6];
-		unsigned int token, mode, v[7], i;
+		unsigned int token = 0U, mode = 0U, v[7], i;
 		int at = 0;
 
 		if (!parse_mac_prefix(p + 15U, sta_mac) || !lh->on_beacon_resp ||
-		    sscanf(p + 15U + 17U, " %u %2x %n", &token, &mode, &at) != 2)
+		    sscanf(p + 15U + 17U, " %u %x%n", &token, &mode, &at) != 2 ||
+		    at <= 0 || token > 255U || mode > 255U)
 			return;
 		p += 15U + 17U + (size_t)at;
-		if (mode != 0U || strlen(p) < 42U) {
+		if (*p != '\0' && !isspace((unsigned char)*p))
+			return;
+		while (isspace((unsigned char)*p))
+			p++;
+		if (mode != 0U) {
 			lh->on_beacon_resp(sta_mac, (uint8_t)token, (uint8_t)mode,
+					   NULL, 0U, lh->cb_ctx);
+			return;
+		}
+		for (i = 0U; i < 42U && p[i] != '\0'; ++i) {
+			if (!isxdigit((unsigned char)p[i]))
+				break;
+		}
+		if (i < 42U) {
+			/* Reject non-hex garbage; only forward as nothing-heard if empty/hex */
+			if (p[i] != '\0' && !isspace((unsigned char)p[i]))
+				return;
+			lh->on_beacon_resp(sta_mac, (uint8_t)token, 0U,
 					   NULL, 0U, lh->cb_ctx);
 			return;
 		}

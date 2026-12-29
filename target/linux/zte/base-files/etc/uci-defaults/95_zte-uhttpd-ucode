@@ -1,14 +1,37 @@
 #!/bin/sh
-# Ensure uhttpd uses in-process uhttpd-mod-ucode for /cgi-bin/luci and
-# allows sufficient concurrent script requests after sysupgrade.
+# Ensure uhttpd uses in-process uhttpd-mod-ucode for /cgi-bin/luci, prune
+# stale /cgi-bin/luci=* handlers (e.g. legacy zte-luci.uc) left behind after
+# sysupgrade with kept settings, and allow sufficient concurrent script requests.
 
 [ -f /etc/config/uhttpd ] || exit 0
 [ -f /usr/lib/uhttpd_ucode.so ] || exit 0
 [ -f /usr/share/ucode/luci/uhttpd.uc ] || exit 0
+uci -q get uhttpd.main >/dev/null || exit 0
+
+. /lib/functions.sh
 
 changed=0
+has_luci_ucode=0
 
-if ! uci -q get uhttpd.main.ucode_prefix | grep -Fq '/cgi-bin/luci='; then
+check_ucode_prefix() {
+	local entry="$1"
+	local prefix="${entry%%=*}"
+	local handler="${entry#*=}"
+
+	[ "$prefix" = "/cgi-bin/luci" ] || return 0
+
+	if [ -z "$handler" ] || [ "$handler" = "$entry" ] || [ ! -f "$handler" ]; then
+		uci del_list uhttpd.main.ucode_prefix="$entry"
+		changed=1
+	else
+		has_luci_ucode=1
+	fi
+}
+
+config_load uhttpd
+config_list_foreach main ucode_prefix check_ucode_prefix
+
+if [ "$has_luci_ucode" = "0" ]; then
 	uci add_list uhttpd.main.ucode_prefix='/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc'
 	changed=1
 fi

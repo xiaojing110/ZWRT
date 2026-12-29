@@ -333,15 +333,10 @@ static bool zx201_urx_stock(const struct fttr_ctx *ctx)
 	return ctx->urx_2x && ctx->urx_prof == FTTR_URX_STOCK;
 }
 
-/* So does the native one; urx_prof alone tells it for either */
-static bool zx201_urx_native_stock(const struct fttr_ctx *ctx)
-{
-	return !ctx->urx_2x && ctx->urx_prof == FTTR_URX_STOCK;
-}
-
 const char *zx201_native_profile(const struct fttr_ctx *ctx)
 {
-	return zx201_urx_native_stock(ctx) ? "stock" : "legacy";
+	return ctx->native_set == FTTR_NATIVE_STOCK ? "stock" :
+	       ctx->native_set == FTTR_NATIVE_G7615V2 ? "g7615v2" : "legacy";
 }
 
 /* Type 3 preamble before or after ranging, in bytes */
@@ -378,24 +373,28 @@ static void zx201_urx_set_lead(struct fttr_ctx *ctx, uint32_t lead)
 
 /*
  * Which receiver this board has: the choice follows the SerDes, not the board
- * name. uci urx_profile picks between the two setups of each. The stock one of
- * a native receiver is the branch of the stock driver for chip type 0xffff, so
- * other chips keep the older values there, and so does auto on a board where
- * it was never tried (ctx->native_stock).
+ * name. uci urx_profile picks between the setups of each. The stock one of a
+ * native receiver is the branch of the stock driver for chip type 0xffff, so
+ * other chips keep the older values there. Boards with that chip ID cannot be
+ * told apart by the hardware, but were tested with different setups: there
+ * auto is what the board name says (ctx->native_auto).
  */
 static int zx201_urx_detect(struct fttr_ctx *ctx, uint32_t id, uint32_t *rate)
 {
 	if (zx201_reg_read(ctx, ZX201_REG_PON_SERDES_RATE, rate) < 0)
 		return -EIO;
 	ctx->urx_2x = !(*rate & (1U << 25));
-	if (ctx->urx_2x)
+	ctx->native_set = FTTR_NATIVE_LEGACY;
+	if (ctx->urx_2x) {
 		ctx->urx_prof = ctx->cfg.urx_profile == FTTR_URX_LEGACY ?
 				FTTR_URX_LEGACY : FTTR_URX_STOCK;
-	else
-		ctx->urx_prof = id == 0xffffffffU &&
-				(ctx->cfg.urx_profile == FTTR_URX_STOCK ||
-				 (ctx->cfg.urx_profile == FTTR_URX_AUTO && ctx->native_stock)) ?
-				FTTR_URX_STOCK : FTTR_URX_AUTO;
+	} else {
+		if (id == 0xffffffffU && ctx->cfg.urx_profile != FTTR_URX_LEGACY)
+			ctx->native_set = ctx->cfg.urx_profile == FTTR_URX_STOCK ?
+					  FTTR_NATIVE_STOCK : ctx->native_auto;
+		ctx->urx_prof = ctx->native_set == FTTR_NATIVE_LEGACY ?
+				FTTR_URX_AUTO : FTTR_URX_STOCK;
+	}
 	if (!ctx->urx_2x && ctx->cfg.urx_profile == FTTR_URX_STOCK && id != 0xffffffffU)
 		fprintf(stderr, "zte-fttrd: urx_profile 'stock' ignored: native receiver, but chip_id=0x%08x\n",
 			id);
@@ -458,6 +457,46 @@ static int zx201_urx_apply_native_stock(struct fttr_ctx *ctx, uint32_t id, uint3
 	return 0;
 }
 
+/*
+ * Native receiver of the G7615V2, by mitokohaku: 24 starts of his build with
+ * one slave on that board without a BIP error, 12 of them with the 17 byte
+ * ranged preamble used here. The values and their order are those of the stock
+ * driver for miniolt-pontype '1' (2.488G slaves), only the SerDes stays at
+ * 1.244G. A G7615V2 without that tag gets zx201_urx_apply_native_stock() from
+ * its stock driver (V2.0.5P1N7), but here it was never tried on that board.
+ */
+static int zx201_urx_apply_native_g7615v2(struct fttr_ctx *ctx, uint32_t id, uint32_t rate)
+{
+	static const struct zx201_reg_set set1[] = {
+		{ ZX201_REG_URX_ALARMCFG, 0x00000344U, "alarmcfg" },
+		{ ZX201_REG_URX_PLM_CRC_FIL_EN, 1U, "plm_crc_fil_en" },
+		{ ZX201_REG_URX_RXCFG, 0x0000010cU, "rxcfg" },
+		{ ZX201_REG_URX_NBCDR, 0x00010400U, "nbcdr" },
+		{ ZX201_REG_URX_WIN_CFG, 0x3f173019U, "wincfg" },
+		{ ZX201_REG_URX_PONRST, 0x962ca337U, "ponrst" },
+	};
+	static const struct zx201_reg_set set2[] = {
+		{ ZX201_REG_URX_WIN_CFG, 0x3f173019U, "wincfg" },
+		{ ZX201_REG_URX_OPT_RSTCFG, 0x000d0034U, "opt_rstcfg" },
+		{ ZX201_REG_URX_BCDR_RSTCFG, 0x0000142fU, "bcdr_rstcfg" },
+		/* Latched again after the BCDR settings */
+		{ ZX201_REG_URX_PONRST, 0x962ca337U, "ponrst" },
+	};
+
+	if (zx201_write_set(ctx, id, set1, sizeof(set1) / sizeof(set1[0])) < 0 ||
+	    zx201_rmw_checked(ctx, ZX201_REG_RSSI_TRIG, 1U << 30, 1U << 30,
+			      id, "pon_power") < 0 ||
+	    /* oversampling_sel, gpon_sym_sel, bit_order_en */
+	    zx201_rmw_checked(ctx, ZX201_REG_GREG_XGPON_SEL, 3U << 10 | 1U << 8,
+			      3U << 10 | 1U << 8, id, "xgpon_sel") < 0 ||
+	    zx201_write_set(ctx, id, set2, sizeof(set2) / sizeof(set2[0])) < 0 ||
+	    zx201_rmw_checked(ctx, ZX201_REG_URX_PON_201, 1U << 18, 1U << 18,
+			      id, "pon_201") < 0)
+		return -EIO;
+	fprintf(stderr, "zte-fttrd: upstream RX 1.244G native (serdes=0x%08x, G7615V2 setup)\n", rate);
+	return 0;
+}
+
 /* A SerDes that runs the 1.244G profile */
 static int zx201_urx_apply_native(struct fttr_ctx *ctx, uint32_t id, uint32_t rate)
 {
@@ -469,9 +508,11 @@ static int zx201_urx_apply_native(struct fttr_ctx *ctx, uint32_t id, uint32_t ra
 		{ ZX201_REG_URX_PONRST, 0x142ca637U, "ponrst" },
 	};
 
-	if (zx201_urx_native_stock(ctx))
+	if (ctx->native_set == FTTR_NATIVE_STOCK)
 		return zx201_urx_apply_native_stock(ctx, id, rate);
-	/* BIT8 and the CRC filter: only set when the stock setup ran before */
+	if (ctx->native_set == FTTR_NATIVE_G7615V2)
+		return zx201_urx_apply_native_g7615v2(ctx, id, rate);
+	/* BIT8 and the CRC filter: only set when another setup ran before */
 	if (zx201_rmw_checked(ctx, ZX201_REG_GREG_XGPON_SEL, 3U << 10 | 1U << 8, 3U << 10,
 			      id, "xgpon_sel") < 0 ||
 	    zx201_write_checked(ctx, ZX201_REG_URX_PLM_CRC_FIL_EN, 0U, id, "plm_crc_fil_en") < 0 ||
@@ -1776,7 +1817,9 @@ static int zx201_dba_start(struct fttr_ctx *ctx, uint32_t id)
 		FTTR_DBA_SLEFT0, FTTR_DBA_SLEFT1, FTTR_DBA_BURST_GAP, FTTR_DBA_OMCC_UNITS,
 		FTTR_DBA_FIX_BPS, FTTR_DBA_ASS_BPS, FTTR_DBA_MAX_MBPS,
 		ctx->cfg.guaranteed_mbps, ctx->cfg.max_mbps, (long long)(fttr_mono_ms() - t0));
-	if (!ctx->urx_2x && !zx201_urx_native_stock(ctx))
+	if (ctx->native_set == FTTR_NATIVE_G7615V2)
+		fprintf(stderr, "zte-fttrd: hardware DBA was never tested with the receiver setup of the G7615V2\n");
+	else if (!ctx->urx_2x && ctx->native_set == FTTR_NATIVE_LEGACY)
 		fprintf(stderr, "zte-fttrd: hardware DBA on a native 1.244G receiver: its %u byte preamble all but fills the %u bytes between bursts\n",
 			zx201_t3_default(ctx, true), FTTR_DBA_BURST_GAP);
 	if (!ctx->urx_ind_ok)
@@ -3025,7 +3068,7 @@ static void zx201_watch_upstream(struct fttr_ctx *ctx, int64_t mono_now,
 	bool any_healthy = false;
 	bool ok = true;
 
-	if (!ctx->urx_2x || !online || ctx->relight_pending) {
+	if (!fttr_urx_watched(ctx) || !online || ctx->relight_pending) {
 		ctx->bip_watch_valid = false;
 		ctx->bip_watch_online = 0;
 		ctx->us_bad_ticks = 0;
@@ -3124,6 +3167,26 @@ static void zx201_watch_upstream(struct fttr_ctx *ctx, int64_t mono_now,
 		}
 	}
 	const bool can_relock = relock_onu && (online == 1U || !any_healthy);
+
+	/* A native receiver has nothing to tune. A registration that came out
+	 * bad there has an error in most bursts until the slave registers
+	 * again; a few errors now and then are left alone. The hardware DBA
+	 * grants between one burst per map and one per frame: go by the bursts
+	 * that came in, unless their 16 bit count may have wrapped.
+	 */
+	if (!ctx->urx_2x) {
+		const uint32_t most = frm_delta * online;
+		const uint32_t bursts = ctx->dba_hw && most < 0x10000U ? got : most;
+
+		if (can_relock && frm_delta < 0x10000U && delta > bursts / 2U &&
+		    ctx->us_bad_ticks >= FTTR_TUNE_BAD_TICKS &&
+		    zx201_relock(ctx, relock_onu, mono_now, true)) {
+			*mask_changed = true;
+			ctx->bip_watch_valid = false;
+			ctx->us_bad_ticks = 0;
+		}
+		return;
+	}
 
 	/* Recurring errors soon after a runtime retune indicate a bad sub-bit
 	 * clock phase: relock (subject to exponential backoff) when no other
@@ -3766,7 +3829,7 @@ bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx)
 		}
 		active = true;
 		/* Not zx201_relock(): the other slave would lose its service */
-		if (ctx->urx_2x && fttr_rereg_due(o, mono_now) &&
+		if (fttr_urx_watched(ctx) && fttr_rereg_due(o, mono_now) &&
 		    zx201_other_onu_in_service(ctx, o)) {
 			o->reregs++;
 			o->rereg_mono = mono_now;
@@ -3794,6 +3857,8 @@ bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx)
 			continue;
 		}
 		(void)zx201_reg_write(ctx, ZX201_REG_RSSI_TRIG,
+				      ctx->native_set == FTTR_NATIVE_G7615V2 ?
+				      ZX201_RSSI_TRIG_G7615V2(o->onu_id) :
 				      0xc100002bU | ((uint32_t)o->onu_id << 8));
 		usleep(1000);
 		o->olt_rx_dbm = ux3326_sample_burst_rssi_dbm(ctx);

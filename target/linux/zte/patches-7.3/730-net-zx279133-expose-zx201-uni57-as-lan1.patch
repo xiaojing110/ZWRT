@@ -16,7 +16,7 @@ routing, and indirect flowtable / WAN vport ownership.
  	u8 primary_xmac_index;
  	u8 primary_hw_port;
  	struct zx279133_phys_port phys_ports[ZX279133_MAX_PHYS_PORTS];
-@@ -1682,6 +1683,7 @@
+@@ -1683,6 +1684,7 @@
  void zx279133_shutdown(struct zx279133_eth *eth);
  void zx279133_miniolt_update_carrier(struct zx279133_eth *eth);
  int zx279133_miniolt_register(struct zx279133_eth *eth);
@@ -344,7 +344,7 @@ routing, and indirect flowtable / WAN vport ownership.
  	if (ret)
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -1751,6 +1751,7 @@
+@@ -1754,6 +1754,7 @@
  			}
  
  			bool zx201_sw_stripped = false;
@@ -352,7 +352,7 @@ routing, and indirect flowtable / WAN vport ownership.
  
  			if (source_port >= 49U && source_port <= 54U) {
  				dev_kfree_skb_any(skb);
-@@ -1813,7 +1814,43 @@
+@@ -1816,7 +1817,43 @@
  					rcu_read_unlock();
  					goto release_desc;
  				}
@@ -397,7 +397,7 @@ routing, and indirect flowtable / WAN vport ownership.
  					rx_ndev = eth->ndev;
  					if (zx201_rx && skb->len >= VLAN_ETH_HLEN &&
  					    get_unaligned_be16(skb->data + 2 * ETH_ALEN) ==
-@@ -1849,6 +1886,8 @@
+@@ -1852,6 +1889,8 @@
  				if (!rx_ndev || !netif_running(rx_ndev)) {
  					if (rx_ndev)
  						zx279133_stats_rx_dropped(eth, rx_ndev);
@@ -406,7 +406,7 @@ routing, and indirect flowtable / WAN vport ownership.
  					dev_kfree_skb_any(skb);
  					goto release_desc;
  				}
-@@ -1905,8 +1944,12 @@
+@@ -1908,8 +1947,12 @@
  							       skb);
  			skb->protocol = eth_type_trans(skb, rx_ndev);
  			napi_gro_receive(napi, skb);

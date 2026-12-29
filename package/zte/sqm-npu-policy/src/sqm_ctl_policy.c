@@ -803,6 +803,50 @@ static void reapply_saved_host_limits(const struct zc_uci_doc *doc)
 	}
 }
 
+/*
+ * SQM is off: put back the MAC guard for the rules that block a whole device.
+ * The kernel honours mac-policy while nf_sqm is disabled, too.
+ */
+static int reapply_saved_mac_blocks(const struct zc_uci_doc *doc)
+{
+	struct parsed_mac_pol pols[ZTE_NPU_SQM_MAX_MPOL_BATCH];
+	char rel[384];
+	struct tm lt;
+	int rc = 0;
+
+	(void)local_tz_offset_minutes(&lt);
+	size_t npol = collect_uci_mac_policies(doc, lt.tm_wday,
+					       lt.tm_hour * 60 + lt.tm_min,
+					       pols, ZTE_NPU_SQM_MAX_MPOL_BATCH);
+	npol = keep_device_block_policies(pols, npol);
+	if (npol == 0U)
+		return 0;
+
+	if (zc_root_prefix()[0] || access("/usr/sbin/nft", X_OK) == 0) {
+		char *nav[] = { "/usr/sbin/nft", "-f", "-", NULL };
+		struct zc_buf nb;
+
+		zc_buf_init(&nb, 4096);
+		build_nft_table(doc, NULL, false, NULL, 0, NULL, 0, NULL, 0,
+				NULL, 0, &nb);
+		rc = nb.oom ? -ENOMEM : zc_exec_pipe_stdin(nav, nb.data, nb.len);
+		zc_buf_free(&nb);
+	}
+	/* Fills the sets and the kernel rules */
+	if (rc < 0 || sync_mac_policy_runtime(doc, true) != 0) {
+		fprintf(stderr, "sqm-npu-ctl: applying the MAC block rules failed\n");
+		return 1;
+	}
+
+	/* The guard daemon follows the time windows and new addresses */
+	FILE *gf = fopen(zc_rel_path(MAC_GUARD_FLAG_PATH, rel, sizeof(rel)), "w");
+	if (gf) {
+		fprintf(gf, "%zu\n", npol);
+		fclose(gf);
+	}
+	return 0;
+}
+
 static uint32_t file_crc32_and_len(const char *abs_path, uint64_t *len_out)
 {
 	char rel[384];
@@ -1233,11 +1277,14 @@ static int cmd_apply_policy(bool write_stamp, bool allow_dedup)
 	sqm_sync_oaf_icons(en_oaf);
 	if (!wan || !zc_uci_get_bool(wan, "enabled", false)) {
 		(void)cmd_stop_policy();
+		err = reapply_saved_mac_blocks(&doc);
+		if (err != 0)
+			(void)cmd_stop_policy();
 		reapply_saved_host_limits(&doc);
 		zc_uci_free(&doc);
-		if (write_stamp && fp_str[0])
+		if (err == 0 && write_stamp && fp_str[0])
 			write_apply_stamp(fp_str);
-		return 0;
+		return err;
 	}
 
 	struct zte_npu_wan_ports_req wreq;

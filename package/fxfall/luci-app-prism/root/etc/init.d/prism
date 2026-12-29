@@ -198,7 +198,7 @@ boot() {
 }
 
 start_service() {
-	local enabled core_bin core_type npu_offload ktls_tx sqm_tunnel_qos
+	local enabled core_bin core_type npu_offload sec_offload ktls_tx sqm_tunnel_qos
 	kill_stale_postup
 
 	config_load prism
@@ -214,6 +214,7 @@ start_service() {
 		*) core_type="mihomo" ;;
 	esac
 	config_get_bool npu_offload config npu_offload 1
+	config_get_bool sec_offload config sec_offload 1
 	config_get_bool ktls_tx config ktls_tx 1
 	config_get_bool sqm_tunnel_qos config sqm_tunnel_qos 1
 
@@ -256,7 +257,11 @@ start_service() {
 		procd_set_param command "$core_bin" -d "$RUNTIME_DIR" -f "$RUNTIME_DIR/config.yaml"
 	fi
 	if [ "$npu_offload" -eq 0 ]; then
+		procd_append_param env PRISM_NO_DIRECT_OFFLOAD=1
+	fi
+	if [ "$npu_offload" -eq 0 ] || [ "$sec_offload" -eq 0 ]; then
 		procd_append_param env MIHOMO_NO_HW_SEC=1 SINGBOX_NO_HW_SEC=1 PRISM_NO_HW_SEC=1
+		ktls_tx=0
 	fi
 	if [ "$ktls_tx" -eq 0 ]; then
 		procd_append_param env PRISM_NO_KTLS=1 MIHOMO_NO_KTLS=1 SINGBOX_NO_KTLS=1

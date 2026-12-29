@@ -7,6 +7,8 @@
  */
 #include "zmesh_agent.h"
 
+#include <unistd.h>
+
 void zmesh_agent_register_builtins(struct zmesh_agent_ctx *ag)
 {
 	if (!ag)
@@ -16,5 +18,12 @@ void zmesh_agent_register_builtins(struct zmesh_agent_ctx *ag)
 #endif
 #ifdef ZMESH_AGENT_MOD_QWRT
 	(void)zmesh_agent_register_backend(ag, zmesh_agent_backend_qwrt_ops());
+#endif
+#ifdef ZMESH_AGENT_MOD_MIWIFI
+	(void)zmesh_agent_register_backend(ag, zmesh_agent_backend_miwifi_ops());
+	if (access("/etc/xiaoqiang_version", F_OK) == 0 ||
+	    access("/etc/config/xiaoqiang", F_OK) == 0) {
+		(void)zmesh_agent_select_backend(ag, "miwifi");
+	}
 #endif
 }

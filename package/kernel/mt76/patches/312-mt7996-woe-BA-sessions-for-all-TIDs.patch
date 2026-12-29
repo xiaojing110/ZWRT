@@ -1,0 +1,339 @@
+From: ZWRT-Mod <zwrt-mod@users.noreply.github.com>
+Subject: [PATCH] wifi: mt76: mt7996: BA sessions for all TIDs with WOE
+
+The NPU takes the TID of a frame from its DSCP and the host never sees the
+frame, so only TID 0 got a BA session from TXFREE: marked traffic went out
+without aggregation.
+
+The MT7993 has no WA, but its SDO can report the TIDs that send without a
+session. Turn the reports on, as the driver of the vendor does, and start the
+session for the TID that is reported. The debugfs file zte_woe counts reports
+and started sessions per TID.
+
+---
+ mt76_connac.h    |  1 +
+ mt7996/init.c    |  2 ++
+ mt7996/mac.c     | 35 +++++++++++++++++++++++
+ mt7996/mac.h     | 10 +++++++
+ mt7996/mcu.c     | 28 +++++++++++++++++++
+ mt7996/mcu.h     |  1 +
+ mt7996/mt7996.h  |  1 +
+ mt7996/zte_woe.c | 72 ++++++++++++++++++++++++++++++++++++++++++++----
+ mt7996/zte_woe.h |  5 ++++
+ 9 files changed, 150 insertions(+), 5 deletions(-)
+
+diff --git a/mt76_connac.h b/mt76_connac.h
+index d3bc5f2..493d5a7 100644
+--- a/mt76_connac.h
++++ b/mt76_connac.h
+@@ -17,6 +17,7 @@ enum rx_pkt_type {
+ 	PKT_TYPE_RX_EVENT,
+ 	PKT_TYPE_NORMAL_MCU,
+ 	PKT_TYPE_RX_FW_MONITOR	= 0x0c,
++	PKT_TYPE_RX_SDO_EVENT	= 0x0d,
+ 	PKT_TYPE_TXRX_NOTIFY_V0	= 0x18,
+ };
+ 
+diff --git a/mt7996/init.c b/mt7996/init.c
+index 5ed92a6..4b1793a 100644
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -672,6 +672,7 @@ void mt7996_mac_init(struct mt7996_dev *dev)
+ 		mt7996_vow_init(phy);
+ 
+ 	mt7996_mac_init_basic_rates(dev);
++	mt7996_zte_woe_auto_ba(dev);
+ }
+ 
+ int mt7996_txbf_init(struct mt7996_dev *dev)
+@@ -1814,6 +1815,7 @@ int mt7996_register_device(struct mt7996_dev *dev)
+ 	mt7996_zte_woe_init(dev);
+ 	mt7996_dma_rro_start(dev);
+ 	mt7996_zte_woe_post_rro_start(dev);
++	mt7996_zte_woe_auto_ba(dev);
+ 
+ 	ret = mt76_register_device(&dev->mt76, true, mt76_rates,
+ 				   ARRAY_SIZE(mt76_rates));
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 543ab8a..2d25977 100644
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -1773,6 +1773,36 @@ bool mt7996_rx_check(struct mt76_dev *mdev, void *data, int len)
+ 	}
+ }
+ 
++/*
++ * SDO event of the chips without WA. A record says that a TID of a station
++ * sends without a BA session. It is the only place where the TID of frames that
++ * the NPU forwards is known, TXFREE does not have it.
++ */
++static void mt7996_mac_sdo_event(struct mt7996_dev *dev, struct sk_buff *skb)
++{
++	__le32 *rxd = (__le32 *)skb->data;
++	u32 len, count, pos = MT_SDO_EVENT_HDR_SIZE;
++
++	if (skb_headlen(skb) < MT_SDO_EVENT_HDR_SIZE * 4)
++		return;
++
++	len = min_t(u32, le32_get_bits(rxd[0], MT_SDO_EVENT_LEN),
++		    skb_headlen(skb)) / 4;
++	count = le32_get_bits(rxd[0], MT_SDO_EVENT_COUNT);
++
++	rcu_read_lock();
++	while (count-- && pos < len) {
++		u32 rec = le32_to_cpu(rxd[pos]);
++
++		if (FIELD_GET(MT_SDO_REC_TYPE, rec) == MT_SDO_REC_TX_BA)
++			mt7996_zte_woe_start_tx_ba(dev,
++						   FIELD_GET(MT_SDO_REC_WCID, rec),
++						   FIELD_GET(MT_SDO_REC_TID, rec));
++		pos += FIELD_GET(MT_SDO_REC_LEN, rec) + 1;
++	}
++	rcu_read_unlock();
++}
++
+ void mt7996_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
+ 			 struct sk_buff *skb, u32 *info)
+ {
+@@ -1813,6 +1843,10 @@ void mt7996_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
+ 		mt7996_debugfs_rx_fw_monitor(dev, skb->data, skb->len);
+ 		dev_kfree_skb(skb);
+ 		break;
++	case PKT_TYPE_RX_SDO_EVENT:
++		mt7996_mac_sdo_event(dev, skb);
++		dev_kfree_skb(skb);
++		break;
+ 	case PKT_TYPE_NORMAL:
+ 		if (!mt7996_mac_fill_rx(dev, q, skb, info)) {
+ 			mt76_rx(&dev->mt76, q, skb);
+@@ -2796,6 +2830,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 
+ 	ieee80211_wake_queues(hw);
+ 	mt7996_update_beacons(dev);
++	mt7996_zte_woe_auto_ba(dev);
+ 
+ 	mutex_unlock(&dev->mt76.mutex);
+ 
+diff --git a/mt7996/mac.h b/mt7996/mac.h
+index 70ee30f..0c3a74a 100644
+--- a/mt7996/mac.h
++++ b/mt7996/mac.h
+@@ -8,6 +8,16 @@
+ 
+ #include "../mt76_connac3_mac.h"
+ 
++/* PKT_TYPE_RX_SDO_EVENT: header in dwords, then records of variable length */
++#define MT_SDO_EVENT_HDR_SIZE		2
++#define MT_SDO_EVENT_LEN		GENMASK(15, 0)	/* bytes, with header */
++#define MT_SDO_EVENT_COUNT		GENMASK(26, 20)
++#define MT_SDO_REC_LEN			GENMASK(31, 27)	/* dwords - 1 */
++#define MT_SDO_REC_TYPE			GENMASK(26, 21)
++#define MT_SDO_REC_TX_BA		0
++#define MT_SDO_REC_TID			GENMASK(16, 14)
++#define MT_SDO_REC_WCID			GENMASK(13, 0)
++
+ struct mt7996_dfs_pulse {
+ 	u32 max_width;		/* us */
+ 	int max_pwr;		/* dbm */
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index 7da6c63..e9514d2 100644
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -5939,6 +5939,34 @@ int mt7996_mcu_cp_support(struct mt7996_dev *dev, u8 mode)
+ 				 &cp_mode, sizeof(cp_mode), true);
+ }
+ 
++/*
++ * Chips without WA: let the SDO tell the host which TID of which station sends
++ * without a BA session, see mt7996_mac_sdo_event().
++ */
++int mt7996_mcu_set_sdo_auto_ba(struct mt7996_dev *dev, bool enable, u32 trigger)
++{
++	struct {
++		u8 _rsv[4];
++
++		__le16 tag;
++		__le16 len;
++		u8 enable;
++		u8 _rsv2[3];
++		__le32 trigger;
++	} __packed req = {
++		.tag = cpu_to_le16(UNI_CMD_SDO_AUTO_BA),
++		.len = cpu_to_le16(sizeof(req) - 4),
++		.enable = enable,
++		.trigger = cpu_to_le32(trigger),
++	};
++
++	if (mt7996_has_wa(dev))
++		return -EOPNOTSUPP;
++
++	return mt76_mcu_send_msg(&dev->mt76, MCU_WA_UNI_CMD(SDO), &req,
++				 sizeof(req), false);
++}
++
+ int mt7996_mcu_set_dup_wtbl(struct mt7996_dev *dev)
+ {
+ #define DUP_WTBL_NUM	80
+diff --git a/mt7996/mcu.h b/mt7996/mcu.h
+index 922fec1..a9dabfa 100644
+--- a/mt7996/mcu.h
++++ b/mt7996/mcu.h
+@@ -1071,6 +1071,7 @@ enum {
+ enum {
+ 	UNI_CMD_SDO_SET = 1,
+ 	UNI_CMD_SDO_QUERY,
++	UNI_CMD_SDO_AUTO_BA,
+ 	UNI_CMD_SDO_CP_MODE = 6,
+ };
+ 
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index 0a8dfa7..536a56d 100644
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -1008,6 +1008,7 @@ int mt7996_mcu_wtbl_update_hdr_trans(struct mt7996_dev *dev,
+ int mt7996_mcu_ps_leave(struct mt7996_dev *dev, struct mt7996_vif_link *link,
+ 			struct mt7996_sta_link *msta_link);
+ int mt7996_mcu_cp_support(struct mt7996_dev *dev, u8 mode);
++int mt7996_mcu_set_sdo_auto_ba(struct mt7996_dev *dev, bool enable, u32 trigger);
+ int mt7996_mcu_set_emlsr_mode(struct mt7996_dev *dev,
+ 			      struct ieee80211_vif *vif,
+ 			      struct ieee80211_sta *sta,
+diff --git a/mt7996/zte_woe.c b/mt7996/zte_woe.c
+index bcb4bff..6a0b9fa 100644
+--- a/mt7996/zte_woe.c
++++ b/mt7996/zte_woe.c
+@@ -56,6 +56,7 @@ MODULE_PARM_DESC(zte_woe_en,
+ #define MT7996_ZTE_WOE_WCID_MAX		1024U
+ #define MT7996_ZTE_WOE_STA_KEEPALIVE	(HZ / 4)
+ #define MT7996_ZTE_WOE_BA_RETRY		(2 * HZ)
++#define MT7996_ZTE_WOE_AUTO_BA		1000U	/* as the stock driver */
+ #define MT7996_ZTE_WOE_RX_WOE_ID	0U
+ #define MT7996_ZTE_WOE_HOST_TOKENS	1024U	/* mt76 token_size */
+ #define MT7996_ZTE_WOE_TOKEN_END	(FIELD_MAX(MT_TXFREE_INFO_MSDU_ID) + 1U)
+@@ -139,6 +140,10 @@ struct mt7996_zte_woe_ctx {
+ 	atomic_t st_hdr_off;
+ 	atomic_t st_hdr_fix;
+ 	atomic_t st_hdr_bad;
++
++	/* SDO events for a TID without BA session, sessions started for them */
++	atomic_t st_ba_event[8];
++	atomic_t st_ba_start[8];
+ };
+ 
+ static inline struct mt7996_zte_woe_ctx *
+@@ -1479,6 +1484,11 @@ static int mt7996_zte_woe_debugfs_show(struct seq_file *s, void *data)
+ 		   atomic_read(&ctx->st_hdr_off),
+ 		   atomic_read(&ctx->st_hdr_fix),
+ 		   atomic_read(&ctx->st_hdr_bad));
++	seq_puts(s, "ba_event/start:");
++	for (i = 0; i < ARRAY_SIZE(ctx->st_ba_event); i++)
++		seq_printf(s, " %u/%u", atomic_read(&ctx->st_ba_event[i]),
++			   atomic_read(&ctx->st_ba_start[i]));
++	seq_putc(s, '\n');
+ 	seq_printf(s, "last ser: didx8=%#x->%#x didx9=%#x->%#x rxdmad_c rd=%d wr=%u\n",
+ 		   ctx->ser_didx[0], ctx->ser_didx_late[0],
+ 		   ctx->ser_didx[1], ctx->ser_didx_late[1],
+@@ -1689,6 +1699,22 @@ static void mt7996_woe_sta_ack_keepalive(struct mt7996_dev *dev,
+ 	spin_unlock_bh(&dev->mt76.rx_lock);
+ }
+ 
++static bool mt7996_woe_start_ba(struct ieee80211_link_sta *link_sta,
++				struct mt76_wcid *wcid, u8 tid)
++{
++	struct mt76_wcid *def_wcid = READ_ONCE(wcid->def_wcid) ?: wcid;
++
++	if (!(link_sta->ht_cap.ht_supported || link_sta->he_cap.has_he) ||
++	    !link_sta->sta->wme ||
++	    test_and_set_bit(tid, &def_wcid->ampdu_state))
++		return false;
++	if (ieee80211_start_tx_ba_session(link_sta->sta, tid, 0)) {
++		clear_bit(tid, &def_wcid->ampdu_state);
++		return false;
++	}
++	return true;
++}
++
+ /*
+  * Called from mt7996_mac_tx_free() for every WOE token of a known station
+  * (RCU read side). WOE frames bypass mt7996_tx_check_aggr(), so start the
+@@ -1720,16 +1746,52 @@ void mt7996_zte_woe_tx_free_sta(struct mt7996_dev *dev,
+ 	mt7996_woe_sta_ack_keepalive(dev, sta, wcid);
+ 
+ 	def_wcid = READ_ONCE(wcid->def_wcid) ?: wcid;
+-	if (!(link_sta->ht_cap.ht_supported || link_sta->he_cap.has_he) ||
+-	    !sta->wme || test_bit(0, &def_wcid->ampdu_state))
++	if (test_bit(0, &def_wcid->ampdu_state))
+ 		return;
+ 	next = READ_ONCE(ctx->ba_next[idx]);
+ 	if (next && time_before(now, next))
+ 		return;
+ 	WRITE_ONCE(ctx->ba_next[idx], (now + MT7996_ZTE_WOE_BA_RETRY) ?: 1UL);
+-	if (!test_and_set_bit(0, &def_wcid->ampdu_state) &&
+-	    ieee80211_start_tx_ba_session(sta, 0, 0))
+-		clear_bit(0, &def_wcid->ampdu_state);
++	mt7996_woe_start_ba(link_sta, wcid, 0);
++}
++
++/*
++ * The SDO saw frames of a TID that has no BA session (RCU read side). For TIDs
++ * other than 0 this is the only trigger: the NPU takes them from the DSCP and
++ * the host never sees such a frame. Idle TIDs get no session, a late one made
++ * a phone end the session of TID 0 on the MT7916.
++ */
++void mt7996_zte_woe_start_tx_ba(struct mt7996_dev *dev, u16 idx, u8 tid)
++{
++	struct mt7996_zte_woe_ctx *ctx = mt7996_woe_ctx(&dev->mt76);
++	struct ieee80211_link_sta *link_sta;
++	struct ieee80211_sta *sta;
++	struct mt76_wcid *wcid;
++
++	if (!ctx || tid >= ARRAY_SIZE(ctx->st_ba_event))
++		return;
++	atomic_inc(&ctx->st_ba_event[tid]);
++	if (idx >= MT7996_ZTE_WOE_WCID_MAX || !test_bit(idx, ctx->sta_valid))
++		return;
++	wcid = mt76_wcid_ptr(dev, idx);
++	sta = wcid_to_sta(wcid);
++	if (!sta || wcid->sta_disabled)
++		return;
++	link_sta = rcu_dereference(sta->link[wcid->link_id]);
++	if (link_sta && mt7996_woe_start_ba(link_sta, wcid, tid))
++		atomic_inc(&ctx->st_ba_start[tid]);
++}
++
++/* After each start of the firmware and each L1 recovery */
++void mt7996_zte_woe_auto_ba(struct mt7996_dev *dev)
++{
++	int ret;
++
++	if (!mt7996_woe_ctx(&dev->mt76) || mt7996_has_wa(dev))
++		return;
++	ret = mt7996_mcu_set_sdo_auto_ba(dev, true, MT7996_ZTE_WOE_AUTO_BA);
++	if (ret)
++		dev_warn(dev->mt76.dev, "ZTE WOE: no BA trigger (%d)\n", ret);
+ }
+ 
+ /* From sta_statistics: upload-only stations are kept alive by HW activity */
+diff --git a/mt7996/zte_woe.h b/mt7996/zte_woe.h
+index 4de666a..ddbf1c7 100644
+--- a/mt7996/zte_woe.h
++++ b/mt7996/zte_woe.h
+@@ -24,6 +24,8 @@ bool mt7996_zte_woe_tx_free_collect(struct mt7996_dev *dev, u16 token_id);
+ void mt7996_zte_woe_tx_free_sta(struct mt7996_dev *dev,
+ 				struct ieee80211_link_sta *link_sta,
+ 				struct mt76_wcid *wcid);
++void mt7996_zte_woe_start_tx_ba(struct mt7996_dev *dev, u16 idx, u8 tid);
++void mt7996_zte_woe_auto_ba(struct mt7996_dev *dev);
+ void mt7996_zte_woe_refresh_sta_active(struct mt7996_dev *dev,
+ 				       struct ieee80211_sta *sta,
+ 				       struct mt76_wcid *wcid);
+@@ -73,6 +75,9 @@ static inline void
+ mt7996_zte_woe_tx_free_sta(struct mt7996_dev *dev,
+ 			   struct ieee80211_link_sta *link_sta,
+ 			   struct mt76_wcid *wcid) {}
++static inline void mt7996_zte_woe_start_tx_ba(struct mt7996_dev *dev, u16 idx,
++					      u8 tid) {}
++static inline void mt7996_zte_woe_auto_ba(struct mt7996_dev *dev) {}
+ static inline void
+ mt7996_zte_woe_refresh_sta_active(struct mt7996_dev *dev,
+ 				  struct ieee80211_sta *sta,

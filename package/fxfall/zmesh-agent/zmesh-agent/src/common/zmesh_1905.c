@@ -274,25 +274,30 @@ static zmesh_err_t put_ext_tlv(struct zmesh_cmdu_writer *w, zmesh_ext_subtype_t 
 zmesh_err_t zmesh_ext_put_caps(struct zmesh_cmdu_writer *w,
 			       const struct zmesh_ext_caps_msg *caps, uint8_t flags)
 {
-	uint8_t body[7 + 32];
-	size_t blen;
+	uint8_t body[7 + 32 + 1 + 48];
+	size_t blen, flen;
 
 	if (!caps)
 		return ZMESH_ERR_INVAL;
 	blen = strnlen(caps->backend_id, sizeof(caps->backend_id) - 1U);
+	flen = strnlen(caps->fw_ver, sizeof(caps->fw_ver) - 1U);
 	put_be32(body, caps->caps_bitmap);
 	body[4] = caps->role;
 	body[5] = caps->proto_mode;
 	body[6] = (uint8_t)blen;
 	if (blen > 0U)
 		memcpy(body + 7, caps->backend_id, blen);
-	return put_ext_tlv(w, ZMESH_EXT_SUB_CAPS, flags, body, (uint16_t)(7U + blen));
+	body[7U + blen] = (uint8_t)flen;
+	if (flen > 0U)
+		memcpy(body + 8U + blen, caps->fw_ver, flen);
+	return put_ext_tlv(w, ZMESH_EXT_SUB_CAPS, flags, body,
+			   (uint16_t)(8U + blen + flen));
 }
 
 zmesh_err_t zmesh_ext_put_intent(struct zmesh_cmdu_writer *w,
 				 const struct zmesh_intent_ir *intent, uint8_t flags)
 {
-	uint8_t body[12 + 32 + 64];
+	uint8_t body[8 + 33 + 65 + 1 + ZMESH_EXT_MAX_BAND_CREDS * (1 + 33 + 65 + 1)];
 	size_t slen, plen;
 	uint8_t rflags = 0U;
 	size_t off = 0U;
@@ -325,6 +330,29 @@ zmesh_err_t zmesh_ext_put_intent(struct zmesh_cmdu_writer *w,
 	if (plen > 0U) {
 		memcpy(body + off, intent->passphrase, plen);
 		off += plen;
+	}
+	if (intent->n_band_creds > 0U && intent->n_band_creds <= ZMESH_EXT_MAX_BAND_CREDS) {
+		uint8_t bi;
+
+		body[off++] = intent->n_band_creds;
+		for (bi = 0U; bi < intent->n_band_creds; ++bi) {
+			const struct zmesh_intent_band_cred *bc = &intent->band_creds[bi];
+
+			body[off++] = bc->band_bit;
+			slen = strnlen(bc->ssid, 32U);
+			body[off++] = (uint8_t)slen;
+			if (slen > 0U) {
+				memcpy(body + off, bc->ssid, slen);
+				off += slen;
+			}
+			plen = strnlen(bc->passphrase, 64U);
+			body[off++] = (uint8_t)plen;
+			if (plen > 0U) {
+				memcpy(body + off, bc->passphrase, plen);
+				off += plen;
+			}
+			body[off++] = bc->akm_mask;
+		}
 	}
 	return put_ext_tlv(w, ZMESH_EXT_SUB_INTENT_DELTA, flags, body, (uint16_t)off);
 }
@@ -482,7 +510,7 @@ const uint8_t *zmesh_ext_find_sub(const struct zmesh_tlv_index *tlvs,
 zmesh_err_t zmesh_ext_parse_caps(const uint8_t *payload, size_t len,
 				 struct zmesh_ext_caps_msg *out)
 {
-	size_t blen;
+	size_t blen, off;
 
 	if (!payload || !out || len < 7U)
 		return ZMESH_ERR_PARSE;
@@ -493,11 +521,22 @@ zmesh_err_t zmesh_ext_parse_caps(const uint8_t *payload, size_t len,
 	blen             = payload[6];
 	if (7U + blen > len)
 		return ZMESH_ERR_PARSE;
+	off = 7U + blen;
 	if (blen >= sizeof(out->backend_id))
 		blen = sizeof(out->backend_id) - 1U;
 	if (blen > 0U)
 		memcpy(out->backend_id, payload + 7, blen);
 	out->backend_id[blen] = '\0';
+	if (off < len) {
+		size_t flen = payload[off++];
+		if (flen > len - off)
+			flen = len - off;
+		if (flen >= sizeof(out->fw_ver))
+			flen = sizeof(out->fw_ver) - 1U;
+		if (flen > 0U)
+			memcpy(out->fw_ver, payload + off, flen);
+		out->fw_ver[flen] = '\0';
+	}
 	return ZMESH_OK;
 }
 
@@ -536,6 +575,44 @@ zmesh_err_t zmesh_ext_parse_intent(const uint8_t *payload, size_t len,
 	if (plen > 0U)
 		memcpy(out->passphrase, payload + off, plen);
 	out->passphrase[plen] = '\0';
+	off += plen;
+
+	out->n_band_creds = 0U;
+	if (off < len) {
+		uint8_t n = payload[off++];
+		uint8_t got = 0U;
+
+		if (n >= 1U && n <= ZMESH_EXT_MAX_BAND_CREDS) {
+			while (got < n) {
+				struct zmesh_intent_band_cred *bc = &out->band_creds[got];
+				uint8_t bslen, bpslen;
+
+				if (off + 4U > len)
+					break;
+				bc->band_bit = payload[off++];
+				if (bc->band_bit > 2U)
+					break;
+				bslen = payload[off++];
+				if (bslen > 32U || off + bslen + 2U > len)
+					break;
+				if (bslen > 0U)
+					memcpy(bc->ssid, payload + off, bslen);
+				bc->ssid[bslen] = '\0';
+				off += bslen;
+				bpslen = payload[off++];
+				if (bpslen > 64U || off + bpslen + 1U > len)
+					break;
+				if (bpslen > 0U)
+					memcpy(bc->passphrase, payload + off, bpslen);
+				bc->passphrase[bpslen] = '\0';
+				off += bpslen;
+				bc->akm_mask = payload[off++];
+				got++;
+			}
+			if (got == n)
+				out->n_band_creds = got;
+		}
+	}
 	return ZMESH_OK;
 }
 
@@ -1548,7 +1625,10 @@ zmesh_err_t zmesh_1905_parse_btm_report(const struct zmesh_tlv_index *tlvs,
 
 	if (!tlvs || !out)
 		return ZMESH_ERR_INVAL;
+	/* FG-AC-01: Accept both canonical WFA Multi-AP 0x9C and legacy ZMesh 0x9E */
 	sp = zmesh_tlv_find(tlvs, ZMESH_TLV_STEERING_BTM_RPT);
+	if (!sp)
+		sp = zmesh_tlv_find(tlvs, ZMESH_TLV_LEGACY_BTM_RPT);
 	if (!sp || sp->len < 13U)
 		return ZMESH_ERR_NOENT;
 	memset(out, 0, sizeof(*out));
@@ -2633,4 +2713,1216 @@ zmesh_err_t zmesh_ext_parse_ft_config(const uint8_t *payload, size_t len,
 		out->mdid = 0x5A4DU;
 	out->ft_flags = payload[3];
 	return ZMESH_OK;
+}
+
+/* ---------------- v3.1 M0: ZMesh-Ext 0x0D..0x17 & EasyMesh 0xB5/0xB6 ---------------- */
+
+static bool ext_begin_tlv(struct zmesh_cmdu_writer *w, zmesh_ext_subtype_t sub,
+			  uint8_t flags, size_t *hdr_off_out)
+{
+	if (!w || w->overflow || !hdr_off_out ||
+	    w->len + 3U + ZMESH_EXT_HDR_LEN + 3U > w->cap) {
+		if (w)
+			w->overflow = true;
+		return false;
+	}
+	*hdr_off_out = w->len;
+	w->buf[w->len++] = ZMESH_TLV_VENDOR_SPECIFIC;
+	w->buf[w->len++] = 0U;
+	w->buf[w->len++] = 0U;
+	w->buf[w->len++] = ZMESH_EXT_OUI_0;
+	w->buf[w->len++] = ZMESH_EXT_OUI_1;
+	w->buf[w->len++] = ZMESH_EXT_OUI_2;
+	w->buf[w->len++] = ZMESH_EXT_MAGIC;
+	w->buf[w->len++] = ZMESH_EXT_VERSION;
+	w->buf[w->len++] = (uint8_t)sub;
+	w->buf[w->len++] = flags;
+	return true;
+}
+
+static zmesh_err_t ext_end_tlv(struct zmesh_cmdu_writer *w, size_t hdr_off)
+{
+	size_t vlen;
+
+	if (!w || w->overflow || w->len < hdr_off + 3U + ZMESH_EXT_HDR_LEN ||
+	    w->len + 3U > w->cap) {
+		if (w)
+			w->overflow = true;
+		return ZMESH_ERR_NOSPC;
+	}
+	vlen = w->len - (hdr_off + 3U);
+	if (vlen > 65500U) {
+		w->overflow = true;
+		return ZMESH_ERR_NOSPC;
+	}
+	put_be16(w->buf + hdr_off + 1U, (uint16_t)vlen);
+	return ZMESH_OK;
+}
+
+static bool ext_w_bytes(struct zmesh_cmdu_writer *w, const void *src, size_t n)
+{
+	if (!w || w->overflow || w->len + n + 3U > w->cap) {
+		if (w)
+			w->overflow = true;
+		return false;
+	}
+	if (n > 0U && src)
+		memcpy(w->buf + w->len, src, n);
+	w->len += n;
+	return true;
+}
+
+static bool ext_w_u8(struct zmesh_cmdu_writer *w, uint8_t v)
+{
+	return ext_w_bytes(w, &v, 1U);
+}
+
+static bool ext_w_be16(struct zmesh_cmdu_writer *w, uint16_t v)
+{
+	uint8_t b[2];
+	put_be16(b, v);
+	return ext_w_bytes(w, b, 2U);
+}
+
+static bool ext_w_be32(struct zmesh_cmdu_writer *w, uint32_t v)
+{
+	uint8_t b[4];
+	put_be32(b, v);
+	return ext_w_bytes(w, b, 4U);
+}
+
+static bool ext_w_lstr(struct zmesh_cmdu_writer *w, const char *s, size_t max_len)
+{
+	size_t n = s ? strnlen(s, max_len) : 0U;
+	return ext_w_u8(w, (uint8_t)n) && ext_w_bytes(w, s, n);
+}
+
+static bool ext_r_lstr(const uint8_t *p, size_t len, size_t *off, char *dst, size_t cap)
+{
+	uint8_t n;
+	size_t cpy;
+
+	if (!p || !off || *off >= len || !dst || cap == 0U)
+		return false;
+	n = p[(*off)++];
+	if (*off + n > len)
+		return false;
+	cpy = (n < cap - 1U) ? n : (cap - 1U);
+	if (cpy > 0U)
+		memcpy(dst, p + *off, cpy);
+	dst[cpy] = '\0';
+	*off += n;
+	return true;
+}
+
+zmesh_err_t zmesh_ext_put_radio_ctrl(struct zmesh_cmdu_writer *w,
+				     const struct zmesh_ext_radio_ctrl_msg *msg,
+				     uint8_t flags)
+{
+	size_t hdr;
+
+	if (!w || !msg)
+		return ZMESH_ERR_INVAL;
+	if (!ext_begin_tlv(w, ZMESH_EXT_SUB_RADIO_CTRL, flags, &hdr))
+		return ZMESH_ERR_NOSPC;
+	if (!ext_w_be32(w, msg->tx_id) ||
+	    !ext_w_u8(w, msg->band) ||
+	    !ext_w_u8(w, msg->channel) ||
+	    !ext_w_u8(w, (uint8_t)msg->txpower_dbm) ||
+	    !ext_w_u8(w, msg->disabled ? 1U : 0U) ||
+	    !ext_w_lstr(w, msg->htmode, 15U))
+		return ZMESH_ERR_NOSPC;
+	return ext_end_tlv(w, hdr);
+}
+
+zmesh_err_t zmesh_ext_parse_radio_ctrl(const uint8_t *payload, size_t len,
+				       struct zmesh_ext_radio_ctrl_msg *out)
+{
+	size_t off = 8U;
+
+	if (!payload || !out || len < 9U)
+		return ZMESH_ERR_PARSE;
+	memset(out, 0, sizeof(*out));
+	out->tx_id       = get_be32(payload);
+	out->band        = payload[4];
+	out->channel     = payload[5];
+	out->txpower_dbm = (int8_t)payload[6];
+	out->disabled    = (payload[7] != 0U);
+	if (!ext_r_lstr(payload, len, &off, out->htmode, sizeof(out->htmode)))
+		return ZMESH_ERR_PARSE;
+	return ZMESH_OK;
+}
+
+zmesh_err_t zmesh_ext_put_bsta_cfg(struct zmesh_cmdu_writer *w,
+				   const struct zmesh_ext_bsta_cfg_msg *msg,
+				   uint8_t flags)
+{
+	size_t hdr;
+
+	if (!w || !msg)
+		return ZMESH_ERR_INVAL;
+	if (!ext_begin_tlv(w, ZMESH_EXT_SUB_BSTA_CFG, flags, &hdr))
+		return ZMESH_ERR_NOSPC;
+	if (!ext_w_be32(w, msg->tx_id) ||
+	    !ext_w_u8(w, msg->enable ? 1U : 0U) ||
+	    !ext_w_u8(w, msg->band) ||
+	    !ext_w_u8(w, msg->channel) ||
+	    !ext_w_u8(w, msg->akm_mask) ||
+	    !ext_w_bytes(w, msg->target_bssid, 6U) ||
+	    !ext_w_lstr(w, msg->ssid, 32U) ||
+	    !ext_w_lstr(w, msg->passphrase, 64U))
+		return ZMESH_ERR_NOSPC;
+	return ext_end_tlv(w, hdr);
+}
+
+zmesh_err_t zmesh_ext_parse_bsta_cfg(const uint8_t *payload, size_t len,
+				     struct zmesh_ext_bsta_cfg_msg *out)
+{
+	size_t off = 14U;
+
+	if (!payload || !out || len < 16U)
+		return ZMESH_ERR_PARSE;
+	memset(out, 0, sizeof(*out));
+	out->tx_id    = get_be32(payload);
+	out->enable   = (payload[4] != 0U);
+	out->band     = payload[5];
+	out->channel  = payload[6];
+	out->akm_mask = payload[7];
+	memcpy(out->target_bssid, payload + 8U, 6U);
+	if (!ext_r_lstr(payload, len, &off, out->ssid, sizeof(out->ssid)) ||
+	    !ext_r_lstr(payload, len, &off, out->passphrase, sizeof(out->passphrase)))
+		return ZMESH_ERR_PARSE;
+	return ZMESH_OK;
+}
+
+zmesh_err_t zmesh_ext_put_led_ctrl_v2(struct zmesh_cmdu_writer *w,
+				      const struct zmesh_ext_led_ctrl_msg *msg,
+				      uint8_t flags)
+{
+	uint8_t body[3];
+
+	if (!w || !msg)
+		return ZMESH_ERR_INVAL;
+	body[0] = msg->mode;
+	put_be16(body + 1U, msg->duration_sec);
+	return put_ext_tlv(w, ZMESH_EXT_SUB_LED_CTRL_V2, flags, body, 3U);
+}
+
+zmesh_err_t zmesh_ext_parse_led_ctrl_v2(const uint8_t *payload, size_t len,
+					struct zmesh_ext_led_ctrl_msg *out)
+{
+	if (!payload || !out || len < 3U)
+		return ZMESH_ERR_PARSE;
+	out->mode         = payload[0];
+	out->duration_sec = get_be16(payload + 1U);
+	return ZMESH_OK;
+}
+
+zmesh_err_t zmesh_ext_put_node_ctrl(struct zmesh_cmdu_writer *w,
+				    const struct zmesh_ext_node_ctrl_msg *msg,
+				    uint8_t flags)
+{
+	size_t hdr;
+
+	if (!w || !msg)
+		return ZMESH_ERR_INVAL;
+	if (!ext_begin_tlv(w, ZMESH_EXT_SUB_NODE_CTRL, flags, &hdr))
+		return ZMESH_ERR_NOSPC;
+	if (!ext_w_be32(w, msg->tx_id) ||
+	    !ext_w_u8(w, msg->cmd) ||
+	    !ext_w_be16(w, msg->deadman_sec) ||
+	    !ext_w_lstr(w, msg->arg1, 95U) ||
+	    !ext_w_lstr(w, msg->arg2, 64U))
+		return ZMESH_ERR_NOSPC;
+	return ext_end_tlv(w, hdr);
+}
+
+zmesh_err_t zmesh_ext_parse_node_ctrl(const uint8_t *payload, size_t len,
+				      struct zmesh_ext_node_ctrl_msg *out)
+{
+	size_t off = 7U;
+
+	if (!payload || !out || len < 9U)
+		return ZMESH_ERR_PARSE;
+	memset(out, 0, sizeof(*out));
+	out->tx_id       = get_be32(payload);
+	out->cmd         = payload[4];
+	out->deadman_sec = get_be16(payload + 5U);
+	if (!ext_r_lstr(payload, len, &off, out->arg1, sizeof(out->arg1)) ||
+	    !ext_r_lstr(payload, len, &off, out->arg2, sizeof(out->arg2)))
+		return ZMESH_ERR_PARSE;
+	return ZMESH_OK;
+}
+
+zmesh_err_t zmesh_ext_put_node_telem(struct zmesh_cmdu_writer *w,
+				     const struct zmesh_ext_node_telem_msg *msg,
+				     uint8_t flags)
+{
+	size_t hdr;
+	uint8_t bflags = 0U;
+
+	if (!w || !msg)
+		return ZMESH_ERR_INVAL;
+	if (!ext_begin_tlv(w, ZMESH_EXT_SUB_NODE_TELEM, flags, &hdr))
+		return ZMESH_ERR_NOSPC;
+	if (msg->wan_bridged)
+		bflags |= 0x01U;
+	if (msg->bsta_connected)
+		bflags |= 0x02U;
+	if (!ext_w_be16(w, msg->cpu_load_permille) ||
+	    !ext_w_be32(w, msg->mem_total_kb) ||
+	    !ext_w_be32(w, msg->mem_avail_kb) ||
+	    !ext_w_be32(w, (uint32_t)msg->temp_mc) ||
+	    !ext_w_be32(w, msg->uptime_sec) ||
+	    !ext_w_u8(w, (uint8_t)msg->led_state) ||
+	    !ext_w_u8(w, bflags) ||
+	    !ext_w_u8(w, (uint8_t)msg->bsta_rssi_dbm) ||
+	    !ext_w_be16(w, msg->caps_mask) ||
+	    !ext_w_lstr(w, msg->fw_ver, 31U) ||
+	    !ext_w_lstr(w, msg->hw_ver, 23U) ||
+	    !ext_w_lstr(w, msg->mgmt_ipv4, 15U) ||
+	    !ext_w_lstr(w, msg->platform, 23U))
+		return ZMESH_ERR_NOSPC;
+	return ext_end_tlv(w, hdr);
+}
+
+zmesh_err_t zmesh_ext_parse_node_telem(const uint8_t *payload, size_t len,
+				       struct zmesh_ext_node_telem_msg *out)
+{
+	size_t off = 23U;
+
+	if (!payload || !out || len < 27U)
+		return ZMESH_ERR_PARSE;
+	memset(out, 0, sizeof(*out));
+	out->cpu_load_permille = get_be16(payload);
+	out->mem_total_kb      = get_be32(payload + 2U);
+	out->mem_avail_kb      = get_be32(payload + 6U);
+	out->temp_mc           = (int32_t)get_be32(payload + 10U);
+	out->uptime_sec        = get_be32(payload + 14U);
+	out->led_state         = (int8_t)payload[18];
+	out->wan_bridged       = (payload[19] & 0x01U) != 0U;
+	out->bsta_connected    = (payload[19] & 0x02U) != 0U;
+	out->bsta_rssi_dbm     = (int8_t)payload[20];
+	out->caps_mask         = get_be16(payload + 21U);
+	if (!ext_r_lstr(payload, len, &off, out->fw_ver, sizeof(out->fw_ver)) ||
+	    !ext_r_lstr(payload, len, &off, out->hw_ver, sizeof(out->hw_ver)) ||
+	    !ext_r_lstr(payload, len, &off, out->mgmt_ipv4, sizeof(out->mgmt_ipv4)) ||
+	    !ext_r_lstr(payload, len, &off, out->platform, sizeof(out->platform)))
+		return ZMESH_ERR_PARSE;
+	return ZMESH_OK;
+}
+
+zmesh_err_t zmesh_ext_put_ac_vap_plan(struct zmesh_cmdu_writer *w,
+				      const struct zmesh_ext_ac_vap_plan_msg *msg,
+				      uint8_t flags)
+{
+	size_t hdr;
+	uint8_t cnt, i;
+
+	if (!w || !msg)
+		return ZMESH_ERR_INVAL;
+	cnt = (msg->vap_count > ZMESH_WIRE_MAX_AC_VAPS) ?
+	      (uint8_t)ZMESH_WIRE_MAX_AC_VAPS : msg->vap_count;
+	if (!ext_begin_tlv(w, ZMESH_EXT_SUB_AC_VAP_PLAN, flags, &hdr))
+		return ZMESH_ERR_NOSPC;
+	if (!ext_w_be32(w, msg->tx_id) ||
+	    !ext_w_be32(w, msg->cfg_rev) ||
+	    !ext_w_be16(w, msg->primary_vid) ||
+	    !ext_w_u8(w, cnt))
+		return ZMESH_ERR_NOSPC;
+	for (i = 0U; i < cnt; ++i) {
+		const struct zmesh_wire_ac_vap *v = &msg->vaps[i];
+		if (!ext_w_u8(w, v->slot_idx) ||
+		    !ext_w_u8(w, v->band_mask) ||
+		    !ext_w_u8(w, v->akm_mask) ||
+		    !ext_w_u8(w, v->vap_flags) ||
+		    !ext_w_be16(w, v->vlan_id) ||
+		    !ext_w_be16(w, v->mdid) ||
+		    !ext_w_u8(w, v->max_sta) ||
+		    !ext_w_be32(w, v->rate_ul_kbps) ||
+		    !ext_w_be32(w, v->rate_dl_kbps) ||
+		    !ext_w_lstr(w, v->ssid, 32U) ||
+		    !ext_w_lstr(w, v->passphrase, 64U))
+			return ZMESH_ERR_NOSPC;
+	}
+	return ext_end_tlv(w, hdr);
+}
+
+zmesh_err_t zmesh_ext_parse_ac_vap_plan(const uint8_t *payload, size_t len,
+					struct zmesh_ext_ac_vap_plan_msg *out)
+{
+	size_t off = 11U;
+	uint8_t cnt, i;
+
+	if (!payload || !out || len < 11U)
+		return ZMESH_ERR_PARSE;
+	memset(out, 0, sizeof(*out));
+	out->tx_id       = get_be32(payload);
+	out->cfg_rev     = get_be32(payload + 4U);
+	out->primary_vid = get_be16(payload + 8U);
+	cnt              = payload[10];
+	if (cnt > ZMESH_WIRE_MAX_AC_VAPS)
+		return ZMESH_ERR_PARSE;
+	for (i = 0U; i < cnt; ++i) {
+		struct zmesh_wire_ac_vap *v = &out->vaps[i];
+		if (off + 17U > len)
+			return ZMESH_ERR_PARSE;
+		v->slot_idx     = payload[off];
+		v->band_mask    = payload[off + 1U];
+		v->akm_mask     = payload[off + 2U];
+		v->vap_flags    = payload[off + 3U];
+		v->vlan_id      = get_be16(payload + off + 4U);
+		v->mdid         = get_be16(payload + off + 6U);
+		v->max_sta      = payload[off + 8U];
+		v->rate_ul_kbps = get_be32(payload + off + 9U);
+		v->rate_dl_kbps = get_be32(payload + off + 13U);
+		off += 17U;
+		if (!ext_r_lstr(payload, len, &off, v->ssid, sizeof(v->ssid)) ||
+		    !ext_r_lstr(payload, len, &off, v->passphrase, sizeof(v->passphrase)))
+			return ZMESH_ERR_PARSE;
+	}
+	out->vap_count = cnt;
+	return ZMESH_OK;
+}
+
+zmesh_err_t zmesh_ext_put_ac_port_vlan(struct zmesh_cmdu_writer *w,
+				       const struct zmesh_ext_ac_port_vlan_msg *msg,
+				       uint8_t flags)
+{
+	size_t hdr;
+	uint8_t cnt, i;
+
+	if (!w || !msg)
+		return ZMESH_ERR_INVAL;
+	cnt = (msg->port_count > ZMESH_WIRE_MAX_AC_PORTS) ?
+	      (uint8_t)ZMESH_WIRE_MAX_AC_PORTS : msg->port_count;
+	if (!ext_begin_tlv(w, ZMESH_EXT_SUB_AC_PORT_VLAN, flags, &hdr))
+		return ZMESH_ERR_NOSPC;
+	if (!ext_w_be32(w, msg->tx_id) ||
+	    !ext_w_be16(w, msg->mgmt_vid) ||
+	    !ext_w_u8(w, cnt))
+		return ZMESH_ERR_NOSPC;
+	for (i = 0U; i < cnt; ++i) {
+		const struct zmesh_wire_ac_port_vlan *p = &msg->ports[i];
+		uint8_t tc = (p->tagged_count > 8U) ? 8U : p->tagged_count;
+		uint8_t k;
+		if (!ext_w_u8(w, p->port_slot) ||
+		    !ext_w_u8(w, p->mode) ||
+		    !ext_w_be16(w, p->pvid) ||
+		    !ext_w_u8(w, p->poe_admin) ||
+		    !ext_w_u8(w, tc))
+			return ZMESH_ERR_NOSPC;
+		for (k = 0U; k < tc; ++k) {
+			if (!ext_w_be16(w, p->tagged_vids[k]))
+				return ZMESH_ERR_NOSPC;
+		}
+		if (!ext_w_lstr(w, p->ifname, 15U))
+			return ZMESH_ERR_NOSPC;
+	}
+	return ext_end_tlv(w, hdr);
+}
+
+zmesh_err_t zmesh_ext_parse_ac_port_vlan(const uint8_t *payload, size_t len,
+					 struct zmesh_ext_ac_port_vlan_msg *out)
+{
+	size_t off = 7U;
+	uint8_t cnt, i;
+
+	if (!payload || !out || len < 7U)
+		return ZMESH_ERR_PARSE;
+	memset(out, 0, sizeof(*out));
+	out->tx_id    = get_be32(payload);
+	out->mgmt_vid = get_be16(payload + 4U);
+	cnt           = payload[6];
+	if (cnt > ZMESH_WIRE_MAX_AC_PORTS)
+		return ZMESH_ERR_PARSE;
+	for (i = 0U; i < cnt; ++i) {
+		struct zmesh_wire_ac_port_vlan *p = &out->ports[i];
+		uint8_t tc, k;
+		if (off + 6U > len)
+			return ZMESH_ERR_PARSE;
+		p->port_slot = payload[off];
+		p->mode      = payload[off + 1U];
+		p->pvid      = get_be16(payload + off + 2U);
+		p->poe_admin = payload[off + 4U];
+		tc           = payload[off + 5U];
+		off += 6U;
+		if (tc > 8U || off + (size_t)tc * 2U > len)
+			return ZMESH_ERR_PARSE;
+		p->tagged_count = tc;
+		for (k = 0U; k < tc; ++k) {
+			p->tagged_vids[k] = get_be16(payload + off);
+			off += 2U;
+		}
+		if (!ext_r_lstr(payload, len, &off, p->ifname, sizeof(p->ifname)))
+			return ZMESH_ERR_PARSE;
+	}
+	out->port_count = cnt;
+	return ZMESH_OK;
+}
+
+zmesh_err_t zmesh_ext_put_ac_qos_limit(struct zmesh_cmdu_writer *w,
+				       const struct zmesh_ext_ac_qos_limit_msg *msg,
+				       uint8_t flags)
+{
+	size_t hdr;
+
+	if (!w || !msg)
+		return ZMESH_ERR_INVAL;
+	if (!ext_begin_tlv(w, ZMESH_EXT_SUB_AC_QOS_LIMIT, flags, &hdr))
+		return ZMESH_ERR_NOSPC;
+	if (!ext_w_be32(w, msg->tx_id) ||
+	    !ext_w_u8(w, msg->scope) ||
+	    !ext_w_u8(w, msg->vap_slot) ||
+	    !ext_w_bytes(w, msg->sta_mac, 6U) ||
+	    !ext_w_be32(w, msg->ul_kbps) ||
+	    !ext_w_be32(w, msg->dl_kbps))
+		return ZMESH_ERR_NOSPC;
+	return ext_end_tlv(w, hdr);
+}
+
+zmesh_err_t zmesh_ext_parse_ac_qos_limit(const uint8_t *payload, size_t len,
+					 struct zmesh_ext_ac_qos_limit_msg *out)
+{
+	if (!payload || !out || len < 20U)
+		return ZMESH_ERR_PARSE;
+	memset(out, 0, sizeof(*out));
+	out->tx_id    = get_be32(payload);
+	out->scope    = payload[4];
+	out->vap_slot = payload[5];
+	memcpy(out->sta_mac, payload + 6U, 6U);
+	out->ul_kbps  = get_be32(payload + 12U);
+	out->dl_kbps  = get_be32(payload + 16U);
+	return ZMESH_OK;
+}
+
+zmesh_err_t zmesh_ext_put_ac_wids_report(struct zmesh_cmdu_writer *w,
+					 const struct zmesh_ext_ac_wids_report_msg *msg,
+					 uint8_t flags)
+{
+	size_t hdr;
+	uint8_t cnt, i;
+
+	if (!w || !msg)
+		return ZMESH_ERR_INVAL;
+	cnt = (msg->item_count > ZMESH_WIRE_MAX_WIDS_ITEMS) ?
+	      (uint8_t)ZMESH_WIRE_MAX_WIDS_ITEMS : msg->item_count;
+	if (!ext_begin_tlv(w, ZMESH_EXT_SUB_AC_WIDS_REPORT, flags, &hdr))
+		return ZMESH_ERR_NOSPC;
+	if (!ext_w_u8(w, cnt))
+		return ZMESH_ERR_NOSPC;
+	for (i = 0U; i < cnt; ++i) {
+		const struct zmesh_wire_wids_item *it = &msg->items[i];
+		if (!ext_w_bytes(w, it->bssid, 6U) ||
+		    !ext_w_u8(w, it->channel) ||
+		    !ext_w_u8(w, (uint8_t)it->rssi_dbm) ||
+		    !ext_w_u8(w, it->kind) ||
+		    !ext_w_lstr(w, it->ssid, 32U))
+			return ZMESH_ERR_NOSPC;
+	}
+	return ext_end_tlv(w, hdr);
+}
+
+zmesh_err_t zmesh_ext_parse_ac_wids_report(const uint8_t *payload, size_t len,
+					   struct zmesh_ext_ac_wids_report_msg *out)
+{
+	size_t off = 1U;
+	uint8_t cnt, i;
+
+	if (!payload || !out || len < 1U)
+		return ZMESH_ERR_PARSE;
+	memset(out, 0, sizeof(*out));
+	cnt = payload[0];
+	if (cnt > ZMESH_WIRE_MAX_WIDS_ITEMS)
+		return ZMESH_ERR_PARSE;
+	for (i = 0U; i < cnt; ++i) {
+		struct zmesh_wire_wids_item *it = &out->items[i];
+		if (off + 9U > len)
+			return ZMESH_ERR_PARSE;
+		memcpy(it->bssid, payload + off, 6U);
+		it->channel  = payload[off + 6U];
+		it->rssi_dbm = (int8_t)payload[off + 7U];
+		it->kind     = payload[off + 8U];
+		off += 9U;
+		if (!ext_r_lstr(payload, len, &off, it->ssid, sizeof(it->ssid)))
+			return ZMESH_ERR_PARSE;
+	}
+	out->item_count = cnt;
+	return ZMESH_OK;
+}
+
+/*
+ * FG-AC-05: WFA Multi-AP R2 §17.2.48 Default 802.1Q Settings TLV (0xB5) &
+ *           §17.2.49 Traffic Separation Policy TLV (0xB6) mandatory pair.
+ */
+zmesh_err_t zmesh_1905_append_traffic_sep_tlvs(struct zmesh_cmdu_writer *w,
+					       uint16_t primary_vid,
+					       uint8_t default_pcp,
+					       const struct zmesh_1905_tsep_ssid *ssids,
+					       size_t ssid_count)
+{
+	uint8_t def_q[3];
+	size_t hdr_off, i;
+	uint8_t written = 0U;
+
+	if (!w || primary_vid < 1U || primary_vid > 4094U ||
+	    (ssid_count > 0U && !ssids))
+		return ZMESH_ERR_INVAL;
+
+	put_be16(def_q, primary_vid);
+	def_q[2] = (uint8_t)((default_pcp & 0x07U) << 5);
+	if (zmesh_cmdu_put_tlv(w, ZMESH_TLV_DEFAULT_8021Q_SETTINGS, def_q, 3U) != ZMESH_OK)
+		return ZMESH_ERR_NOSPC;
+
+	if (w->overflow || w->len + 3U + 1U + 3U > w->cap) {
+		w->overflow = true;
+		return ZMESH_ERR_NOSPC;
+	}
+	hdr_off = w->len;
+	w->buf[w->len++] = ZMESH_TLV_TRAFFIC_SEP_POLICY;
+	w->buf[w->len++] = 0U;
+	w->buf[w->len++] = 0U;
+	w->buf[w->len++] = 0U;
+
+	for (i = 0U; i < ssid_count && written < ZMESH_WIRE_MAX_TSEP_SSIDS; ++i) {
+		size_t slen = strnlen(ssids[i].ssid, 32U);
+		if (slen == 0U || ssids[i].vlan_id > 4094U)
+			continue;
+		if (!ext_w_u8(w, (uint8_t)slen) ||
+		    !ext_w_bytes(w, ssids[i].ssid, slen) ||
+		    !ext_w_be16(w, ssids[i].vlan_id))
+			return ZMESH_ERR_NOSPC;
+		written++;
+	}
+	w->buf[hdr_off + 3U] = written;
+	put_be16(w->buf + hdr_off + 1U, (uint16_t)(w->len - (hdr_off + 3U)));
+	return ZMESH_OK;
+}
+
+zmesh_err_t zmesh_1905_parse_traffic_sep_tlvs(const struct zmesh_tlv_index *tlvs,
+					      uint16_t *primary_vid_out,
+					      uint8_t *default_pcp_out,
+					      struct zmesh_1905_tsep_ssid *ssids_out,
+					      size_t max_ssids,
+					      size_t *count_out)
+{
+	const struct zmesh_tlv_span *sp_q, *sp_t;
+	uint16_t pvid;
+	size_t off = 1U, out_n = 0U;
+	uint8_t cnt, i;
+
+	if (count_out)
+		*count_out = 0U;
+	if (!tlvs || !primary_vid_out)
+		return ZMESH_ERR_INVAL;
+	sp_q = zmesh_tlv_find(tlvs, ZMESH_TLV_DEFAULT_8021Q_SETTINGS);
+	sp_t = zmesh_tlv_find(tlvs, ZMESH_TLV_TRAFFIC_SEP_POLICY);
+	if (!sp_q || sp_q->len < 3U)
+		return sp_t ? ZMESH_ERR_PARSE : ZMESH_ERR_NOENT;
+	pvid = (uint16_t)(get_be16(sp_q->val) & 0x0FFFU);
+	if (pvid < 1U || pvid > 4094U)
+		return ZMESH_ERR_PARSE;
+	*primary_vid_out = pvid;
+	if (default_pcp_out)
+		*default_pcp_out = (uint8_t)((sp_q->val[2] >> 5) & 0x07U);
+	if (!sp_t)
+		return ZMESH_OK;
+	if (sp_t->len < 1U)
+		return ZMESH_ERR_PARSE;
+	cnt = sp_t->val[0];
+	for (i = 0U; i < cnt; ++i) {
+		uint8_t slen;
+		uint16_t vid;
+		if (off >= sp_t->len)
+			return ZMESH_ERR_PARSE;
+		slen = sp_t->val[off++];
+		if (slen == 0U || slen > 32U || off + slen + 2U > sp_t->len)
+			return ZMESH_ERR_PARSE;
+		vid = (uint16_t)(get_be16(sp_t->val + off + slen) & 0x0FFFU);
+		if (vid > 4094U)
+			return ZMESH_ERR_PARSE;
+		if (ssids_out && out_n < max_ssids) {
+			memset(&ssids_out[out_n], 0, sizeof(ssids_out[out_n]));
+			memcpy(ssids_out[out_n].ssid, sp_t->val + off, slen);
+			ssids_out[out_n].ssid[slen] = '\0';
+			ssids_out[out_n].vlan_id = vid;
+			out_n++;
+		}
+		off += (size_t)slen + 2U;
+	}
+	if (count_out)
+		*count_out = out_n;
+	return ZMESH_OK;
+}
+zmesh_err_t zmesh_ext_put_led_ctrl(struct zmesh_cmdu_writer *w, uint8_t mode,
+				   uint16_t seconds, uint8_t flags)
+{
+	uint8_t body[3];
+
+	body[0] = mode;
+	put_be16(body + 1, seconds);
+	return put_ext_tlv(w, ZMESH_EXT_SUB_LED_CTRL, flags, body, (uint16_t)sizeof(body));
+}
+
+zmesh_err_t zmesh_ext_put_node_reboot(struct zmesh_cmdu_writer *w, uint8_t delay_sec,
+				      uint8_t flags)
+{
+	uint8_t body[1];
+
+	body[0] = delay_sec;
+	return put_ext_tlv(w, ZMESH_EXT_SUB_NODE_REBOOT, flags, body, 1U);
+}
+
+zmesh_err_t zmesh_ext_put_fw_upgrade(struct zmesh_cmdu_writer *w, uint8_t keep_cfg,
+				     uint32_t size, const uint8_t sha256[32],
+				     const char *url, uint8_t flags)
+{
+	uint8_t body[38 + 192];
+	size_t ulen;
+
+	if (!url || !sha256)
+		return ZMESH_ERR_INVAL;
+	ulen = strnlen(url, 191U);
+	body[0] = keep_cfg ? 1U : 0U;
+	put_be32(body + 1, size);
+	memcpy(body + 5, sha256, 32U);
+	body[37] = (uint8_t)ulen;
+	if (ulen > 0U)
+		memcpy(body + 38, url, ulen);
+	return put_ext_tlv(w, ZMESH_EXT_SUB_FW_UPGRADE, flags, body,
+			   (uint16_t)(38U + ulen));
+}
+
+zmesh_err_t zmesh_ext_put_fw_status(struct zmesh_cmdu_writer *w, uint8_t stage,
+				    uint8_t err_code, const char *msg, uint8_t flags)
+{
+	uint8_t body[3 + 96];
+	size_t mlen = msg ? strnlen(msg, 95U) : 0U;
+
+	body[0] = stage;
+	body[1] = err_code;
+	body[2] = (uint8_t)mlen;
+	if (mlen > 0U)
+		memcpy(body + 3, msg, mlen);
+	return put_ext_tlv(w, ZMESH_EXT_SUB_FW_STATUS, flags, body,
+			   (uint16_t)(3U + mlen));
+}
+
+bool zmesh_ext_parse_led_ctrl(const uint8_t *payload, size_t len,
+			      uint8_t *mode_out, uint16_t *seconds_out)
+{
+	if (!payload || len < 3U)
+		return false;
+	if (mode_out)
+		*mode_out = payload[0];
+	if (seconds_out)
+		*seconds_out = (uint16_t)(((uint16_t)payload[1] << 8) | payload[2]);
+	return true;
+}
+
+bool zmesh_ext_parse_node_reboot(const uint8_t *payload, size_t len,
+				 uint8_t *delay_out)
+{
+	if (!payload || len < 1U)
+		return false;
+	if (delay_out)
+		*delay_out = payload[0];
+	return true;
+}
+
+zmesh_err_t zmesh_ext_parse_fw_upgrade(const uint8_t *payload, size_t len,
+				       uint8_t *keep_out, uint32_t *size_out,
+				       uint8_t sha_out[32], char *url_out, size_t url_cap)
+{
+	size_t ulen;
+
+	if (!payload || len < 38U)
+		return ZMESH_ERR_PARSE;
+	ulen = payload[37];
+	if (ulen > len - 38U || ulen >= url_cap)
+		return ZMESH_ERR_NOSPC;
+	if (keep_out)
+		*keep_out = payload[0] ? 1U : 0U;
+	if (size_out)
+		*size_out = get_be32(payload + 1);
+	if (sha_out)
+		memcpy(sha_out, payload + 5, 32U);
+	if (url_out) {
+		if (ulen > 0U)
+			memcpy(url_out, payload + 38, ulen);
+		url_out[ulen] = '\0';
+	}
+	return ZMESH_OK;
+}
+
+bool zmesh_ext_parse_fw_status(const uint8_t *payload, size_t len,
+			       uint8_t *stage_out, uint8_t *err_out,
+			       char *msg_out, size_t msg_cap)
+{
+	size_t mlen;
+
+	if (!payload || len < 3U)
+		return false;
+	mlen = payload[2];
+	if (mlen > len - 3U)
+		mlen = len - 3U;
+	if (stage_out)
+		*stage_out = payload[0];
+	if (err_out)
+		*err_out = payload[1];
+	if (msg_out && msg_cap > 0U) {
+		if (mlen >= msg_cap)
+			mlen = msg_cap - 1U;
+		if (mlen > 0U)
+			memcpy(msg_out, payload + 3, mlen);
+		msg_out[mlen] = '\0';
+	}
+	return true;
+}
+
+void zmesh_read_os_version(char *out, size_t out_sz)
+{
+	FILE *fp;
+	char line[192];
+	char id[48] = "", rel[48] = "", rev[48] = "";
+
+	if (!out || out_sz == 0U)
+		return;
+	out[0] = '\0';
+	fp = fopen("/usr/share/xiaoqiang/xiaoqiang_version", "r");
+	if (fp) {
+		while (fgets(line, sizeof(line), fp)) {
+			char *p = line + strspn(line, " \t");
+			char *q;
+			size_t n;
+			if (strncmp(p, "option ROM", 10U) != 0)
+				continue;
+			p += 10U;
+			if (*p != ' ' && *p != '\t')
+				continue;
+			p += strspn(p, " \t");
+			p[strcspn(p, "\r\n")] = '\0';
+			if (p[0] == '\'' || p[0] == '"') {
+				q = p + 1;
+				n = strlen(q);
+				if (n > 0U && (q[n - 1U] == '\'' || q[n - 1U] == '"'))
+					q[n - 1U] = '\0';
+				p = q;
+			}
+			if (p[0]) {
+				(void)snprintf(out, out_sz, "MiWiFi %s", p);
+				fclose(fp);
+				return;
+			}
+		}
+		fclose(fp);
+	}
+	fp = fopen("/etc/openwrt_release", "r");
+	if (fp) {
+		while (fgets(line, sizeof(line), fp)) {
+			char *p, *q;
+			size_t n;
+			p = strchr(line, '=');
+			if (!p)
+				continue;
+			*p++ = '\0';
+			p[strcspn(p, "\r\n")] = '\0';
+			if (p[0] == '\'' || p[0] == '"') {
+				q = p + 1;
+				n = strlen(q);
+				if (n > 0U && (q[n - 1U] == '\'' || q[n - 1U] == '"'))
+					q[n - 1U] = '\0';
+				p = q;
+			}
+			if (strcmp(line, "DISTRIB_DESCRIPTION") == 0) {
+				(void)snprintf(out, out_sz, "%s", p);
+				fclose(fp);
+				return;
+			} else if (strcmp(line, "DISTRIB_ID") == 0) {
+				(void)snprintf(id, sizeof(id), "%s", p);
+			} else if (strcmp(line, "DISTRIB_RELEASE") == 0) {
+				(void)snprintf(rel, sizeof(rel), "%s", p);
+			} else if (strcmp(line, "DISTRIB_REVISION") == 0) {
+				(void)snprintf(rev, sizeof(rev), "%s", p);
+			}
+		}
+		fclose(fp);
+	}
+	if (id[0] || rel[0] || rev[0]) {
+		(void)snprintf(out, out_sz, "%s %s %s", id, rel, rev);
+		return;
+	}
+	fp = fopen("/etc/openwrt_version", "r");
+	if (fp) {
+		if (fgets(line, sizeof(line), fp)) {
+			line[strcspn(line, "\r\n")] = '\0';
+			(void)snprintf(out, out_sz, "%s", line);
+		}
+		fclose(fp);
+	}
+}
+
+zmesh_err_t zmesh_ext_put_radio_cfg(struct zmesh_cmdu_writer *w,
+				    const struct zmesh_ext_radio_cfg_msg *msg,
+				    uint8_t flags)
+{
+	uint8_t body[4 + 16 + 2];
+	uint16_t hlen;
+	size_t off;
+
+	if (!w || !msg)
+		return ZMESH_ERR_INVAL;
+	if (msg->htmode_len > 15U)
+		return ZMESH_ERR_INVAL;
+	body[0] = msg->band_bit;
+	body[1] = msg->mask;
+	body[2] = msg->channel;
+	body[3] = msg->htmode_len;
+	hlen = msg->htmode_len;
+	if (hlen > 0U)
+		memcpy(body + 4, msg->htmode, hlen);
+	off = 4U + (size_t)hlen;
+	if (msg->mask & ZMESH_EXT_RCFG_HAS_POWER)
+		body[off++] = msg->power_dbm;
+	if (msg->mask & ZMESH_EXT_RCFG_HAS_DISABLED)
+		body[off++] = msg->disabled;
+	return put_ext_tlv(w, ZMESH_EXT_SUB_RADIO_CFG, flags, body,
+			   (uint16_t)off);
+}
+
+zmesh_err_t zmesh_ext_parse_radio_cfg(const uint8_t *payload, size_t len,
+				      struct zmesh_ext_radio_cfg_msg *out)
+{
+	uint16_t hlen;
+	size_t off;
+
+	if (!payload || !out || len < 4U)
+		return ZMESH_ERR_PARSE;
+	hlen = payload[3];
+	if (hlen > 15U || 4U + (size_t)hlen > len)
+		return ZMESH_ERR_PARSE;
+	memset(out, 0, sizeof(*out));
+	out->band_bit   = payload[0];
+	out->mask       = payload[1];
+	out->channel    = payload[2];
+	out->htmode_len = (uint8_t)hlen;
+	if (hlen > 0U)
+		memcpy(out->htmode, payload + 4, hlen);
+	out->htmode[hlen] = '\0';
+	off = 4U + (size_t)hlen;
+	if ((out->mask & ZMESH_EXT_RCFG_HAS_POWER) && off < len)
+		out->power_dbm = payload[off++];
+	if ((out->mask & ZMESH_EXT_RCFG_HAS_DISABLED) && off < len)
+		out->disabled = payload[off];
+	return ZMESH_OK;
+}
+
+
+/*
+ * ZMesh-Ext SubType 0x12 (ZMESH_EXT_SUB_BEACON_REQ)
+ *   body: sta_mac(6) + src_bssid(6) + op_class(1) + channel(1) + ssid_len(1) + ssid
+ */
+zmesh_err_t zmesh_ext_put_beacon_req(struct zmesh_cmdu_writer *w,
+				     const struct zmesh_beacon_req_ir *req,
+				     uint8_t flags)
+{
+	uint8_t body[15 + 32];
+	size_t slen;
+
+	if (!w || !req || zmesh_mac_is_zero(req->sta_mac))
+		return ZMESH_ERR_INVAL;
+	slen = strnlen(req->ssid, 32U);
+	memcpy(body, req->sta_mac, 6U);
+	memcpy(body + 6U, req->src_bssid, 6U);
+	body[12] = req->op_class;
+	body[13] = req->channel;
+	body[14] = (uint8_t)slen;
+	if (slen > 0U)
+		memcpy(body + 15U, req->ssid, slen);
+	return put_ext_tlv(w, ZMESH_EXT_SUB_BEACON_REQ, flags, body,
+			   (uint16_t)(15U + slen));
+}
+
+zmesh_err_t zmesh_ext_parse_beacon_req(const uint8_t *payload, size_t len,
+				       struct zmesh_beacon_req_ir *out)
+{
+	size_t slen;
+
+	if (!payload || !out || len < 15U)
+		return ZMESH_ERR_PARSE;
+	slen = payload[14];
+	if (slen > 32U || 15U + slen > len)
+		return ZMESH_ERR_PARSE;
+	memset(out, 0, sizeof(*out));
+	memcpy(out->sta_mac, payload, 6U);
+	memcpy(out->src_bssid, payload + 6U, 6U);
+	out->op_class = payload[12];
+	out->channel  = payload[13];
+	if (slen > 0U)
+		memcpy(out->ssid, payload + 15U, slen);
+	out->ssid[slen] = '\0';
+	return ZMESH_OK;
+}
+
+/*
+ * ZMesh-Ext SubType 0x13 (ZMESH_EXT_SUB_BEACON_REP)
+ *   body: sta_mac(6) + count(1) + count * (bssid(6) + rcpi(1) + channel(1))
+ */
+zmesh_err_t zmesh_ext_put_beacon_rep(struct zmesh_cmdu_writer *w,
+				     const struct zmesh_beacon_rep_ir *rep,
+				     uint8_t flags)
+{
+	uint8_t body[7 + ZMESH_BEACON_REP_MAX_ITEMS * 8U];
+	uint8_t cnt, i;
+	size_t off = 7U;
+
+	if (!w || !rep || zmesh_mac_is_zero(rep->sta_mac))
+		return ZMESH_ERR_INVAL;
+	cnt = (rep->count > ZMESH_BEACON_REP_MAX_ITEMS) ? ZMESH_BEACON_REP_MAX_ITEMS : rep->count;
+	memcpy(body, rep->sta_mac, 6U);
+	body[6] = cnt;
+	for (i = 0U; i < cnt; ++i) {
+		int rcpi = ((int)rep->items[i].rssi_dbm + 110) * 2;
+		if (rcpi < 1)
+			rcpi = 1;
+		else if (rcpi > 219)
+			rcpi = 219;
+		memcpy(body + off, rep->items[i].bssid, 6U);
+		body[off + 6U] = (uint8_t)rcpi;
+		body[off + 7U] = rep->items[i].channel;
+		off += 8U;
+	}
+	return put_ext_tlv(w, ZMESH_EXT_SUB_BEACON_REP, flags, body, (uint16_t)off);
+}
+
+zmesh_err_t zmesh_ext_parse_beacon_rep(const uint8_t *payload, size_t len,
+				       struct zmesh_beacon_rep_ir *out)
+{
+	uint8_t cnt, i;
+	size_t off = 7U;
+
+	if (!payload || !out || len < 7U)
+		return ZMESH_ERR_PARSE;
+	cnt = payload[6];
+	if (cnt > ZMESH_BEACON_REP_MAX_ITEMS || 7U + (size_t)cnt * 8U > len)
+		return ZMESH_ERR_PARSE;
+	memset(out, 0, sizeof(*out));
+	memcpy(out->sta_mac, payload, 6U);
+	out->count = cnt;
+	for (i = 0U; i < cnt; ++i, off += 8U) {
+		uint8_t rcpi = payload[off + 6U];
+		memcpy(out->items[i].bssid, payload + off, 6U);
+		if (rcpi == 0U || rcpi >= 220U)
+			out->items[i].rssi_dbm = ZMESH_RSSI_INVALID;
+		else
+			out->items[i].rssi_dbm = (int8_t)((int)rcpi / 2 - 110);
+		out->items[i].channel = payload[off + 7U];
+	}
+	return ZMESH_OK;
+}
+
+static int hex_nib(char c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	return -1;
+}
+
+size_t zmesh_build_11k_beacon_req_hex(uint8_t op_class, uint8_t channel,
+				      const char *ssid,
+				      char *hex_out, size_t hex_cap)
+{
+	static const char k_hx[] = "0123456789abcdef";
+	uint8_t buf[13 + 34 + 3];
+	size_t len = 0U, slen = 0U, i;
+
+	if (!hex_out || hex_cap < 34U)
+		return 0U;
+	buf[len++] = op_class ? op_class : 115U;
+	buf[len++] = channel;
+	buf[len++] = 0x00U; /* rand interval LE */
+	buf[len++] = 0x00U;
+	buf[len++] = 0x32U; /* duration = 50 TU LE */
+	buf[len++] = 0x00U;
+	buf[len++] = 0x01U; /* active scan mode */
+	memset(buf + len, 0xff, 6U); /* wildcard BSSID */
+	len += 6U;
+
+	if (ssid && ssid[0]) {
+		slen = strnlen(ssid, 32U);
+		buf[len++] = 0x00U; /* SSID subelement ID */
+		buf[len++] = (uint8_t)slen;
+		memcpy(buf + len, ssid, slen);
+		len += slen;
+	}
+	/* Reporting Detail subelement: 0 = no fixed-len/elements */
+	buf[len++] = 0x02U;
+	buf[len++] = 0x01U;
+	buf[len++] = 0x00U;
+
+	if (len * 2U + 1U > hex_cap)
+		return 0U;
+	for (i = 0U; i < len; ++i) {
+		hex_out[i * 2U]      = k_hx[(buf[i] >> 4) & 0x0fU];
+		hex_out[i * 2U + 1U] = k_hx[buf[i] & 0x0fU];
+	}
+	hex_out[len * 2U] = '\0';
+	return len * 2U;
+}
+
+bool zmesh_parse_11k_beacon_resp_line(const char *line,
+				      uint8_t sta_mac_out[6],
+				      uint8_t bssid_out[6],
+				      int8_t *rssi_dbm_out,
+				      uint8_t *channel_out)
+{
+	const char *p = line, *tok_end;
+	char mac_s[18];
+	uint8_t raw[21];
+	unsigned mode;
+	size_t mlen, i;
+
+	if (!line || !sta_mac_out || !bssid_out || !rssi_dbm_out || !channel_out)
+		return false;
+	if (strncmp(p, "BEACON-RESP-RX ", 15U) == 0)
+		p += 15U;
+	while (*p == ' ' || *p == '\t')
+		p++;
+	tok_end = strchr(p, ' ');
+	if (!tok_end)
+		return false;
+	mlen = (size_t)(tok_end - p);
+	if (mlen != 17U)
+		return false;
+	memcpy(mac_s, p, 17U);
+	mac_s[17] = '\0';
+	if (!zmesh_parse_mac(mac_s, sta_mac_out))
+		return false;
+
+	/* skip dialog token */
+	p = tok_end;
+	while (*p == ' ' || *p == '\t')
+		p++;
+	while (*p != '\0' && *p != ' ' && *p != '\t')
+		p++;
+	while (*p == ' ' || *p == '\t')
+		p++;
+	if (*p == '\0')
+		return false;
+	mode = 0U;
+	{
+		const char *mp = p;
+		while (*mp != '\0' && *mp != ' ' && *mp != '\t') {
+			int d = hex_nib(*mp++);
+			if (d < 0)
+				return false;
+			mode = (mode << 4) | (unsigned)d;
+		}
+	}
+	if (mode != 0U)
+		return false;
+
+	/* advance to hex body */
+	while (*p != '\0' && *p != ' ' && *p != '\t')
+		p++;
+	while (*p == ' ' || *p == '\t')
+		p++;
+	for (i = 0U; i < sizeof(raw); ++i) {
+		int hi = hex_nib(p[i * 2U]);
+		int lo;
+		if (hi < 0)
+			return false;
+		lo = hex_nib(p[i * 2U + 1U]);
+		if (lo < 0)
+			return false;
+		raw[i] = (uint8_t)((hi << 4) | lo);
+	}
+	if (raw[13] == 0U || raw[13] >= 220U)
+		return false;
+	{
+		int dbm = (int)raw[13] / 2 - 110;
+		if (dbm <= -105 || dbm >= -10)
+			return false;
+		*rssi_dbm_out = (int8_t)dbm;
+	}
+	*channel_out = raw[1];
+	memcpy(bssid_out, raw + 15U, 6U);
+	if (zmesh_mac_is_zero(bssid_out))
+		return false;
+	return true;
+}
+
+bool zmesh_parse_wifitool_bcnrpt_line(const char *line,
+				      uint8_t bssid_out[6],
+				      int8_t *rssi_dbm_out,
+				      uint8_t *channel_out)
+{
+	const char *p = line;
+	uint8_t bssid[6];
+	unsigned ch = 0U, rcpi = 0U;
+	size_t i;
+	int dbm;
+
+	if (!p || !bssid_out)
+		return false;
+	while (*p == ' ' || *p == '\t')
+		p++;
+	for (i = 0U; i < 6U; ++i) {
+		unsigned val = 0U;
+		int digits = 0;
+		while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+			int d = hex_nib(*p++);
+			if (d < 0 || digits >= 2)
+				return false;
+			val = (val << 4) | (unsigned)d;
+			digits++;
+		}
+		if (digits == 0)
+			return false;
+		bssid[i] = (uint8_t)val;
+		while (*p == ' ' || *p == '\t')
+			p++;
+	}
+	if (zmesh_mac_is_zero(bssid) || (bssid[0] & 1U) != 0U)
+		return false;
+
+	if (*p < '0' || *p > '9')
+		return false;
+	while (*p >= '0' && *p <= '9') {
+		ch = ch * 10U + (unsigned)(*p - '0');
+		if (ch > 233U)
+			return false;
+		p++;
+	}
+	if (ch == 0U || (*p != ' ' && *p != '\t'))
+		return false;
+	while (*p == ' ' || *p == '\t')
+		p++;
+
+	if (*p < '0' || *p > '9')
+		return false;
+	while (*p >= '0' && *p <= '9') {
+		rcpi = rcpi * 10U + (unsigned)(*p - '0');
+		if (rcpi > 220U)
+			return false;
+		p++;
+	}
+	if (rcpi == 0U || (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n'))
+		return false;
+
+	dbm = (int)(rcpi / 2U) - 110;
+	if (dbm < -120)
+		dbm = -120;
+	if (dbm > -10)
+		dbm = -10;
+	memcpy(bssid_out, bssid, 6U);
+	if (rssi_dbm_out)
+		*rssi_dbm_out = (int8_t)dbm;
+	if (channel_out)
+		*channel_out = (uint8_t)ch;
+	return true;
 }

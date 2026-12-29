@@ -824,3 +824,9 @@ msgstr ""
 
 msgid "Behavior history retention (days)"
 msgstr ""
+
+msgid "SQM is off. Without SQM only a rule that blocks a whole device works; rate limits, queues, quotas and rules for single applications or categories start to work when SQM is enabled."
+msgstr ""
+
+msgid "Not active: SQM is off"
+msgstr ""

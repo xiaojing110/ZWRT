@@ -61,7 +61,8 @@ static bool file_contains(const char *path, const char *needle)
 }
 
 /* Mock /var/run/zte-pond.sock server running in a child process */
-static pid_t start_mock_pond(const char *sock_path,
+static pid_t start_mock_pond(struct zmesh_fttr_adopt_ctx *fc,
+			     char *sock_path, size_t sock_cap,
 			     const char *status_json,
 			     const char *datapath_json)
 {
@@ -69,13 +70,46 @@ static pid_t start_mock_pond(const char *sock_path,
 	struct sockaddr_un sun;
 	pid_t pid;
 
-	(void)unlink(sock_path);
+	if (strncmp(sock_path, "fd:", 3U) != 0)
+		(void)unlink(sock_path);
 	srv = socket(AF_UNIX, SOCK_STREAM, 0);
 	assert(srv >= 0);
 	memset(&sun, 0, sizeof(sun));
 	sun.sun_family = AF_UNIX;
 	(void)snprintf(sun.sun_path, sizeof(sun.sun_path), "%s", sock_path);
-	assert(bind(srv, (struct sockaddr *)&sun, sizeof(sun)) == 0);
+	if (strncmp(sock_path, "fd:", 3U) == 0 ||
+	    bind(srv, (struct sockaddr *)&sun, sizeof(sun)) != 0) {
+		int sv[2];
+		if (strncmp(sock_path, "fd:", 3U) != 0)
+			assert(errno == EPERM);
+		close(srv);
+		assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+		pid = fork();
+		assert(pid >= 0);
+		if (pid == 0) {
+			int handled = 0;
+			close(sv[0]);
+			while (handled < 64) {
+				char req[64];
+				ssize_t n = recv(sv[1], req, sizeof(req) - 1U, 0);
+				if (n <= 0)
+					break;
+				req[n] = '\0';
+				if (strncmp(req, "STATUS", 6U) == 0)
+					(void)send(sv[1], status_json, strlen(status_json), 0);
+				else if (strncmp(req, "DATAPATH", 8U) == 0)
+					(void)send(sv[1], datapath_json, strlen(datapath_json), 0);
+				handled++;
+			}
+			close(sv[1]);
+			_exit(0);
+		}
+		close(sv[1]);
+		(void)snprintf(sock_path, sock_cap, "fd:%d", sv[0]);
+		if (fc)
+			zmesh_fttr_adopt_set_paths(fc, NULL, sock_path);
+		return pid;
+	}
 	assert(listen(srv, 8) == 0);
 
 	pid = fork();
@@ -103,16 +137,21 @@ static pid_t start_mock_pond(const char *sock_path,
 		_exit(0);
 	}
 	close(srv);
+	if (fc)
+		zmesh_fttr_adopt_set_paths(fc, NULL, sock_path);
 	return pid;
 }
 
 static void stop_mock_pond(pid_t pid, const char *sock_path)
 {
+	if (strncmp(sock_path, "fd:", 3U) == 0)
+		(void)close(atoi(sock_path + 3));
 	if (pid > 0) {
 		(void)kill(pid, SIGTERM);
 		(void)waitpid(pid, NULL, 0);
 	}
-	(void)unlink(sock_path);
+	if (strncmp(sock_path, "fd:", 3U) != 0)
+		(void)unlink(sock_path);
 }
 
 static void test_t1_ieee1905_standard_tlvs_and_wsc(void)
@@ -719,7 +758,7 @@ static void test_t3_l1_isp_pon_rejection_and_l2_guards(const char *root)
 	zmesh_fttr_adopt_set_paths(&fc, root, sock);
 
 	/* Case A: Normal ISP ZTE OLT (NOT ZWRT-FTTR) MUST be rejected! */
-	pid = start_mock_pond(sock,
+	pid = start_mock_pond(&fc, sock, sizeof(sock),
 			      "{\"olt_vendor_id\":\"ZTEG\",\"olt_equipment_id\":\"C600-OLT\"}\n",
 			      "{\"service_ready\":true,\"count\":2}\n");
 	assert(!zmesh_fttr_check_l1(&fc, &l1));
@@ -727,7 +766,7 @@ static void test_t3_l1_isp_pon_rejection_and_l2_guards(const char *root)
 	stop_mock_pond(pid, sock);
 
 	/* Case B: ZWRT-FTTR OLT still in O3 (service_ready=false) MUST be rejected! */
-	pid = start_mock_pond(sock,
+	pid = start_mock_pond(&fc, sock, sizeof(sock),
 			      "{\"olt_vendor_id\":\"ZTEG\",\"olt_equipment_id\":\"ZWRT-FTTR\"}\n",
 			      "{\"service_ready\":false,\"count\":0}\n");
 	assert(!zmesh_fttr_check_l1(&fc, &l1));
@@ -735,7 +774,7 @@ static void test_t3_l1_isp_pon_rejection_and_l2_guards(const char *root)
 	stop_mock_pond(pid, sock);
 
 	/* Case C: ZWRT-FTTR O5 + service_ready=true + pon/carrier=1 -> L1 PASS */
-	pid = start_mock_pond(sock,
+	pid = start_mock_pond(&fc, sock, sizeof(sock),
 			      "{\"olt_vendor_id\":\"ZTEG\",\"olt_equipment_id\":\"ZWRT-FTTR\"}\n",
 			      "{\"service_ready\":true,\"count\":2}\n");
 	assert(zmesh_fttr_check_l1(&fc, &l1));
@@ -789,7 +828,7 @@ static void test_t4_l3_scheme_a_handshake_adopt_confirm_and_rollback(const char 
 	write_text(p, "config defaults\n");
 	(void)snprintf(sock, sizeof(sock), "%s/pond_l3.sock", root);
 
-	pid = start_mock_pond(sock,
+	pid = start_mock_pond(&fc, sock, sizeof(sock),
 			      "{\"olt_vendor_id\":\"ZTEG\",\"olt_equipment_id\":\"ZWRT-FTTR\"}\n",
 			      "{\"service_ready\":true,\"count\":2}\n");
 
@@ -881,7 +920,7 @@ static void test_t4_l3_scheme_a_handshake_adopt_confirm_and_rollback(const char 
 	(void)snprintf(p, sizeof(p), "%s/etc/config/pon", root);
 	write_text(p, "config pon 'main'\n\toption fttr_slave '0'\n");
 
-	pid = start_mock_pond(sock,
+	pid = start_mock_pond(&fc, sock, sizeof(sock),
 			      "{\"olt_vendor_id\":\"ZTEG\",\"olt_equipment_id\":\"ZWRT-FTTR\"}\n",
 			      "{\"service_ready\":true,\"count\":2}\n");
 	zmesh_fttr_adopt_init(&fc, "br-lan", true, false, false);
@@ -1009,7 +1048,7 @@ static void test_t5_fttr_hardening_and_slave_yield_fix(const char *root)
 	/* 6. L1 authentication_status gate: 0/2/3 reject, 1/null/absent accept */
 	(void)snprintf(sock, sizeof(sock), "/tmp/test-pond-auth-%ld.sock", (long)getpid());
 	pid = start_mock_pond(
-		sock,
+		&fc, sock, sizeof(sock),
 		"{\"olt_vendor_id\":\"ZTEG\",\"olt_equipment_id\":\"ZWRT-FTTR-G7615\",\"sn\":\"ZTEG12345678\",\"authentication_status\":0}\n",
 		"{\"service_ready\":true}\n");
 	zmesh_fttr_adopt_set_paths(&fc, root, sock);
@@ -1018,7 +1057,7 @@ static void test_t5_fttr_hardening_and_slave_yield_fix(const char *root)
 	stop_mock_pond(pid, sock);
 
 	pid = start_mock_pond(
-		sock,
+		&fc, sock, sizeof(sock),
 		"{\"olt_vendor_id\":\"ZTEG\",\"olt_equipment_id\":\"ZWRT-FTTR-G7615\",\"sn\":\"ZTEG12345678\",\"authentication_status\":1}\n",
 		"{\"service_ready\":true}\n");
 	assert(zmesh_fttr_check_l1(&fc, &l1));

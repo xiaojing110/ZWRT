@@ -100,6 +100,12 @@ zmesh_err_t zmeshd_ir_exec_action(struct zmeshd_ir_ctx *ctx,
 				  const struct zmesh_mod_host_api *host,
 				  struct zmesh_node_ir *target,
 				  const struct zmesh_action_ir *act);
+int         zmeshd_ir_identify_node(struct zmeshd_ir_ctx *ctx,
+				    struct zmesh_node_ir *target,
+				    const char *peer_vendor, const char *peer_model);
+zmesh_err_t zmeshd_ir_prepare_m2(struct zmeshd_ir_ctx *ctx,
+				 const struct zmesh_node_ir *target,
+				 struct zmesh_wsc_session *sess);
 
 /*
  * Module RPC (zmesh.mod.call): hand req to the ipc_call of module_id.
@@ -132,6 +138,7 @@ const struct zmesh_mod_desc *zmesh_mod_zml2_desc(void);
 const struct zmesh_mod_desc *zmesh_mod_zmesh_ext_desc(void);
 const struct zmesh_mod_desc *zmesh_mod_owrt_ubus_desc(void);
 const struct zmesh_mod_desc *zmesh_mod_aimesh_desc(void);
+const struct zmesh_mod_desc *zmesh_mod_xxeasymesh_desc(void);
 
 #ifdef __cplusplus
 }

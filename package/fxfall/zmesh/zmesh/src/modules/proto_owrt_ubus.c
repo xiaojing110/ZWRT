@@ -90,6 +90,9 @@ enum owrt_rpc_step {
 	OWRT_STEP_REBOOT,
 	OWRT_STEP_UCI_SET_RADIO_2G,
 	OWRT_STEP_UCI_SET_RADIO_5G,
+	OWRT_STEP_UCI_AC_NET_VLAN,
+	OWRT_STEP_UCI_AC_VAP_ADD,
+	OWRT_STEP_UCI_AC_PVLAN_ADD,
 	OWRT_STEP_CHANS_2G,
 	OWRT_STEP_CHANS_5G
 };
@@ -148,6 +151,16 @@ struct owrt_peer {
 	bool               ft_state_known;
 	bool               ft_enabled;
 	uint16_t           ft_mdid;
+	bool               pending_ac_vap;
+	uint8_t            ac_net_vid_cursor;
+	uint8_t            ac_vap_cursor;
+	struct zmesh_ext_ac_vap_plan_msg  ac_vap_plan;
+	bool               pending_ac_pv;
+	uint8_t            ac_pv_vid_cursor;
+	uint8_t            ac_pv_vid_count;
+	uint16_t           ac_pv_vids[16];
+	char               ac_uplink_if[16];
+	struct zmesh_ext_ac_port_vlan_msg ac_pv_msg;
 	bool               pending_confirm;
 	bool               pending_reboot;
 	bool               pending_act;
@@ -554,7 +567,8 @@ static zmesh_err_t owrt_ubus_decode(const struct zmesh_rx_frame *rx,
 	ev->node.online = true;
 	/* RADIO_OVERRIDE: channel, htmode, txpower in dBm and disabled */
 	ev->node.caps_mask = ZMESH_CAP_REBOOT | ZMESH_CAP_RADIO_OVERRIDE |
-			     ZMESH_CAP_STEER | ZMESH_CAP_KICK | ZMESH_CAP_11R_FT;
+			     ZMESH_CAP_STEER | ZMESH_CAP_KICK | ZMESH_CAP_11R_FT |
+			     ZMESH_CAP_8021Q_VAP | ZMESH_CAP_PORT_VLAN;
 	(void)snprintf(ev->summary, sizeof(ev->summary),
 		       "LLDP %.20s (%.24s ip=%.24s)",
 		       ev->node.vendor,
@@ -1226,6 +1240,153 @@ static bool build_ubus_http_req(struct owrt_peer *p,
 		rs->sent_rev = rs->rev;
 		break;
 	}
+	case OWRT_STEP_UCI_AC_NET_VLAN: {
+		uint16_t vid = 0U;
+		while (p->ac_net_vid_cursor < p->ac_vap_plan.vap_count) {
+			uint16_t cand = p->ac_vap_plan.vaps[p->ac_net_vid_cursor].vlan_id;
+			if (cand >= 2U) {
+				vid = cand;
+				break;
+			}
+			p->ac_net_vid_cursor++;
+		}
+		if (vid < 2U)
+			return false;
+		blen = snprintf(body, sizeof(body),
+				"{\"jsonrpc\":\"2.0\",\"id\":%u,\"method\":\"call\","
+				"\"params\":[\"%s\",\"uci\",\"add\","
+				"{\"config\":\"network\",\"type\":\"interface\","
+				"\"name\":\"zmesh_vlan_%u\","
+				"\"values\":{\"proto\":\"none\",\"device\":\"br-lan.%u\"}}]}",
+				(unsigned)id, sid, (unsigned)vid, (unsigned)vid);
+		break;
+	}
+	case OWRT_STEP_UCI_AC_VAP_ADD: {
+		uint8_t total = (uint8_t)(p->ac_vap_plan.vap_count * 2U);
+		const struct zmesh_wire_ac_vap *wv = NULL;
+		uint8_t b = 0U, slot = 0U;
+		const char *enc, *net_s;
+		char essid[136], ekey[144], edev[64], net_buf[24], ft_ext[256] = "";
+
+		while (p->ac_vap_cursor < total) {
+			slot = (uint8_t)(p->ac_vap_cursor / 2U);
+			b    = (uint8_t)(p->ac_vap_cursor % 2U);
+			wv   = &p->ac_vap_plan.vaps[slot];
+			if ((slot > 0U || wv->vlan_id >= 2U) &&
+			    p->uci_dev[b][0] &&
+			    (wv->band_mask & (uint8_t)(1U << b)) != 0U)
+				break;
+			wv = NULL;
+			p->ac_vap_cursor++;
+		}
+		if (!wv)
+			return false;
+		enc = akm_to_uci_encryption(wv->akm_mask, wv->passphrase);
+		zmesh_json_escape(edev, sizeof(edev), p->uci_dev[b]);
+		zmesh_json_escape(essid, sizeof(essid), wv->ssid);
+		zmesh_json_escape(ekey, sizeof(ekey), wv->passphrase);
+		if (wv->vlan_id >= 2U) {
+			(void)snprintf(net_buf, sizeof(net_buf), "zmesh_vlan_%u", (unsigned)wv->vlan_id);
+			net_s = net_buf;
+		} else {
+			net_s = "lan";
+		}
+		if ((wv->vap_flags & ZMESH_VAP_F_11R) != 0U &&
+		    strcmp(enc, "none") != 0 && strlen(wv->passphrase) >= 8U) {
+			uint16_t mdid = wv->mdid ? wv->mdid : 0x5A4DU;
+			bool is_sae = (strcmp(enc, "sae") == 0 || strcmp(enc, "sae-mixed") == 0);
+			if (is_sae) {
+				char kh[33];
+				if (zmesh_derive_ft_kh_key(wv->passphrase, mdid, wv->ssid, kh)) {
+					(void)snprintf(ft_ext, sizeof(ft_ext),
+						       ",\"ieee80211r\":\"1\",\"mobility_domain\":\"%04x\","
+						       "\"ft_over_ds\":\"0\",\"ft_psk_generate_local\":\"0\","
+						       "\"r0kh\":[\"ff:ff:ff:ff:ff:ff,*,%s\"],"
+						       "\"r1kh\":[\"00:00:00:00:00:00,00:00:00:00:00:00,%s\"]",
+						       (unsigned)mdid, kh, kh);
+				}
+			} else {
+				(void)snprintf(ft_ext, sizeof(ft_ext),
+					       ",\"ieee80211r\":\"1\",\"mobility_domain\":\"%04x\","
+					       "\"ft_over_ds\":\"0\",\"ft_psk_generate_local\":\"1\"",
+					       (unsigned)mdid);
+			}
+		}
+		blen = snprintf(body, sizeof(body),
+				"{\"jsonrpc\":\"2.0\",\"id\":%u,\"method\":\"call\","
+				"\"params\":[\"%s\",\"uci\",\"add\","
+				"{\"config\":\"wireless\",\"type\":\"wifi-iface\","
+				"\"name\":\"zmesh_ac_%u_%u\","
+				"\"values\":{\"device\":\"%s\",\"mode\":\"ap\","
+				"\"network\":\"%s\",\"ssid\":\"%s\","
+				"\"encryption\":\"%s\",\"key\":\"%s\","
+				"\"hidden\":\"%u\",\"isolate\":\"%u\","
+				"\"ieee80211k\":\"%u\",\"bss_transition\":\"%u\"%s}}]}",
+				(unsigned)id, sid, (unsigned)slot, (unsigned)b,
+				edev, net_s, essid, enc, ekey,
+				(wv->vap_flags & ZMESH_VAP_F_HIDDEN) ? 1U : 0U,
+				(wv->vap_flags & ZMESH_VAP_F_L2_ISOLATE) ? 1U : 0U,
+				(wv->vap_flags & ZMESH_VAP_F_11K) ? 1U : 0U,
+				(wv->vap_flags & ZMESH_VAP_F_11V) ? 1U : 0U,
+				ft_ext);
+		zmesh_wipe_secret(ekey, sizeof(ekey));
+		break;
+	}
+	case OWRT_STEP_UCI_AC_PVLAN_ADD: {
+		uint16_t vid, mgmt_vid = p->ac_pv_msg.mgmt_vid ? p->ac_pv_msg.mgmt_vid : 1U;
+		char ports_js[256] = "";
+		size_t ppos = 0U;
+		uint8_t k, t;
+		bool up_added = false;
+
+		if (p->ac_pv_vid_cursor >= p->ac_pv_vid_count)
+			return false;
+		vid = p->ac_pv_vids[p->ac_pv_vid_cursor];
+		for (k = 0U; k < p->ac_pv_msg.port_count && k < ZMESH_WIRE_MAX_AC_PORTS; ++k) {
+			const struct zmesh_wire_ac_port_vlan *wp = &p->ac_pv_msg.ports[k];
+			const char *sfx = NULL;
+			char eif[36];
+			if (!wp->ifname[0])
+				continue;
+			if (wp->mode == 1U) {
+				if (wp->pvid == vid)
+					sfx = ":u*";
+			} else if (wp->mode == 2U) {
+				if (wp->pvid == vid)
+					sfx = ":u*";
+				else {
+					for (t = 0U; t < wp->tagged_count && t < 8U; ++t)
+						if (wp->tagged_vids[t] == vid)
+							sfx = ":t";
+				}
+			} else if (vid == mgmt_vid) {
+				sfx = ":u*";
+			}
+			if (!sfx)
+				continue;
+			if (p->ac_uplink_if[0] && strcmp(wp->ifname, p->ac_uplink_if) == 0)
+				up_added = true;
+			zmesh_json_escape(eif, sizeof(eif), wp->ifname);
+			ppos += (size_t)snprintf(ports_js + ppos, sizeof(ports_js) - ppos,
+						 "%s\"%s%s\"", ppos ? "," : "", eif, sfx);
+		}
+		if (p->ac_uplink_if[0] && !up_added) {
+			char eup[36];
+			zmesh_json_escape(eup, sizeof(eup), p->ac_uplink_if);
+			ppos += (size_t)snprintf(ports_js + ppos, sizeof(ports_js) - ppos,
+						 "%s\"%s%s\"", ppos ? "," : "", eup,
+						 (vid == mgmt_vid) ? ":u*" : ":t");
+		}
+		blen = snprintf(body, sizeof(body),
+				"{\"jsonrpc\":\"2.0\",\"id\":%u,\"method\":\"call\","
+				"\"params\":[\"%s\",\"uci\",\"add\","
+				"{\"config\":\"network\",\"type\":\"bridge-vlan\","
+				"\"name\":\"zmesh_bv_%u\","
+				"\"values\":{\"device\":\"br-lan\",\"vlan\":\"%u\","
+				"\"ports\":[%s]}}]}",
+				(unsigned)id, sid, (unsigned)vid, (unsigned)vid, ports_js);
+		break;
+	}
 	case OWRT_STEP_UCI_APPLY:
 		/* FG-ZIR-10: native rpcd 30s dead-man rollback until uci.confirm */
 		blen = snprintf(body, sizeof(body),
@@ -1625,7 +1786,7 @@ static void parse_uci_wireless(struct owrt_peer *p, struct zmesh_node_ir *nd,
 {
 	const char *vb, *ve, *cur = NULL, *sb, *se;
 	char sec[48];
-	struct {
+	static struct {
 		char    name[32];
 		char    path[96];
 		uint8_t band;
@@ -2200,12 +2361,40 @@ static void parse_uci_ap_dev(struct owrt_peer *p, const char *pb, const char *pe
  * uci.set steps in their order, then one uci.apply for all of them. IDLE when
  * nothing waits. Unapplied settings are sent again from the start.
  */
+static bool owrt_has_more_ac_net_vlan(const struct owrt_peer *p)
+{
+	uint8_t k;
+	if (!p->pending_ac_vap)
+		return false;
+	for (k = p->ac_net_vid_cursor; k < p->ac_vap_plan.vap_count; ++k)
+		if (p->ac_vap_plan.vaps[k].vlan_id >= 2U)
+			return true;
+	return false;
+}
+
+static bool owrt_has_more_ac_vaps(const struct owrt_peer *p)
+{
+	uint8_t cur, total = (uint8_t)(p->ac_vap_plan.vap_count * 2U);
+	if (!p->pending_ac_vap)
+		return false;
+	for (cur = p->ac_vap_cursor; cur < total; ++cur) {
+		uint8_t slot = (uint8_t)(cur / 2U), b = (uint8_t)(cur % 2U);
+		const struct zmesh_wire_ac_vap *wv = &p->ac_vap_plan.vaps[slot];
+		if ((slot > 0U || wv->vlan_id >= 2U) && p->uci_dev[b][0] &&
+		    (wv->band_mask & (uint8_t)(1U << b)) != 0U)
+			return true;
+	}
+	return false;
+}
+
 static enum owrt_rpc_step next_write_step(const struct owrt_peer *p, enum owrt_rpc_step finished)
 {
 	static const enum owrt_rpc_step order[] = {
 		OWRT_STEP_UCI_SET_2G, OWRT_STEP_UCI_DEL_FT_2G,
 		OWRT_STEP_UCI_SET_5G, OWRT_STEP_UCI_DEL_FT_5G,
-		OWRT_STEP_UCI_SET_RADIO_2G, OWRT_STEP_UCI_SET_RADIO_5G
+		OWRT_STEP_UCI_SET_RADIO_2G, OWRT_STEP_UCI_SET_RADIO_5G,
+		OWRT_STEP_UCI_AC_NET_VLAN, OWRT_STEP_UCI_AC_VAP_ADD,
+		OWRT_STEP_UCI_AC_PVLAN_ADD
 	};
 	const size_t n = sizeof(order) / sizeof(order[0]);
 	bool need_del_ft = p->ft_state_known && !p->ft_enabled;
@@ -2214,6 +2403,14 @@ static enum owrt_rpc_step next_write_step(const struct owrt_peer *p, enum owrt_r
 
 	if (finished == OWRT_STEP_UCI_APPLY)
 		return OWRT_STEP_IDLE;
+	if (finished == OWRT_STEP_UCI_AC_NET_VLAN && owrt_has_more_ac_net_vlan(p))
+		return OWRT_STEP_UCI_AC_NET_VLAN;
+	if (finished == OWRT_STEP_UCI_AC_VAP_ADD && owrt_has_more_ac_vaps(p))
+		return OWRT_STEP_UCI_AC_VAP_ADD;
+	if (finished == OWRT_STEP_UCI_AC_PVLAN_ADD && p->pending_ac_pv &&
+	    p->ac_pv_vid_cursor < p->ac_pv_vid_count)
+		return OWRT_STEP_UCI_AC_PVLAN_ADD;
+
 	for (i = 0U; i < n; ++i) {
 		if (order[i] == finished) {
 			from = i + 1U;
@@ -2239,8 +2436,17 @@ static enum owrt_rpc_step next_write_step(const struct owrt_peer *p, enum owrt_r
 		case OWRT_STEP_UCI_SET_RADIO_2G:
 			due = p->pending_radio[0].set != 0U && p->uci_dev[0][0];
 			break;
-		default:
+		case OWRT_STEP_UCI_SET_RADIO_5G:
 			due = p->pending_radio[1].set != 0U && p->uci_dev[1][0];
+			break;
+		case OWRT_STEP_UCI_AC_NET_VLAN:
+			due = owrt_has_more_ac_net_vlan(p);
+			break;
+		case OWRT_STEP_UCI_AC_VAP_ADD:
+			due = owrt_has_more_ac_vaps(p);
+			break;
+		default:
+			due = p->pending_ac_pv && p->ac_pv_vid_cursor < p->ac_pv_vid_count;
 			break;
 		}
 		if (due)
@@ -2573,12 +2779,14 @@ static int check_http_complete(char *buf, size_t len, bool eof_seen,
 static bool is_write_step(enum owrt_rpc_step s)
 {
 	return (s >= OWRT_STEP_UCI_SET_2G && s <= OWRT_STEP_UCI_APPLY) ||
-	       s == OWRT_STEP_UCI_SET_RADIO_2G || s == OWRT_STEP_UCI_SET_RADIO_5G;
+	       (s >= OWRT_STEP_UCI_SET_RADIO_2G && s <= OWRT_STEP_UCI_AC_PVLAN_ADD);
 }
 
 static void drop_writes(struct owrt_peer *p, struct zmesh_node_ir *nd, const char *status)
 {
 	p->pending_sync = false;
+	p->pending_ac_vap = false;
+	p->pending_ac_pv = false;
 	p->pending_radio[0].set = 0U;
 	p->pending_radio[1].set = 0U;
 	p->write_tries = 0U;
@@ -2725,6 +2933,8 @@ static void step_failed(struct owrt_peer *p,
 		if (ubus_rc == 5) {
 			/* UBUS_STATUS_NO_DATA: the settings were there already */
 			p->pending_sync = false;
+			p->pending_ac_vap = false;
+			p->pending_ac_pv = false;
 			owrt_radio_applied(p);
 			p->pending_ap_mode = false;
 			p->ap_applying = false;
@@ -2738,6 +2948,9 @@ static void step_failed(struct owrt_peer *p,
 	case OWRT_STEP_UCI_SET_5G:
 	case OWRT_STEP_UCI_SET_RADIO_2G:
 	case OWRT_STEP_UCI_SET_RADIO_5G:
+	case OWRT_STEP_UCI_AC_NET_VLAN:
+	case OWRT_STEP_UCI_AC_VAP_ADD:
+	case OWRT_STEP_UCI_AC_PVLAN_ADD:
 		write_failed(p, host, nd);
 		return;
 
@@ -3009,12 +3222,27 @@ static void handle_rpc_response(struct owrt_peer *p,
 	case OWRT_STEP_UCI_SET_RADIO_5G:
 		break;
 
+	case OWRT_STEP_UCI_AC_NET_VLAN:
+		p->ac_net_vid_cursor++;
+		break;
+
+	case OWRT_STEP_UCI_AC_VAP_ADD:
+		p->ac_vap_cursor++;
+		break;
+
+	case OWRT_STEP_UCI_AC_PVLAN_ADD:
+		p->ac_pv_vid_cursor++;
+		break;
+
 	case OWRT_STEP_UCI_APPLY:
 		/* The radio may carry this very connection: confirm once it is back */
-		if (p->pending_radio[0].set != 0U || p->pending_radio[1].set != 0U)
+		if (p->pending_radio[0].set != 0U || p->pending_radio[1].set != 0U ||
+		    p->pending_ac_pv)
 			p->next_allowed_ms = host->now_ms + 2500ULL;
 		owrt_radio_applied(p);
 		p->pending_sync = false;
+		p->pending_ac_vap = false;
+		p->pending_ac_pv = false;
 		p->pending_ap_mode = false;
 		p->pending_confirm = true;
 		if (p->ap_applying)
@@ -3351,6 +3579,7 @@ static void drive_peer(const struct zmesh_mod_host_api *host, struct zmesh_node_
 	/* If idle, check if periodic poll or pending action is due */
 	if (p->fd < 0 && host->now_ms >= p->next_allowed_ms) {
 		bool explicit_action = p->pending_confirm || p->pending_sync ||
+				       p->pending_ac_vap || p->pending_ac_pv ||
 				       p->pending_radio[0].set != 0U ||
 				       p->pending_radio[1].set != 0U || p->pending_act || p->pending_reboot;
 		bool urgent = explicit_action || !p->board_done;
@@ -3637,6 +3866,87 @@ static zmesh_err_t owrt_ubus_exec_action(const struct zmesh_mod_host_api *host,
 		p->next_allowed_ms = 0ULL;
 		drive_peer(host, target);
 		return ZMESH_OK;
+
+	case ZMESH_ACT_APPLY_VAP_PLAN: {
+		const struct zmesh_ext_ac_vap_plan_msg *vmsg =
+			(const struct zmesh_ext_ac_vap_plan_msg *)act->ac_payload;
+		if (!vmsg || vmsg->vap_count > ZMESH_WIRE_MAX_AC_VAPS)
+			return ZMESH_ERR_INVAL;
+		p->ac_vap_plan = *vmsg;
+		p->ac_net_vid_cursor = 0U;
+		p->ac_vap_cursor = 0U;
+		if (vmsg->vap_count > 0U && vmsg->vaps[0].vlan_id < 2U) {
+			p->ft_state_known = true;
+			p->ft_enabled = (vmsg->vaps[0].vap_flags & ZMESH_VAP_F_11R) != 0U;
+			p->ft_mdid = vmsg->vaps[0].mdid ? vmsg->vaps[0].mdid : 0x5A4DU;
+			p->pending_sync = true;
+		}
+		p->pending_ac_vap = (vmsg->vap_count > 1U ||
+				     (vmsg->vap_count == 1U && vmsg->vaps[0].vlan_id >= 2U));
+		p->write_tries = 0U;
+		if (!p->pending_confirm)
+			p->next_allowed_ms = 0ULL;
+		drive_peer(host, target);
+		return ZMESH_OK;
+	}
+
+	case ZMESH_ACT_APPLY_PORT_VLAN: {
+		const struct zmesh_ext_ac_port_vlan_msg *pmsg =
+			(const struct zmesh_ext_ac_port_vlan_msg *)act->ac_payload;
+		uint16_t mgmt_vid;
+		uint8_t k, t, pi;
+
+		if (!pmsg || pmsg->port_count > ZMESH_WIRE_MAX_AC_PORTS)
+			return ZMESH_ERR_INVAL;
+		mgmt_vid = pmsg->mgmt_vid ? pmsg->mgmt_vid : 1U;
+		p->ac_uplink_if[0] = '\0';
+		for (pi = 0U; pi < target->port_count && pi < ZMESH_MAX_PORTS; ++pi) {
+			if (target->ports[pi].is_uplink && target->ports[pi].ifname[0]) {
+				(void)snprintf(p->ac_uplink_if, sizeof(p->ac_uplink_if),
+					       "%s", target->ports[pi].ifname);
+				break;
+			}
+		}
+		/* FG-AC-05: Hard uplink anti-lockout before issuing any uci.add RPC */
+		for (k = 0U; k < pmsg->port_count; ++k) {
+			const struct zmesh_wire_ac_port_vlan *wp = &pmsg->ports[k];
+			bool is_up = (p->ac_uplink_if[0] &&
+				      strcasecmp(wp->ifname, p->ac_uplink_if) == 0);
+			if (!is_up && target->backhaul_port[0] &&
+			    strcasecmp(wp->ifname, target->backhaul_port) == 0)
+				is_up = true;
+			if (is_up && wp->mode != 0U && wp->pvid != mgmt_vid)
+				return ZMESH_ERR_INVAL;
+		}
+		p->ac_pv_msg = *pmsg;
+		p->ac_pv_vid_count = 0U;
+		p->ac_pv_vids[p->ac_pv_vid_count++] = mgmt_vid;
+		for (k = 0U; k < pmsg->port_count; ++k) {
+			const struct zmesh_wire_ac_port_vlan *wp = &pmsg->ports[k];
+			uint16_t cands[9];
+			uint8_t ncand = 0U, ci, vi;
+			if (wp->pvid >= 1U && wp->pvid <= 4094U)
+				cands[ncand++] = wp->pvid;
+			for (t = 0U; t < wp->tagged_count && t < 8U; ++t)
+				if (wp->tagged_vids[t] >= 2U && wp->tagged_vids[t] <= 4094U)
+					cands[ncand++] = wp->tagged_vids[t];
+			for (ci = 0U; ci < ncand; ++ci) {
+				bool seen = false;
+				for (vi = 0U; vi < p->ac_pv_vid_count; ++vi)
+					if (p->ac_pv_vids[vi] == cands[ci])
+						seen = true;
+				if (!seen && p->ac_pv_vid_count < 16U)
+					p->ac_pv_vids[p->ac_pv_vid_count++] = cands[ci];
+			}
+		}
+		p->ac_pv_vid_cursor = 0U;
+		p->pending_ac_pv = true;
+		p->write_tries = 0U;
+		if (!p->pending_confirm)
+			p->next_allowed_ms = 0ULL;
+		drive_peer(host, target);
+		return ZMESH_OK;
+	}
 
 	case ZMESH_ACT_REBOOT:
 		p->pending_reboot = true;

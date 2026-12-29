@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 # ZTE ZXHN G100 (ZX279132 quad-core Cortex-A53, project-132SG, vid=75, HW V1.0):
-#  - 1 GiB DDR (EL3 patch=bef80000; Wi-Fi PCIe/WOE disabled in v1)
+#  - 1 GiB DDR (EL3 patch=bef80000; 32 MiB WOE carveout @ 0x93000000 +
+#    32 MiB CMA @ 0x95000000..0x9ba00000)
+#  - MT7976 + MT7916 AX3000 DBDC Wi-Fi on dual-HIF PCIe0 + PCIe1 with 0-CPU WOE
 #  - 512 MiB SPI-NAND (256 KiB PEB, 4 KiB page) on &spifc @ 104 MHz:
 #    u-boot (3M) | others (2M) | parameter tags (2M) | wlan (2M) |
 #    usercfg (8M) | dbus (6M) kept read-only; 16 MiB kernel @ 0x01700000
@@ -27,7 +29,12 @@ define Device/zte_g100
   KERNEL_SIZE := 16384k
   KERNEL_INITRAMFS = kernel-bin | gzip | fit-64bit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd
   KERNEL = kernel-bin | gzip | fit-64bit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
-  # Wi-Fi (MT7916) and WOE disabled in v1; no prplmesh/prplmesh-helper.
+  DEVICE_PACKAGES += \
+	kmod-mt7915e \
+	kmod-mt7916-firmware \
+	wpad-openssl \
+	zte-wlan-caldata \
+	$(ZTE_WIFI_MESH_PACKAGES)
   SUPPORTED_DEVICES := zte,g100 zte,zxhn-g100
 endef
 TARGET_DEVICES += zte_g100

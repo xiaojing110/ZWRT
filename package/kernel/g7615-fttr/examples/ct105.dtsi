@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Lab-only include for a verified CT VID 105 RAM device tree. */
+
+&ssp0_pins {
+	pins = "p1-0", "p1-2", "p1-3", "p1-4";
+};
+
+&ssp0 {
+	status = "okay";
+
+	fpga@0 {
+		compatible = "zte,g7615-ct105-fpga";
+		reg = <0>;
+		spi-max-frequency = <1000000>;
+		prog-gpios = <&gpio3 15 GPIO_ACTIVE_LOW>;
+		din-gpios = <&gpio1 6 GPIO_ACTIVE_HIGH>;
+		cclk-gpios = <&gpio1 8 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+/* Preserve the firmware mux. Check Vcore PWM ownership before including. */
+&i2c1 {
+	status = "okay";
+
+	monitor@60 {
+		compatible = "zte,g7615-ct105-ux3326";
+		reg = <0x60>;
+	};
+};

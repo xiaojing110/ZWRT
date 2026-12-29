@@ -1,0 +1,89 @@
+From: ZWRT-Mod <zwrt-mod@users.noreply.github.com>
+Subject: [PATCH] wifi: mt76: mt7996: enable the rate power table
+
+mt7996_mcu_set_txpower_sku() sends the table, but the firmware uses it only when
+the limit is switched on, so a lower TX power setting had no effect. Switch it
+on, as MediaTek's public mt76 patch "add txpower support" does.
+
+---
+ mt7996/main.c   |  5 +++++
+ mt7996/mcu.c    | 24 ++++++++++++++++++++++++
+ mt7996/mcu.h    |  1 +
+ mt7996/mt7996.h |  1 +
+ 4 files changed, 31 insertions(+)
+
+diff --git a/mt7996/main.c b/mt7996/main.c
+index 392932e..cde8d2f 100644
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -34,6 +34,11 @@ int mt7996_run(struct mt7996_phy *phy)
+ 	if (ret)
+ 		return ret;
+ 
++	/* without it the firmware ignores the power table */
++	ret = mt7996_mcu_set_sku_en(phy, true);
++	if (ret)
++		return ret;
++
+ 	set_bit(MT76_STATE_RUNNING, &phy->mt76->state);
+ 
+ 	ieee80211_queue_delayed_work(dev->mphy.hw, &phy->mt76->mac_work,
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index 58d17b8..20af66e 100644
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -5859,6 +5859,30 @@ int mt7996_mcu_set_sniffer_mode(struct mt7996_phy *phy, bool enabled)
+ 				 sizeof(req), true);
+ }
+ 
++/* The firmware applies the table of mt7996_mcu_set_txpower_sku() when enabled */
++int mt7996_mcu_set_sku_en(struct mt7996_phy *phy, bool enable)
++{
++	struct {
++		u8 _rsv[4];
++
++		__le16 tag;
++		__le16 len;
++		u8 power_ctrl_id;
++		u8 enable;
++		u8 band_idx;
++		u8 _rsv2;
++	} __packed req = {
++		.tag = cpu_to_le16(UNI_TXPOWER_SKU_POWER_LIMIT_CTRL),
++		.len = cpu_to_le16(sizeof(req) - 4),
++		.power_ctrl_id = UNI_TXPOWER_SKU_POWER_LIMIT_CTRL,
++		.enable = enable,
++		.band_idx = phy->mt76->band_idx,
++	};
++
++	return mt76_mcu_send_msg(&phy->dev->mt76, MCU_WM_UNI_CMD(TXPOWER),
++				 &req, sizeof(req), false);
++}
++
+ int mt7996_mcu_set_txpower_sku(struct mt7996_phy *phy)
+ {
+ #define TX_POWER_LIMIT_TABLE_RATE	0
+diff --git a/mt7996/mcu.h b/mt7996/mcu.h
+index a9dabfa..15723b9 100644
+--- a/mt7996/mcu.h
++++ b/mt7996/mcu.h
+@@ -1041,6 +1041,7 @@ enum {
+ };
+ 
+ enum {
++	UNI_TXPOWER_SKU_POWER_LIMIT_CTRL = 0,
+ 	UNI_TXPOWER_POWER_LIMIT_TABLE_CTRL = 4,
+ };
+ 
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index 536a56d..8f469f5 100644
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -1009,6 +1009,7 @@ int mt7996_mcu_ps_leave(struct mt7996_dev *dev, struct mt7996_vif_link *link,
+ 			struct mt7996_sta_link *msta_link);
+ int mt7996_mcu_cp_support(struct mt7996_dev *dev, u8 mode);
+ int mt7996_mcu_set_sdo_auto_ba(struct mt7996_dev *dev, bool enable, u32 trigger);
++int mt7996_mcu_set_sku_en(struct mt7996_phy *phy, bool enable);
+ int mt7996_mcu_set_emlsr_mode(struct mt7996_dev *dev,
+ 			      struct ieee80211_vif *vif,
+ 			      struct ieee80211_sta *sta,

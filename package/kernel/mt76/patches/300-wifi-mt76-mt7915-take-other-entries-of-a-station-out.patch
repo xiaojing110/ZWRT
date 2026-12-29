@@ -45,11 +45,9 @@ Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
  mt7915/mt7915.h |  7 +++++
  3 files changed, 114 insertions(+)
 
-diff --git a/mt7915/main.c b/mt7915/main.c
-index b48d563..ec9b38d 100644
 --- a/mt7915/main.c
 +++ b/mt7915/main.c
-@@ -828,6 +828,7 @@ int mt7915_mac_sta_add(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+@@ -828,6 +828,7 @@ int mt7915_mac_sta_add(struct mt76_dev *
  	INIT_LIST_HEAD(&msta->rc_list);
  	INIT_LIST_HEAD(&msta->wcid.poll_list);
  	msta->vif = mvif;
@@ -57,7 +55,7 @@ index b48d563..ec9b38d 100644
  	msta->wcid.sta_disabled = 1;
  	msta->wcid.idx = idx;
  	msta->wcid.phy_idx = ext_phy;
-@@ -882,6 +883,7 @@ __mt7915_drop_sta(void *ptr, u8 *mac, struct ieee80211_vif *vif)
+@@ -882,6 +883,7 @@ __mt7915_drop_sta(void *ptr, u8 *mac, st
  	msta->wcid.tx_info &= ~MT_WCID_TX_INFO_SET;
  	msta->wcid.sta_disabled = 1;
  	msta->wcid.sta = 0;
@@ -65,7 +63,7 @@ index b48d563..ec9b38d 100644
  }
  
  static void
-@@ -908,6 +910,76 @@ mt7915_drop_other_sta(struct mt7915_dev *dev, struct ieee80211_vif *vif,
+@@ -908,6 +910,76 @@ mt7915_drop_other_sta(struct mt7915_dev
  	ieee80211_iterate_active_interfaces(data.hw, 0, __mt7915_drop_sta, &data);
  }
  
@@ -142,7 +140,7 @@ index b48d563..ec9b38d 100644
  int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
  			 struct ieee80211_sta *sta, enum mt76_sta_event ev)
  {
-@@ -939,6 +1011,8 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+@@ -942,6 +1014,8 @@ int mt7915_mac_sta_event(struct mt76_dev
  		 */
  		msta->woe_authorized = false;
  #endif
@@ -151,7 +149,7 @@ index b48d563..ec9b38d 100644
  
  		return 0;
  
-@@ -950,6 +1024,7 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+@@ -953,6 +1027,7 @@ int mt7915_mac_sta_event(struct mt76_dev
  			set_bit(MT_WCID_FLAG_HDR_TRANS, &msta->wcid.flags);
  		ret = mt7915_mcu_add_sta(dev, vif, sta, CONN_STATE_PORT_SECURE, false);
  		if (!ret) {
@@ -159,7 +157,7 @@ index b48d563..ec9b38d 100644
  #ifdef CONFIG_MT7915_ZTE_WOE
  			msta->woe_authorized = true;
  #endif
-@@ -976,6 +1051,12 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+@@ -979,6 +1054,12 @@ int mt7915_mac_sta_event(struct mt76_dev
  		mutex_unlock(&dev->mt76.mutex);
  
  		mt7915_mcu_add_sta(dev, vif, sta, CONN_STATE_DISCONNECT, false);
@@ -172,7 +170,7 @@ index b48d563..ec9b38d 100644
  		msta->wcid.tx_info &= ~MT_WCID_TX_INFO_SET;
  		msta->wcid.sta_disabled = 1;
  		msta->wcid.sta = 0;
-@@ -998,6 +1079,9 @@ void mt7915_mac_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+@@ -1001,6 +1082,9 @@ void mt7915_mac_sta_remove(struct mt76_d
  	mt7915_mac_wtbl_update(dev, msta->wcid.idx,
  			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
  
@@ -182,11 +180,9 @@ index b48d563..ec9b38d 100644
  	spin_lock_bh(&mdev->sta_poll_lock);
  	if (!list_empty(&msta->wcid.poll_list))
  		list_del_init(&msta->wcid.poll_list);
-diff --git a/mt7915/mcu.c b/mt7915/mcu.c
-index b9d38e4..c45f7f0 100644
 --- a/mt7915/mcu.c
 +++ b/mt7915/mcu.c
-@@ -1506,6 +1506,29 @@ int mt7915_mcu_add_smps(struct mt7915_dev *dev, struct ieee80211_vif *vif,
+@@ -1544,6 +1544,29 @@ int mt7915_mcu_add_smps(struct mt7915_de
  					      RATE_PARAM_MMPS_UPDATE);
  }
  
@@ -216,8 +212,6 @@ index b9d38e4..c45f7f0 100644
  static int
  mt7915_mcu_set_spe_idx(struct mt7915_dev *dev, struct ieee80211_vif *vif,
  		       struct ieee80211_sta *sta)
-diff --git a/mt7915/mt7915.h b/mt7915/mt7915.h
-index 7565545..9a83cc2 100644
 --- a/mt7915/mt7915.h
 +++ b/mt7915/mt7915.h
 @@ -159,6 +159,11 @@ struct mt7915_sta {
@@ -232,7 +226,7 @@ index 7565545..9a83cc2 100644
  	struct {
  		u8 flowid_mask;
  		struct mt7915_twt_flow flow[MT7915_MAX_STA_TWT_AGRT];
-@@ -532,6 +537,8 @@ int mt7915_mcu_add_rate_ctrl(struct mt7915_dev *dev, struct ieee80211_vif *vif,
+@@ -533,6 +538,8 @@ int mt7915_mcu_add_rate_ctrl(struct mt79
  			     bool changed);
  int mt7915_mcu_add_smps(struct mt7915_dev *dev, struct ieee80211_vif *vif,
  			struct ieee80211_sta *sta);

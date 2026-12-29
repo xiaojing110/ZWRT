@@ -77,15 +77,16 @@ endef
 # such as Syzygy prod-single-104 on ZX279132 ONUs. Directly flashable in both
 # Syzygy Web Recovery (`/flash-combo`) and OpenWrt `sysupgrade`.
 define Build/ubinize-rootfs-tar
+	ln -f "$(IMAGE_ROOTFS)" "$@.rootfs.squashfs" 2>/dev/null || cp -f "$(IMAGE_ROOTFS)" "$@.rootfs.squashfs"
 	sh $(TOPDIR)/scripts/ubinize-image.sh \
-		--part rootfs="$(IMAGE_ROOTFS)" \
+		--part rootfs="$@.rootfs.squashfs" \
 		"$@.rootfs.ubi" \
 		-p $(BLOCKSIZE:%k=%KiB) -m $(PAGESIZE) \
 		$(if $(SUBPAGESIZE),-s $(SUBPAGESIZE)) \
 		$(if $(VID_HDR_OFFSET),-O $(VID_HDR_OFFSET)) \
 		$(UBINIZE_OPTS)
 	$(call Build/sysupgrade-tar,rootfs=$@.rootfs.ubi)
-	rm -f "$@.rootfs.ubi"
+	rm -f "$@.rootfs.ubi" "$@.rootfs.squashfs"
 endef
 
 define Device/Default

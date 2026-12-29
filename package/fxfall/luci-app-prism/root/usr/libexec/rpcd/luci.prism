@@ -33,6 +33,38 @@ fi
 CTL="/usr/libexec/prism/prism-ctl"
 MEM="/usr/libexec/prism/prism-mem"
 
+# Keep a failed commit out of the global UCI delta directory. A later
+# retry must see the persistent setting, not our abandoned change.
+set_service_enabled() {
+	local dir pending rc
+	pending="$(uci -q changes prism)" || return 1
+	[ -z "$pending" ] || return 1
+	[ "$(uci -q get prism.config.enabled)" = "$1" ] && return 0
+	dir="$(mktemp -d /tmp/prism-uci.XXXXXX)" || return 1
+	uci -q -t "$dir" set "prism.config.enabled=$1" && uci -q -t "$dir" commit prism
+	rc=$?
+	rm -f "$dir/prism"
+	rmdir "$dir"
+	return "$rc"
+}
+
+service_action() {
+	local act="$1" enabled=1 ok
+	[ "$act" = stop ] && enabled=0
+	if ! set_service_enabled "$enabled"; then
+		# Do not prevent an emergency stop on a full or read-only overlay.
+		[ "$act" != stop ] || /etc/init.d/prism stop </dev/null >/dev/null 2>&1
+		printf '{"ok":false,"action":"%s","error":"无法保存服务开关，请检查待提交的 UCI 更改和可写空间。"}\n' "$act"
+		return 0
+	fi
+	if /etc/init.d/prism "$act" </dev/null >/dev/null 2>&1; then
+		ok=true
+	else
+		ok=false
+	fi
+	printf '{"ok":%s,"action":"%s"}\n' "$ok" "$act"
+}
+
 safe_profile_path() {
 	local p="$1" ctype rest
 	if [ -z "$p" ]; then
@@ -109,25 +141,8 @@ case "$1" in
 				json_get_var act_proxy proxy
 				json_cleanup
 				case "$act" in
-					start|restart|reload)
-						enabled="$(uci -q get prism.config.enabled || echo '0')"
-						if [ "$enabled" != "1" ]; then
-							uci set prism.config.enabled='1'
-							uci commit prism
-						fi
-						/etc/init.d/prism "$act" </dev/null >/dev/null 2>&1
-						rc=$?
-						printf '{"ok":%s,"action":"%s"}\n' "$( [ "$rc" -eq 0 ] && echo true || echo false )" "$act"
-						;;
-					stop)
-						enabled="$(uci -q get prism.config.enabled || echo '0')"
-						if [ "$enabled" != "0" ]; then
-							uci set prism.config.enabled='0'
-							uci commit prism
-						fi
-						/etc/init.d/prism stop </dev/null >/dev/null 2>&1
-						rc=$?
-						printf '{"ok":%s,"action":"stop"}\n' "$( [ "$rc" -eq 0 ] && echo true || echo false )"
+					start|restart|reload|stop)
+						service_action "$act"
 						;;
 					flush_mem)
 						"$CTL" flush-mem >/dev/null 2>&1

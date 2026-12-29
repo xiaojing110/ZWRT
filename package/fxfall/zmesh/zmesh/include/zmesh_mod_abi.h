@@ -38,7 +38,7 @@ extern "C" {
  * reordered, and every such change bumps this version. zmeshd_ir.c locks
  * the LP64 offsets.
  */
-#define ZMESH_MOD_ABI_VERSION   4U
+#define ZMESH_MOD_ABI_VERSION   5U
 #define ZMESH_MOD_ENTRY_SYMBOL  "zmesh_mod_get_desc"
 
 typedef enum {
@@ -207,6 +207,19 @@ struct zmesh_mod_host_api {
 	 */
 	void (*update_client)(void *host_ctx, const uint8_t node_al[6],
 			      const struct zmesh_client_ir *cli);
+	/*
+	 * v5: passive WIDS rogue AP observation report from remote agent.
+	 * Strictly passive monitoring (zero active wireless deauth).
+	 */
+	void (*report_wids)(void *host_ctx, const uint8_t node_al[6],
+			    const void *wids_rpt);
+
+	/* Vendor-neutral controller send callbacks (OS xxeasymesh registration) */
+	int (*send_autocfg_resp)(void *host_ctx, const uint8_t dst_mac[6],
+				 uint16_t mid, uint8_t band, bool include_ext);
+	int (*send_ctrl_topo_resp)(void *host_ctx, const uint8_t dst_mac[6],
+				   uint16_t mid, bool include_ext);
+	int (*send_topo_query)(void *host_ctx, const uint8_t dst_mac[6]);
 };
 
 /*
@@ -234,6 +247,8 @@ static inline void zmesh_host_band_cred(const struct zmesh_mod_host_api *host,
 	    ((host->akm_mask_5g != 0U ? host->akm_mask_5g : host->akm_mask) & 0x04U) != 0U)
 		*passphrase = "";
 }
+
+struct zmesh_wsc_session;
 
 struct zmesh_proto_ops {
 	/*
@@ -294,6 +309,12 @@ struct zmesh_proto_ops {
 	size_t (*fill_pollfds)(struct pollfd *pfds, size_t max, int *timeout_ms);
 	void (*on_pollfds)(const struct zmesh_mod_host_api *host,
 			   const struct pollfd *pfds, size_t n);
+
+	/* Optional vendor identification & WSC M2 override hooks (OS xxeasymesh) */
+	int (*identify_node)(struct zmesh_node_ir *target,
+			     const char *peer_vendor, const char *peer_model);
+	zmesh_err_t (*prepare_m2)(const struct zmesh_node_ir *target,
+				  struct zmesh_wsc_session *sess);
 };
 
 struct zmesh_mod_desc {

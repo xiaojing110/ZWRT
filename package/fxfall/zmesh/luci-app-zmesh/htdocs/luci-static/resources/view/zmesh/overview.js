@@ -237,7 +237,15 @@ return view.extend({
 	load: function() {
 		api.ensureCss();
 		return api.ensureI18n().then(function() {
-			return api.getDashboard();
+			return Promise.all([
+				api.getDashboard(),
+				L.resolveDefault(api.getAcOverview(), null)
+			]).then(function(res) {
+				var d = res[0] || {};
+				if (res[1] && typeof res[1] === 'object')
+					d.ac_overview = res[1];
+				return d;
+			});
 		});
 	},
 
@@ -1313,6 +1321,29 @@ return view.extend({
 				}))
 			]) : '',
 
+			(d.ac_overview && Number(d.ac_overview.active_wids_alerts || 0) > 0) ? E('div', { 'class': 'zmesh-banner zmesh-banner-err zmesh-wids-banner' }, [
+				E('div', { 'style': 'display:flex;flex-direction:column;gap:4px;flex:1;' }, [
+					E('strong', {}, [ _('Passive WIDS Rogue-SSID Alert:') + ' ' + String(d.ac_overview.active_wids_alerts) + ' ' + _('confirmed spoofed BSSID(s) detected (0 active deauth sent)') ]),
+					E('div', { 'class': 'zmesh-sub' }, (Array.isArray(d.ac_overview.wids_alerts) ? d.ac_overview.wids_alerts : []).filter(function(a) {
+						return a.active && !a.acknowledged;
+					}).slice(0, 3).map(function(a) {
+						return E('div', {}, [ 'SSID ' + String(a.spoofed_ssid || '-') + ' · Rogue ' + String(a.rogue_bssid || '-') + ' · CH ' + String(a.channel || '-') + ' (' + String(a.rssi_dbm || '-') + ' dBm)' ]);
+					}))
+				]),
+				E('div', { 'style': 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;' }, [
+					E('button', {
+						'type': 'button',
+						'class': 'zmesh-btn zmesh-btn-sm',
+						'click': function() {
+							api.acWidsAck({ all: true }).then(function() {
+								self.refresh(container);
+							});
+						}
+					}, _('Acknowledge All')),
+					E('a', { 'class': 'zmesh-btn zmesh-btn-sm zmesh-btn-primary', 'href': L.url('admin/network/zmesh/security') }, _('Open WIDS Guard'))
+				])
+			]) : '',
+
 			d.pair_conflict_mac ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
 				E('span', {}, [ _('Multi-controller conflict alert: Another controller (') + d.pair_conflict_mac + _(') also has pairing active. This device is locked as controller and will not demote; to adopt the other device as an agent, unbind or reset it first.') ])
 			]) : '',
@@ -1423,7 +1454,17 @@ return view.extend({
 						(isEnabled && d.total_clients > 0) ? E('div', { 'class': 'zmesh-sub', 'style': 'font-size:11.5px;margin-top:2px;' },
 							'5G/MLO ' + sum5gMlo + ' · 2.4G ' + sum2g +
 							(csum.wifi_unknown ? (' · Wi-Fi ' + csum.wifi_unknown) : '') + (' ' + _('· Wired') + ' ') + sumWired) : ''
-					])
+					]),
+					d.ac_overview ? E('div', { 'class': 'zmesh-stat' }, [
+						E('div', { 'class': 'zmesh-stat-k' }, _('AC 6-Domain & VLAN Convergence')),
+						E('div', { 'class': 'zmesh-stat-v' }, [
+							String((d.ac_overview.uci_profiles || []).length) + ' ' + _('SSIDs') + ' · ' +
+							String((d.ac_overview.uci_groups || []).length) + ' ' + _('Groups') +
+							(Number(d.ac_overview.pre_provisioned_nodes || 0) > 0 ? (' · ' + String(d.ac_overview.pre_provisioned_nodes) + ' ' + _('Pre-Prov')) : '')
+						]),
+						(d.ac_overview.local_domains && d.ac_overview.local_domains.length) ?
+							api.renderDomainBadges(d.ac_overview.local_domains) : ''
+					]) : ''
 				])
 			]),
 
@@ -1669,7 +1710,13 @@ return view.extend({
 			return Promise.resolve();
 		var self = this;
 		var seq = ++this.refreshSeq;
-		return api.getDashboard().then(function(d) {
+		return Promise.all([
+			api.getDashboard(),
+			L.resolveDefault(api.getAcOverview(), null)
+		]).then(function(res) {
+			var d = res[0] || {};
+			if (res[1] && typeof res[1] === 'object')
+				d.ac_overview = res[1];
 			if (seq === self.refreshSeq && !self.busy && !api.isTopoDragging() && (Date.now() - self.topoLastResizeAt) >= 1200)
 				self.mountContent(container, d);
 		});

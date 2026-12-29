@@ -37,7 +37,7 @@ Wi-Fi-populated board device trees.
  # pci_root.c driver but don't support standard ECAM config access.
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-zx279133.c
-@@ -0,0 +1,1680 @@
+@@ -0,0 +1,1693 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PCIe Root Complex and MSI controller driver for ZTE ZX279133 / ZX279132 SoCs
@@ -1139,18 +1139,23 @@ Wi-Fi-populated board device trees.
 +	dw_pcie_writel_dbi(pci, PCIE_PORT_LINK_CONTROL, val);
 +
 +	/*
-+	 * 0x9c (LNKCAP2) + 0xa0 (LNKCTL2.TLS): dw_pcie_link_set_max_speed()
-+	 * only updates LNKCAP/LNKCTL2 and leaves ZX279132 pcie0 hardware-default
-+	 * LNKCAP2 at Gen1-only (0x02), so advertise Gen2/Gen3 bits explicitly.
++	 * 0x9c (LNKCAP2) + 0xa0 (LNKCTL2.TLS): on ZX279132,
++	 * dw_pcie_link_set_max_speed() only updates LNKCAP/LNKCTL2 and leaves
++	 * pcie0 hardware-default LNKCAP2 at Gen1-only (0x02), so advertise
++	 * Gen2/Gen3 bits explicitly there; leave ZX279133 LNKCAP2 at its
++	 * hardware default where SPEED_CHANGE is already asserted during
++	 * initial link training.
 +	 */
 +	if (pci->max_link_speed >= 1 && pci->max_link_speed <= 3) {
-+		val = dw_pcie_readl_dbi(pci, ZX_PCIE_DBI_LNKCAP2);
-+		val |= PCI_EXP_LNKCAP2_SLS_2_5GB;
-+		if (pci->max_link_speed >= 2)
-+			val |= PCI_EXP_LNKCAP2_SLS_5_0GB;
-+		if (pci->max_link_speed >= 3)
-+			val |= PCI_EXP_LNKCAP2_SLS_8_0GB;
-+		dw_pcie_writel_dbi(pci, ZX_PCIE_DBI_LNKCAP2, val);
++		if (pcie->is_zx279132) {
++			val = dw_pcie_readl_dbi(pci, ZX_PCIE_DBI_LNKCAP2);
++			val |= PCI_EXP_LNKCAP2_SLS_2_5GB;
++			if (pci->max_link_speed >= 2)
++				val |= PCI_EXP_LNKCAP2_SLS_5_0GB;
++			if (pci->max_link_speed >= 3)
++				val |= PCI_EXP_LNKCAP2_SLS_8_0GB;
++			dw_pcie_writel_dbi(pci, ZX_PCIE_DBI_LNKCAP2, val);
++		}
 +
 +		val = dw_pcie_readl_dbi(pci, ZX_PCIE_DBI_LNKCTL2);
 +		val &= ~ZX_PCIE_DBI_LNKCTL2_TLS_MASK;
@@ -1297,15 +1302,14 @@ Wi-Fi-populated board device trees.
 +	(void)readl(pcie->csr_base + ZX_PCIE_CSR_APP_CTRL);
 +
 +	/*
-+	 * On ZX279132, keep SYSCTRL + perst_off released here so the next
-+	 * start_link() finishes MSI/DBI configuration with PERST#=1 before
-+	 * issuing its own clean PERST# low pulse and 200 ms LTSSM hold.
++	 * Keep SYSCTRL + perst_off released on both ZX279132 and ZX279133:
++	 * clearing it here leaves the controller in reset while the next
++	 * start_link() programs MSI/DBI registers, and on ZX279133 clearing
++	 * SYSCTRL + 0x48 (shared PHY/controller reset bit) wipes both root
++	 * ports' DBI config back to [bus 00-00] and drops an already-live
++	 * pcie0 link. Boards that need a PERST# pulse issue it inside
++	 * start_link() (is_zx279132 or zte,pcie-retrain) after DBI setup.
 +	 */
-+	if (!pcie->is_zx279132) {
-+		val = readl(pcie->sys_base + pcie->perst_off);
-+		writel(val & ~ZX_SYS_PERST_RELEASE,
-+		       pcie->sys_base + pcie->perst_off);
-+	}
 +}
 +
 +static const struct dw_pcie_ops zx279133_dw_pcie_ops = {
@@ -1458,16 +1462,25 @@ Wi-Fi-populated board device trees.
 +	}
 +
 +	if (!zx279133_pcie_link_up(&port->pci)) {
-+		enum dw_pcie_ltssm ltssm = zx279133_pcie_get_ltssm(&port->pci);
-+		bool stuck_poll = (ltssm == DW_PCIE_LTSSM_POLL_ACTIVE ||
-+				   ltssm == DW_PCIE_LTSSM_POLL_COMPLIANCE);
++		bool stuck_poll = false;
++
++		if (port->is_zx279132) {
++			enum dw_pcie_ltssm ltssm =
++				zx279133_pcie_get_ltssm(&port->pci);
++
++			stuck_poll = (ltssm == DW_PCIE_LTSSM_POLL_ACTIVE ||
++				      ltssm == DW_PCIE_LTSSM_POLL_COMPLIANCE);
++		}
 +
 +		/*
 +		 * Only retry ports explicitly opted into zte,pcie-retrain or
-+		 * ports where receiver termination was already detected and
-+		 * LTSSM wedged in POLL_ACTIVE / POLL_COMPLIANCE; unoccupied
-+		 * slots (e.g. G7615 CU without Wi-Fi) stay in DETECT_ACT and
-+		 * skip retries with zero added boot latency.
++		 * ZX279132 ports where receiver termination was already
++		 * detected and LTSSM wedged in POLL_ACTIVE / POLL_COMPLIANCE;
++		 * unoccupied slots (e.g. G7615 CU without Wi-Fi) stay in
++		 * DETECT_ACT and skip retries with zero added boot latency.
++		 * On ZX279133 dual-HIF MT7916 boards, do not trigger
++		 * unrequested stop_link()/start_link() retries on the second
++		 * port after the companion HIF is already up.
 +		 */
 +		if ((port->pcie_retrain && !wait_companion) || stuck_poll) {
 +			unsigned int retry;

@@ -291,6 +291,7 @@ bool resolve_mac_or_ip(const char *arg, uint8_t mac_out[6], char ip_out[64]);
 bool parse_weights_str(const char *s, uint32_t weights[8]);
 uint32_t count_custom_oaf_lines(const char *path);
 size_t collect_uci_mac_policies(const struct zc_uci_doc *doc, int cur_wday, int cur_min, struct parsed_mac_pol *out, size_t cap);
+size_t keep_device_block_policies(struct parsed_mac_pol *pols, size_t npol);
 void emit_kernel_mac_policy_line(struct zc_buf *kcmd, const struct parsed_mac_pol *mp);
 void emit_kernel_app_limits(const struct zc_uci_doc *doc, struct zc_buf *kcmd);
 void find_client_limit_entry(const struct zc_uci_doc *cl_doc, const uint8_t mac[6], uint64_t *up_bps_out, uint64_t *dn_bps_out, uint32_t *burst_out);

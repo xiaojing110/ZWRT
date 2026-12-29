@@ -61,6 +61,22 @@ typedef enum {
 	ZMESH_IR_EV_OEM_TELEMETRY
 } zmesh_ir_event_kind_t;
 
+/* Node capability bitmask (platform-agnostic, synchronized with controller zmesh_ir.h) */
+#define ZMESH_CAP_LED            (1U << 0)
+#define ZMESH_CAP_REBOOT         (1U << 1)
+#define ZMESH_CAP_RADIO_OVERRIDE (1U << 2)
+#define ZMESH_CAP_UPGRADE        (1U << 3)
+#define ZMESH_CAP_STEER          (1U << 4)
+#define ZMESH_CAP_KICK           (1U << 5)
+#define ZMESH_CAP_PORTS          (1U << 6)
+#define ZMESH_CAP_LOCATE         (1U << 7)
+#define ZMESH_CAP_11R_FT         (1U << 8)
+#define ZMESH_CAP_8021Q_VAP      (1U << 9)
+#define ZMESH_CAP_PORT_VLAN      (1U << 10)
+#define ZMESH_CAP_QOS_RATELIMIT  (1U << 11)
+#define ZMESH_CAP_WIDS_SCAN      (1U << 12)
+#define ZMESH_CAP_POE_PSE        (1U << 13)
+
 #define ZMESH_MAX_PORTS          12U
 #define ZMESH_MAX_NR_ENTRIES     12U
 #define ZMESH_MAX_BTM_CANDS      3U
@@ -265,6 +281,15 @@ struct zmesh_wsc_acl {
 	uint8_t macs[ZMESH_WSC_MAX_ACL][6];
 };
 
+/* Per-band credential block carried in the optional EXT_INTENT_DELTA tail */
+#define ZMESH_EXT_MAX_BAND_CREDS 3U
+struct zmesh_intent_band_cred {
+	uint8_t  band_bit;      /* 0=2.4G, 1=5G, 2=6G */
+	char     ssid[33];
+	char     passphrase[65];
+	uint8_t  akm_mask;      /* 0 = fall back to intent-wide akm_mask */
+};
+
 struct zmesh_intent_ir {
 	uint32_t tx_id;
 	char     ssid[33];
@@ -280,6 +305,21 @@ struct zmesh_intent_ir {
 	uint8_t  band_mask;   /* 0=all bands, bit0=2.4G, bit1=5G, bit2=6G */
 	struct zmesh_radio_cfg_set radio_cfg; /* from the M2 */
 	struct zmesh_wsc_acl acl; /* the same */
+	/* v2.0 / v3.0 multi-BSS & VLAN extension fields */
+	bool     split_band;
+	char     ssid_5g[33];
+	char     passphrase_5g[65];
+	uint8_t  akm_mask_5g;
+	bool     guest_enabled;
+	char     guest_ssid[33];
+	char     guest_passphrase[65];
+	uint8_t  guest_akm_mask;
+	uint16_t guest_vlan_id;
+	bool     iot_enabled;
+	char     iot_ssid[33];
+	char     iot_passphrase[65];
+	uint8_t  n_band_creds;
+	struct zmesh_intent_band_cred band_creds[ZMESH_EXT_MAX_BAND_CREDS];
 };
 
 struct zmesh_roam_req_ir {

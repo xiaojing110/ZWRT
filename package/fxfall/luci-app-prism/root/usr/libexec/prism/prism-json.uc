@@ -574,6 +574,70 @@ if (type(src) != 'object') {
 	exit(1);
 }
 
+function auth_error(message) {
+	warn("prism-json: " + message + "\n");
+	exit(1);
+}
+
+function checked_users(users) {
+	if (type(users) != 'array')
+		auth_error("mixed/socks users must be an array");
+
+	let result = [];
+	for (let user in users) {
+		if (type(user) != 'object' || type(user.username) != 'string' ||
+		    type(user.password) != 'string' || !length(user.username) || !length(user.password))
+			auth_error("invalid mixed/socks credentials");
+		for (let prev in result)
+			if (prev.username == user.username)
+				auth_error("duplicate mixed/socks username");
+		push(result, { username: user.username, password: user.password });
+	}
+	return result;
+}
+
+// Never pool credentials from separate listeners into a single mixed inbound.
+let auth_inputs = [];
+if (override_en || 'socks_auth' in src) {
+	if ('inbounds' in src && type(src.inbounds) != 'array')
+		auth_error("inbounds must be an array");
+	for (let ib in (src.inbounds || [])) {
+		if (type(ib) != 'object')
+			auth_error("invalid inbound");
+		if (ib.type == 'mixed' || ib.type == 'socks')
+			push(auth_inputs, ib);
+	}
+}
+
+let mixed_users = [];
+if (override_en) {
+	for (let ib in auth_inputs) {
+		if (!('users' in ib))
+			continue;
+		let users = checked_users(ib.users);
+		if (!length(users))
+			continue;
+		if (length(mixed_users) && sprintf('%J', users) != sprintf('%J', mixed_users))
+			auth_error("conflicting mixed/socks users for one generated listener");
+		mixed_users = users;
+	}
+}
+
+// Legacy profile extension. Never pass the non-standard key to sing-box.
+if ('socks_auth' in src) {
+	if (override_en) {
+		if (!length(mixed_users))
+			mixed_users = checked_users([src.socks_auth]);
+	} else {
+		if (length(auth_inputs) != 1)
+			auth_error("socks_auth requires one mixed/socks inbound without override");
+		let ib = auth_inputs[0];
+		if (!('users' in ib) || !length(checked_users(ib.users)))
+			ib.users = checked_users([src.socks_auth]);
+	}
+	delete src.socks_auth;
+}
+
 if (!override_en) {
 	let out_raw = sprintf('%.2J\n', src);
 	let tmp_raw = dst_path + '.uc.' + (getenv('PRISM_PID') || '0');
@@ -822,12 +886,16 @@ if (dp_mode == 'hybrid') {
 	});
 }
 
-push(inbounds, {
+let mixed_in = {
 	type: 'mixed',
 	tag: 'mixed-in',
 	listen: listen_addr,
 	listen_port: mixed_port
-});
+};
+
+if (length(mixed_users))
+	mixed_in.users = mixed_users;
+push(inbounds, mixed_in);
 
 push(inbounds, {
 	type: 'direct',

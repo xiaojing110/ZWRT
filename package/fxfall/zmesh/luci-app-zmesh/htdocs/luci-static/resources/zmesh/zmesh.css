@@ -1661,3 +1661,96 @@ body.dark .zmesh-modal {
 		max-height: 42vh;
 	}
 }
+
+/* ======================================================================
+ * Enterprise AC v3.1 Styles (6-Domain Badges, Port VLAN Matrix, RRM & WIDS)
+ * ====================================================================== */
+.zmesh-root input[type="checkbox"],
+.zmesh-root input[type="radio"],
+.zmesh-modal input[type="checkbox"],
+.zmesh-modal input[type="radio"] {
+	width: 16px;
+	height: 16px;
+	min-width: 16px;
+	min-height: 16px;
+	vertical-align: middle;
+	accent-color: #2563eb;
+}
+
+.zmesh-dom-strip {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	margin-top: 4px;
+}
+
+.zmesh-dom-chip {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 6px;
+	border-radius: 999px;
+	font-size: 11px;
+	font-family: var(--zmesh-mono, monospace);
+	font-weight: 600;
+	border: 1px solid transparent;
+	line-height: 1.45;
+}
+
+.zmesh-dom-chip.is-applied {
+	background: rgba(22, 163, 74, 0.12);
+	color: #15803d;
+	border-color: rgba(22, 163, 74, 0.28);
+}
+
+.zmesh-dom-chip.is-clamped {
+	background: rgba(217, 119, 6, 0.13);
+	color: #b45309;
+	border-color: rgba(217, 119, 6, 0.32);
+}
+
+.zmesh-dom-chip.is-pending {
+	background: rgba(37, 99, 235, 0.11);
+	color: #1d4ed8;
+	border-color: rgba(37, 99, 235, 0.26);
+}
+
+.zmesh-dom-chip.is-rejected {
+	background: rgba(220, 38, 38, 0.13);
+	color: #b91c1c;
+	border-color: rgba(220, 38, 38, 0.32);
+}
+
+.zmesh-ac-table-wrap {
+	overflow-x: auto;
+	margin-top: 10px;
+}
+
+.zmesh-ac-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 13px;
+}
+
+.zmesh-ac-table th,
+.zmesh-ac-table td {
+	padding: 9px 10px;
+	border-bottom: 1px solid var(--zmesh-border, rgba(148, 163, 184, 0.24));
+	text-align: left;
+	vertical-align: middle;
+}
+
+.zmesh-ac-table th {
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--zmesh-muted, #64748b);
+	white-space: nowrap;
+}
+
+.zmesh-port-row.is-uplink-locked {
+	background: rgba(245, 158, 11, 0.07);
+}
+
+.zmesh-wids-banner {
+	border-left: 4px solid #dc2626;
+}
+

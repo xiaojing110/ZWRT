@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=zmesh
 PKG_VERSION:=1.1.0
-PKG_RELEASE:=30
+PKG_RELEASE:=31
 PKG_LICENSE:=GPL-2.0-only
 PKG_FILE_DEPENDS:=$(CURDIR)/include $(CURDIR)/src $(CURDIR)/files
 
@@ -17,6 +17,7 @@ PKG_CONFIG_DEPENDS:= \
 	CONFIG_ZMESH_BUILTIN_ZMESH_EXT \
 	CONFIG_ZMESH_BUILTIN_OWRT_UBUS \
 	CONFIG_ZMESH_BUILTIN_AIMESH \
+	CONFIG_ZMESH_BUILTIN_XXEASYMESH \
 	CONFIG_ZMESH_ZTE_ROOMPON
 
 include $(INCLUDE_DIR)/package.mk
@@ -103,6 +104,10 @@ define Package/zmeshd-ir/config
 	config ZMESH_BUILTIN_AIMESH
 		bool "Builtin: Zero-Inject QMesh / ASUS AiMesh (OUI F8:32:E4, TCP/UDP 7788)"
 		default n
+
+	config ZMESH_BUILTIN_XXEASYMESH
+		bool "Builtin: XxEasyMesh original-firmware extension driver (H3C/Realtek)"
+		default y
 	endif
 	endif
 endef
@@ -148,12 +153,13 @@ $(eval $(call ZMeshModPackage,easymesh,WFA EasyMesh R1-R3+,easymesh))
 $(eval $(call ZMeshModPackage,tplink-tpds,TP-Link TPDS (00:0A:EB),tplink_tpds))
 $(eval $(call ZMeshModPackage,zte-oem,ZTE OEM 1905 (00:19:C6),zte_oem,+ZMESH_ZTE_ROOMPON:libjson-c +ZMESH_ZTE_ROOMPON:zlib))
 $(eval $(call ZMeshModPackage,zml2,ZMesh Native L2 (ZML2),zml2))
-$(eval $(call ZMeshModPackage,zmesh-ext,Optional ZMesh-Ext v1 Bridge (WIP),zmesh_ext))
+$(eval $(call ZMeshModPackage,zmesh-ext,Optional ZMesh-Ext v1 Bridge,zmesh_ext))
 $(eval $(call ZMeshModPackage,owrt-ubus,Zero-Inject QWRT / OpenWrt ubus-HTTP,owrt_ubus))
 $(eval $(call ZMeshModPackage,aimesh,Zero-Inject QMesh / ASUS AiMesh (F8:32:E4),aimesh))
+$(eval $(call ZMeshModPackage,xxeasymesh,XxEasyMesh Extension (H3C/Realtek),xxeasymesh))
 
-TARGET_CPPFLAGS += -I$(PKG_BUILD_DIR)/include
-TARGET_CFLAGS += -std=gnu11 -Wall -Wextra -Werror -Os
+TARGET_CPPFLAGS += -I$(PKG_BUILD_DIR)/include -I$(PKG_BUILD_DIR)/src/daemon
+TARGET_CFLAGS += -std=gnu11 -Wall -Wextra -Werror -Os -Wframe-larger-than=1408
 
 BUILTIN_CFLAGS := -DZMESH_MOD_BUILTIN
 BUILTIN_SRCS :=
@@ -194,6 +200,10 @@ ifneq ($(or $(CONFIG_ZMESH_BUILD_FULL),$(CONFIG_ZMESH_BUILTIN_AIMESH)),)
   BUILTIN_CFLAGS += -DZMESH_BUILTIN_MOD_AIMESH
   BUILTIN_SRCS += $(PKG_BUILD_DIR)/src/modules/proto_aimesh.c
 endif
+ifneq ($(or $(CONFIG_ZMESH_BUILD_FULL),$(CONFIG_ZMESH_BUILTIN_XXEASYMESH)),)
+  BUILTIN_CFLAGS += -DZMESH_BUILTIN_MOD_XXEASYMESH
+  BUILTIN_SRCS += $(PKG_BUILD_DIR)/src/modules/proto_xxeasymesh.c
+endif
 
 # RoomPON in the zte_oem module (builtin and mod_zte_oem.so)
 RP_SRCS :=
@@ -217,7 +227,8 @@ endif
 COMMON_SRCS := \
 	$(PKG_BUILD_DIR)/src/common/zmesh_common.c \
 	$(PKG_BUILD_DIR)/src/common/zmesh_crypto.c \
-	$(PKG_BUILD_DIR)/src/common/zmesh_1905.c
+	$(PKG_BUILD_DIR)/src/common/zmesh_1905.c \
+	$(PKG_BUILD_DIR)/src/common/zmesh_json.c
 TRANS_SRCS := \
 	$(PKG_BUILD_DIR)/src/translator/zmeshd_ir.c \
 	$(PKG_BUILD_DIR)/src/translator/zmeshd_ir_builtins.c
@@ -226,6 +237,13 @@ DAEMON_SRCS := \
 	$(PKG_BUILD_DIR)/src/daemon/zmeshd_datapath.c \
 	$(PKG_BUILD_DIR)/src/daemon/zmeshd_local_hapd.c \
 	$(PKG_BUILD_DIR)/src/daemon/zmeshd_roam.c \
+	$(PKG_BUILD_DIR)/src/daemon/zmesh_mgmt_store.c \
+	$(PKG_BUILD_DIR)/src/daemon/zmesh_reconcile.c \
+	$(PKG_BUILD_DIR)/src/daemon/zmesh_rrm_wids.c \
+	$(PKG_BUILD_DIR)/src/daemon/zmeshd_cfg_nodes.c \
+	$(PKG_BUILD_DIR)/src/daemon/zmeshd_roam_ctrl.c \
+	$(PKG_BUILD_DIR)/src/daemon/zmeshd_1905_wsc.c \
+	$(PKG_BUILD_DIR)/src/daemon/zmesh_rpc.c \
 	$(PKG_BUILD_DIR)/src/daemon/zmeshd_main.c
 
 DYN_MODS := easymesh tplink_tpds zte_oem zml2 zmesh_ext owrt_ubus aimesh
@@ -274,6 +292,8 @@ endef
 define Package/zmeshd/install
 	$(INSTALL_DIR) $(1)/usr/sbin \
 		$(1)/usr/libexec/zmesh/hooks.d/roam.d \
+		$(1)/usr/libexec/zmesh/hooks.d/qos.d \
+		$(1)/usr/libexec/zmesh/hooks.d/poe.d \
 		$(1)/etc/config \
 		$(1)/etc/init.d \
 		$(1)/etc/hotplug.d/button \
@@ -291,9 +311,16 @@ define Package/zmeshd/install
 	$(INSTALL_BIN) ./files/50-zmesh-wps $(1)/etc/hotplug.d/button/50-zmesh-wps
 	$(INSTALL_BIN) ./files/20-zmesh-local-wifi $(1)/etc/hotplug.d/ieee80211/20-zmesh-local-wifi
 	$(INSTALL_BIN) ./files/90-zmesh-migrate $(1)/etc/uci-defaults/90-zmesh-migrate
+	$(INSTALL_BIN) ./files/zmesh-compile-cfg.uc $(1)/usr/libexec/zmesh/zmesh-compile-cfg
+	$(INSTALL_BIN) ./files/apply-local-ac.uc $(1)/usr/libexec/zmesh/apply-local-ac
 	$(INSTALL_BIN) ./files/sync-local-wifi.uc $(1)/usr/libexec/zmesh/sync-local-wifi
+	$(INSTALL_BIN) ./files/agent-net-setup $(1)/usr/libexec/zmesh/agent-net-setup
+	$(INSTALL_BIN) ./files/agent-net-restore $(1)/usr/libexec/zmesh/agent-net-restore
+	$(INSTALL_BIN) ./files/zmesh-ssh-adopt.sh $(1)/usr/libexec/zmesh/ssh-adopt.sh
 	$(INSTALL_BIN) ./files/zmesh-sched.uc $(1)/usr/libexec/zmesh/sched
 	$(INSTALL_BIN) ./files/10-bridge-fdb.sh $(1)/usr/libexec/zmesh/hooks.d/roam.d/10-bridge-fdb.sh
+	$(INSTALL_BIN) ./files/10-ac-ratelimit.sh $(1)/usr/libexec/zmesh/hooks.d/qos.d/10-ac-ratelimit.sh
+	$(INSTALL_BIN) ./files/poe-ctl.sh $(1)/usr/libexec/zmesh/hooks.d/poe.d/poe-ctl
 	$(INSTALL_DATA) ./files/zmeshd.keep $(1)/lib/upgrade/keep.d/zmeshd
 ifeq ($(CONFIG_ZMESH_ZTE_ROOMPON),y)
 	$(INSTALL_DIR) $(1)/usr/share/zmesh
@@ -316,3 +343,4 @@ $(eval $(call BuildPackage,zmesh-mod-zml2))
 $(eval $(call BuildPackage,zmesh-mod-zmesh-ext))
 $(eval $(call BuildPackage,zmesh-mod-owrt-ubus))
 $(eval $(call BuildPackage,zmesh-mod-aimesh))
+$(eval $(call BuildPackage,zmesh-mod-xxeasymesh))

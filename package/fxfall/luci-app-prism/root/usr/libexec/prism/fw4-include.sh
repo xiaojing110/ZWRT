@@ -6,7 +6,10 @@
 # BusyBox ash/bash (multi-digit IO_NUMBER) and strict POSIX sh (dash).
 
 [ -x /usr/libexec/prism/prism-ctl ] || exit 0
-[ "$(uci -q get prism.config.enabled 2>/dev/null || echo 0)" = "1" ] || exit 0
+case "$(uci -q get prism.config.enabled)" in
+	1|on|true|yes|enabled) ;;
+	*) exit 0 ;;
+esac
 
 (
 	exec 5>&- 6>&- 7>&- 8>&- 9>&- </dev/null >/dev/null 2>&1
