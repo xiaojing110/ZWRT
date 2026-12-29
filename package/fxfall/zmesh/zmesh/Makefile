@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=zmesh
 PKG_VERSION:=1.1.0
-PKG_RELEASE:=31
+PKG_RELEASE:=33
 PKG_LICENSE:=GPL-2.0-only
 PKG_FILE_DEPENDS:=$(CURDIR)/include $(CURDIR)/src $(CURDIR)/files
 
@@ -314,6 +314,7 @@ define Package/zmeshd/install
 	$(INSTALL_BIN) ./files/zmesh-compile-cfg.uc $(1)/usr/libexec/zmesh/zmesh-compile-cfg
 	$(INSTALL_BIN) ./files/apply-local-ac.uc $(1)/usr/libexec/zmesh/apply-local-ac
 	$(INSTALL_BIN) ./files/sync-local-wifi.uc $(1)/usr/libexec/zmesh/sync-local-wifi
+	$(INSTALL_BIN) ./files/restore-adopted-nodes $(1)/usr/libexec/zmesh/restore-adopted-nodes
 	$(INSTALL_BIN) ./files/agent-net-setup $(1)/usr/libexec/zmesh/agent-net-setup
 	$(INSTALL_BIN) ./files/agent-net-restore $(1)/usr/libexec/zmesh/agent-net-restore
 	$(INSTALL_BIN) ./files/zmesh-ssh-adopt.sh $(1)/usr/libexec/zmesh/ssh-adopt.sh

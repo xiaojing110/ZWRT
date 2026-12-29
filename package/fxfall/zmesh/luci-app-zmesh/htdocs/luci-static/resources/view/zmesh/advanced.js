@@ -88,14 +88,26 @@ return view.extend({
 			E('option', { 'value': 'wired', 'selected': cfg.backhaul_mode !== 'auto' && cfg.backhaul_mode !== 'wireless' ? 'selected' : null }, _('Wired Backhaul Only')),
 			E('option', { 'value': 'wireless', 'selected': cfg.backhaul_mode === 'wireless' ? 'selected' : null }, _('Wireless Backhaul Only (802.11s)'))
 		]);
-		var bhChSel = E('select', { 'class': 'zmesh-select', 'disabled': disAttr },
-			[ '36', '40', '44', '48', '149', '153', '157', '161', '165' ].map(function(c) {
-				return E('option', { 'value': c, 'selected': String(cfg.backhaul_channel || '36') === c ? 'selected' : null },
-					(_('5G Channel') + ' ') + c);
-			}));
+		var bhChOpts = [ '36', '40', '44', '48', '149', '153', '157', '161', '165' ];
+		var curBhCh = String(cfg.backhaul_channel || '36');
+		var bhChLabel = _('5G Channel');
+		var isZhCh = bhChLabel !== '5G Channel';
+		var bhChNodes = bhChOpts.map(function(c) {
+			return E('option', { 'value': c, 'selected': curBhCh === c ? 'selected' : null },
+				(bhChLabel + ' ') + c);
+		});
+		if (curBhCh && bhChOpts.indexOf(curBhCh) < 0) {
+			var curBhNum = Number(curBhCh);
+			var isCurDfs = curBhNum >= 52 && curBhNum <= 144;
+			var curTag = isZhCh ? (isCurDfs ? '（当前 DFS）' : '（当前）') : (isCurDfs ? ' (Current DFS)' : ' (Current)');
+			bhChNodes.push(E('option', { 'value': curBhCh, 'selected': 'selected' },
+				(bhChLabel + ' ') + curBhCh + curTag));
+		}
+		var bhChSel = E('select', { 'class': 'zmesh-select', 'disabled': disAttr }, bhChNodes);
 		var meshIdIn = E('input', { 'class': 'zmesh-input', 'value': cfg.mesh_id || 'ZMesh-11S-BACKHAUL', 'disabled': disAttr });
 		var meshKeyIn = E('input', { 'class': 'zmesh-input', 'type': 'password', 'value': cfg.mesh_key || '', 'placeholder': _('8~63 character key; leave empty to keep current'), 'disabled': disAttr });
-		var meshRssiIn = E('input', { 'class': 'zmesh-input', 'type': 'number', 'min': '-95', 'max': '-40', 'value': String(cfg.mesh_rssi_threshold || -78), 'disabled': disAttr });
+		var meshRssiVal = (cfg.mesh_rssi_threshold !== undefined && cfg.mesh_rssi_threshold !== null) ? String(cfg.mesh_rssi_threshold) : '-78';
+		var meshRssiIn = E('input', { 'class': 'zmesh-input', 'type': 'number', 'min': '-95', 'max': '0', 'value': meshRssiVal, 'disabled': disAttr });
 		var wpsGateChk = E('input', { 'type': 'checkbox', 'checked': cfg.wps_gate_1905 !== false ? 'checked' : null, 'disabled': disAttr });
 		var woeInfo = (cfg.woe && typeof cfg.woe === 'object') ? cfg.woe : { supported: false };
 		var woeChk = E('input', {
@@ -217,7 +229,7 @@ return view.extend({
 		nodes.forEach(function(n) {
 			(n.clients || []).forEach(function(c) {
 				var m = String(c.mac || '').toLowerCase();
-				if (m && !seenCli[m]) {
+				if (m && !seenCli[m] && c.conn_type !== 'wired') {
 					seenCli[m] = true;
 					onlineClientOpts.push(E('option', { 'value': m }, [ m + ' (' + (n.alias || n.hostname || n.node_id) + ')' ]));
 				}
@@ -591,7 +603,7 @@ return view.extend({
 				E('div', { 'class': 'zmesh-head' }, [
 					E('div', {}, [
 						E('h3', { 'class': 'zmesh-title' }, _('MAC Access Control')),
-						E('div', { 'class': 'zmesh-sub' }, _('The list applies to all Wi-Fi networks of this unit and to the main Wi-Fi of nodes with the same firmware. Nodes of other makers and older firmware do not take it'))
+						E('div', { 'class': 'zmesh-sub' }, _('The list applies to all Wi-Fi networks of this unit and to the main Wi-Fi of nodes with the same firmware. EasyMesh and stock ZTE nodes take the blacklist if they support it, never the whitelist'))
 					])
 				]),
 				E('div', { 'class': 'zmesh-form', 'style': 'margin-bottom:12px;' }, [
@@ -607,6 +619,9 @@ return view.extend({
 				]),
 				cfg.acl_mlo ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
 					E('span', {}, _('Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client can still connect there'))
+				]) : '',
+				!isAgent && (cfg.acl_mode === 'deny' || cfg.acl_mode === 'allow') && api.noBlockNodes(nodes).length ? E('div', { 'class': 'zmesh-banner zmesh-banner-warn' }, [
+					E('span', {}, [ _('These nodes do not enforce the list, a client it keeps out can still connect there:') + ' ' + api.noBlockNodes(nodes).join(', ') ])
 				]) : '',
 				aclTagsHost,
 				!isAgent ? E('div', { 'style': 'margin-top:16px;' }, [ saveAdvBtn ]) : ''

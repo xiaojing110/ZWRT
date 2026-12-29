@@ -471,13 +471,10 @@ static zmesh_err_t zmesh_ext_exec_action(const struct zmesh_mod_host_api *host,
 						  ZMESH_ETH_P_1905, buf, len);
 	}
 
-	if (act->kind == ZMESH_ACT_KICK ||
-	    act->kind == ZMESH_ACT_BLOCK ||
-	    act->kind == ZMESH_ACT_UNBLOCK) {
+	/* block and unblock: node_block_client() */
+	if (act->kind == ZMESH_ACT_KICK) {
 		uint8_t buf[96];
-		uint8_t ctrl[16];
 		size_t len = 0U, i;
-		struct zmesh_cmdu_writer w;
 		const uint8_t *bssid = target->al_mac;
 		uint16_t mid = host->next_mid ? host->next_mid(host->host_ctx) : g_ext_mid++;
 
@@ -489,17 +486,8 @@ static zmesh_err_t zmesh_ext_exec_action(const struct zmesh_mod_host_api *host,
 				break;
 			}
 		}
-		memcpy(ctrl, bssid, 6U);
-		ctrl[6] = (act->kind == ZMESH_ACT_UNBLOCK) ? 0x01U : 0x02U;
-		ctrl[7] = 0x00U;
-		ctrl[8] = (act->kind == ZMESH_ACT_KICK) ? 5U : 30U;
-		ctrl[9] = 1U;
-		memcpy(ctrl + 10U, act->sta_mac, 6U);
-
-		zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_CLIENT_ASSOC_CTRL,
-				mid, ZMESH_1905_FLAG_LAST_FRAG);
-		if (zmesh_cmdu_put_tlv(&w, ZMESH_TLV_CLIENT_ASSOC_CTRL, ctrl, sizeof(ctrl)) != ZMESH_OK ||
-		    zmesh_cmdu_finish(&w, &len) != ZMESH_OK)
+		if (zmesh_1905_build_assoc_ctrl(buf, sizeof(buf), &len, mid, bssid, true, 5U,
+						&act->sta_mac, 1U) != ZMESH_OK)
 			return ZMESH_ERR_NOSPC;
 		return (zmesh_err_t)host->send_l2(host->host_ctx, target->al_mac,
 						  ZMESH_ETH_P_1905, buf, len);

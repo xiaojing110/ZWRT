@@ -638,3 +638,9 @@ service_triggers() {
 	# runs only on an FTTR master (require_fttr)
 	procd_add_reload_trigger "zmesh" "zte_fttr"
 }
+
+service_started() {
+	[ "$(zmesh_mode)" = full ] || return 0
+	[ -x /usr/libexec/zmesh/restore-adopted-nodes ] || return 0
+	/usr/libexec/zmesh/restore-adopted-nodes </dev/null >/dev/null 2>&1 &
+}

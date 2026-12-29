@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "zte_pond.h"
 
+#include <libubus.h>
+#include <libubox/blobmsg.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -774,6 +776,14 @@ static void pon_leds_init(struct zte_pond_ctx *ctx)
 	ctx->led_pon_mode = -1;
 	ctx->led_los_mode = -1;
 	ctx->led_net_mode = -1;
+	ctx->led_net_wan_mode = -1;
+	ctx->led_net_wan_dirty = false;
+	ctx->led_net_ubus = NULL;
+	ctx->led_net_sub_wan = NULL;
+	ctx->led_net_sub_wan6 = NULL;
+	ctx->led_net_sub_wan_ok = false;
+	ctx->led_net_sub_wan6_ok = false;
+	ctx->next_net_resub_ms = 0;
 	ctx->led_pon_uci_owned = false;
 	ctx->led_los_uci_owned = false;
 	ctx->led_net_uci_owned = false;
@@ -1066,13 +1076,279 @@ static void pon_leds_apply(struct zte_pond_ctx *ctx, int8_t pon_mode,
 			  ctx->led_net_uci_owned, true);
 }
 
+/*
+ * WAN uplink state for the net (broadband) LED. The daemon subscribes to the
+ * netifd interface objects and refreshes on their up/down/address events instead
+ * of polling on a timer. The IPv4 (`wan`) object and the IPv6 object
+ * (`wan6` / `wan_6`) are both considered. A bridged/transparent uplink
+ * (proto "none", or no wan object) hands the lamp back to the PON state.
+ */
+enum { WAN_IF_UP, WAN_IF_PENDING, WAN_IF_V4, WAN_IF_V6, WAN_IF_PROTO, __WAN_IF_MAX };
+static const struct blobmsg_policy wan_if_policy[] = {
+	[WAN_IF_UP]      = { .name = "up",       .type = BLOBMSG_TYPE_BOOL },
+	[WAN_IF_PENDING] = { .name = "pending",  .type = BLOBMSG_TYPE_BOOL },
+	[WAN_IF_V4]      = { .name = "ipv4-address", .type = BLOBMSG_TYPE_ARRAY },
+	[WAN_IF_V6]      = { .name = "ipv6-address", .type = BLOBMSG_TYPE_ARRAY },
+	[WAN_IF_PROTO]   = { .name = "proto",    .type = BLOBMSG_TYPE_STRING },
+};
+
+struct wan_if_cb_data {
+	bool up;
+	bool pending;
+	bool v4;
+	bool v6;
+	char proto[16];
+};
+
+static struct zte_pond_ctx *g_led_net_ctx;
+
+static void wan_if_cb(struct ubus_request *req, int type,
+		      struct blob_attr *msg)
+{
+	struct wan_if_cb_data *d = req->priv;
+	struct blob_attr *tb[__WAN_IF_MAX];
+
+	(void)type;
+	if (!msg || !d)
+		return;
+	memset(tb, 0, sizeof(tb));
+	if (blobmsg_parse(wan_if_policy, __WAN_IF_MAX, tb,
+			  blob_data(msg), blob_len(msg)) != 0)
+		return;
+	if (tb[WAN_IF_UP])
+		d->up = blobmsg_get_bool(tb[WAN_IF_UP]);
+	if (tb[WAN_IF_PENDING])
+		d->pending = blobmsg_get_bool(tb[WAN_IF_PENDING]);
+	if (tb[WAN_IF_V4])
+		d->v4 = blobmsg_data_len(tb[WAN_IF_V4]) > 0;
+	if (tb[WAN_IF_V6])
+		d->v6 = blobmsg_data_len(tb[WAN_IF_V6]) > 0;
+	if (tb[WAN_IF_PROTO]) {
+		const char *p = blobmsg_get_string(tb[WAN_IF_PROTO]);
+
+		strncpy(d->proto, p ? p : "", sizeof(d->proto) - 1);
+		d->proto[sizeof(d->proto) - 1] = '\0';
+	}
+}
+
+static int wan_if_query(struct ubus_context *ub, const char *obj,
+			struct wan_if_cb_data *d)
+{
+	struct blob_buf b = { 0 };
+	uint32_t id = 0;
+
+	memset(d, 0, sizeof(*d));
+	blob_buf_init(&b, 0);
+	if (ubus_lookup_id(ub, obj, &id) != UBUS_STATUS_OK)
+		goto out;
+	if (ubus_invoke(ub, id, "status", b.head, wan_if_cb, d, 30) !=
+	    UBUS_STATUS_OK)
+		goto out;
+	blob_buf_free(&b);
+	return 0;
+out:
+	blob_buf_free(&b);
+	return -1;
+}
+
+/* 2 online, 1 dialing, 0 off, -2 bridged/transparent, -1 query error */
+static int wan_if_link_mode(struct zte_pond_ctx *ctx)
+{
+	struct ubus_context *ub = ctx->led_net_ubus;
+	struct wan_if_cb_data wan, v6;
+	bool online = false, dialing = false, have_any = false, routed = false;
+
+	if (!ub)
+		return -1;
+
+	if (wan_if_query(ub, "network.interface.wan", &wan) == 0) {
+		have_any = true;
+		if (wan.proto[0] && strcmp(wan.proto, "none") != 0)
+			routed = true;
+		if (wan.up && wan.v4)
+			online = true;
+		if (wan.pending)
+			dialing = true;
+	}
+	/* DHCPv6/IPoE/static IPv6 may expose either the standard `wan6`
+	 * object or the vendor `wan_6` one; merge whichever exists. */
+	if (wan_if_query(ub, "network.interface.wan6", &v6) != 0)
+		wan_if_query(ub, "network.interface.wan_6", &v6);
+	if (v6.up || v6.pending || v6.proto[0]) {
+		have_any = true;
+		if (v6.proto[0] && strcmp(v6.proto, "none") != 0)
+			routed = true;
+		if (v6.up && v6.v6)
+			online = true;
+		if (v6.pending)
+			dialing = true;
+	}
+	if (!have_any || !routed)
+		return -2;
+	return online ? 2 : dialing ? 1 : 0;
+}
+
+static int led_net_wan_cb(struct ubus_context *ub, struct ubus_object *obj,
+			  struct ubus_request_data *req, const char *type,
+			  struct blob_attr *msg)
+{
+	(void)ub; (void)obj; (void)req; (void)type; (void)msg;
+	if (g_led_net_ctx)
+		g_led_net_ctx->led_net_wan_dirty = true;
+	return 0;
+}
+
+static void led_net_wan_remove_cb(struct ubus_context *ub,
+				  struct ubus_subscriber *sub, uint32_t id)
+{
+	(void)ub; (void)id;
+	if (!g_led_net_ctx || !sub)
+		return;
+	if (sub == g_led_net_ctx->led_net_sub_wan)
+		g_led_net_ctx->led_net_sub_wan_ok = false;
+	else if (sub == g_led_net_ctx->led_net_sub_wan6)
+		g_led_net_ctx->led_net_sub_wan6_ok = false;
+	g_led_net_ctx->led_net_wan_dirty = true;
+}
+
+static bool led_net_sub_add_object(struct ubus_context *ub,
+				   struct ubus_subscriber *sub,
+				   const char *obj)
+{
+	uint32_t id;
+
+	if (ubus_lookup_id(ub, obj, &id) != UBUS_STATUS_OK)
+		return false;
+	return ubus_subscribe(ub, sub, id) == UBUS_STATUS_OK;
+}
+
+static bool led_net_sub_setup(struct ubus_context *ub,
+			      struct ubus_subscriber **subp, bool *ok,
+			      const char *const *objs, size_t n)
+{
+	struct ubus_subscriber *sub;
+	size_t i, hits = 0;
+
+	*ok = false;
+	if (*subp) {
+		ubus_unregister_subscriber(ub, *subp);
+		free(*subp);
+		*subp = NULL;
+	}
+	sub = calloc(1, sizeof(*sub));
+	if (!sub)
+		return false;
+	sub->cb = led_net_wan_cb;
+	sub->remove_cb = led_net_wan_remove_cb;
+	if (ubus_register_subscriber(ub, sub) != UBUS_STATUS_OK) {
+		free(sub);
+		return false;
+	}
+	for (i = 0; i < n; i++)
+		if (led_net_sub_add_object(ub, sub, objs[i]))
+			hits++;
+	if (!hits) {
+		ubus_unregister_subscriber(ub, sub);
+		free(sub);
+		return false;
+	}
+	*subp = sub;
+	*ok = true;
+	return true;
+}
+
+static void led_net_teardown(struct zte_pond_ctx *ctx)
+{
+	if (ctx->led_net_ubus) {
+		if (ctx->led_net_sub_wan) {
+			ubus_unregister_subscriber(ctx->led_net_ubus,
+						   ctx->led_net_sub_wan);
+			free(ctx->led_net_sub_wan);
+		}
+		if (ctx->led_net_sub_wan6) {
+			ubus_unregister_subscriber(ctx->led_net_ubus,
+						   ctx->led_net_sub_wan6);
+			free(ctx->led_net_sub_wan6);
+		}
+		ubus_free(ctx->led_net_ubus);
+	}
+	ctx->led_net_ubus = NULL;
+	ctx->led_net_sub_wan = NULL;
+	ctx->led_net_sub_wan6 = NULL;
+	ctx->led_net_sub_wan_ok = false;
+	ctx->led_net_sub_wan6_ok = false;
+}
+
+static void led_net_ubus_setup(struct zte_pond_ctx *ctx)
+{
+	static const char *wan_objs[] = { "network.interface.wan" };
+	static const char *wan6_objs[] = { "network.interface.wan6",
+					   "network.interface.wan_6" };
+	struct ubus_context *ub;
+
+	if (ctx->led_net_ubus)
+		return;
+	ub = ubus_connect(NULL);
+	if (!ub)
+		return;
+	ctx->led_net_ubus = ub;
+	g_led_net_ctx = ctx;
+	led_net_sub_setup(ub, &ctx->led_net_sub_wan,
+			  &ctx->led_net_sub_wan_ok, wan_objs, 1);
+	led_net_sub_setup(ub, &ctx->led_net_sub_wan6,
+			  &ctx->led_net_sub_wan6_ok, wan6_objs, 2);
+	ctx->led_net_wan_dirty = true;
+}
+
+static int net_mode_wan_or_pon(struct zte_pond_ctx *ctx, int8_t pon_net_mode)
+{
+	int w;
+	uint64_t now;
+
+	now = zte_mono_ms();
+	if (!ctx->led_net_ubus && now >= ctx->next_net_resub_ms) {
+		ctx->next_net_resub_ms = now + 10000ULL;
+		led_net_ubus_setup(ctx);
+	}
+	if (!ctx->led_net_ubus)
+		return pon_net_mode;
+
+	/* Connected but at least one interface object is unbound yet (netifd
+	 * not up, or a subscribed object was removed): retry the subscription
+	 * on the same slow timer instead of reconnecting each pass. */
+	if (!ctx->led_net_sub_wan_ok || !ctx->led_net_sub_wan6_ok) {
+		if (now >= ctx->next_net_resub_ms) {
+			ctx->next_net_resub_ms = now + 10000ULL;
+			led_net_teardown(ctx);
+			led_net_ubus_setup(ctx);
+		}
+		if (!ctx->led_net_ubus)
+			return pon_net_mode;
+	}
+
+	if (ctx->led_net_wan_dirty) {
+		ctx->led_net_wan_dirty = false;
+		w = wan_if_link_mode(ctx);
+		if (w == -2) {          /* bridged/transparent: keep the PON state */
+			ctx->led_net_wan_mode = -2;
+			return pon_net_mode;
+		}
+		if (w >= 0)
+			ctx->led_net_wan_mode = w;
+	}
+	if (ctx->led_net_wan_mode < 0)
+		return pon_net_mode;
+	return ctx->led_net_wan_mode;
+}
+
 static void pon_leds_update_net(struct zte_pond_ctx *ctx)
 {
 	int8_t net_mode;
 
 	if (!ctx->led_net_dir[0])
 		return;
-	net_mode = (ctx->channel_available && ctx->service_ready) ? 2 : 0;
+	net_mode = net_mode_wan_or_pon(ctx,
+		(ctx->channel_available && ctx->service_ready) ? 2 : 0);
 	pon_leds_refresh_ownership(ctx, zte_mono_ms(),
 				   net_mode != ctx->led_net_mode);
 	pon_led_apply_one(ctx, ctx->led_net_dir, net_mode, &ctx->led_net_mode,
@@ -1296,8 +1572,8 @@ static bool sync_kernel_state(struct zte_pond_ctx *ctx)
 		}
 		ctx->last_onu_state = info.onu_state;
 		ctx->last_onu_id = info.onu_id;
-		net_mode = (mpcp_up &&
-			    (ctx->service_ready || info.service_ready)) ? 2 : 0;
+		net_mode = net_mode_wan_or_pon(ctx,
+			(mpcp_up && (ctx->service_ready || info.service_ready)) ? 2 : 0);
 		pon_leds_apply(ctx, pon_mode, los_mode, net_mode);
 		return true;
 	}
@@ -1362,8 +1638,9 @@ static bool sync_kernel_state(struct zte_pond_ctx *ctx)
 		ctx->last_onu_id = info.onu_id;
 	}
 
-	net_mode = (ctx->channel_available &&
-		    (ctx->service_ready || info.service_ready)) ? 2 : 0;
+	net_mode = net_mode_wan_or_pon(ctx,
+		(ctx->channel_available &&
+		 (ctx->service_ready || info.service_ready)) ? 2 : 0);
 	pon_leds_apply(ctx, pon_mode, los_mode, net_mode);
 	return true;
 }
@@ -2010,9 +2287,9 @@ int main(int argc, char **argv)
 		ipc_clients[i].fd = -1;
 
 	while (!g_stop_flag) {
-		struct pollfd pfds[3 + ZTE_IPC_MAX_CLIENTS];
+		struct pollfd pfds[4 + ZTE_IPC_MAX_CLIENTS];
 		nfds_t nfds = 0;
-		int pon_slot = -1, sock_slot = -1, oam_slot = -1;
+		int pon_slot = -1, sock_slot = -1, oam_slot = -1, ubus_slot = -1;
 		int ipc_slots[ZTE_IPC_MAX_CLIENTS];
 		int timeout_ms = 1000;
 		uint64_t now_ms;
@@ -2124,6 +2401,13 @@ int main(int argc, char **argv)
 			pfds[nfds].revents = 0;
 			nfds++;
 		}
+		if (ctx->led_net_ubus) {
+			ubus_slot = (int)nfds;
+			pfds[nfds].fd = ctx->led_net_ubus->sock.fd;
+			pfds[nfds].events = POLLIN;
+			pfds[nfds].revents = 0;
+			nfds++;
+		}
 		for (i = 0; i < ZTE_IPC_MAX_CLIENTS; i++) {
 			if (ipc_clients[i].fd < 0)
 				continue;
@@ -2182,6 +2466,16 @@ int main(int argc, char **argv)
 			if ((rev & (POLLERR | POLLHUP | POLLNVAL)) || rx_rc < 0) {
 				zte_oam_close_socket(ctx);
 				ctx->next_oam_open_ms = zte_mono_ms() + 1000ULL;
+			}
+		}
+
+		if (ubus_slot >= 0) {
+			short rev = pfds[ubus_slot].revents;
+
+			if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+				led_net_teardown(ctx);
+			} else if (rev & POLLIN) {
+				ubus_handle_event(ctx->led_net_ubus);
 			}
 		}
 
@@ -2256,6 +2550,8 @@ int main(int argc, char **argv)
 			(void)zte_peers_sync(ctx->pon_fd, true);
 		close(ctx->pon_fd);
 	}
+
+	led_net_teardown(ctx);
 
 	zte_secure_zero(&ctx->cfg, sizeof(ctx->cfg));
 	zte_secure_zero(&ctx->fac, sizeof(ctx->fac));

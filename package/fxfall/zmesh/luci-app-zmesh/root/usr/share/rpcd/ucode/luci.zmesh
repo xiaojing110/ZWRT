@@ -240,6 +240,18 @@ function read_passphrase(g) {
 	return '';
 }
 
+/* An ac_guard section goes before the list in global: keep both the same */
+function guard_acl(uci, mode, macs) {
+	uci.foreach('zmesh', 'ac_guard', (s) => {
+		uci.set('zmesh', s['.name'], 'acl_mode', mode);
+		uci.delete('zmesh', s['.name'], 'acl_mac');
+		if (length(macs) > 0)
+			uci.set('zmesh', s['.name'], 'acl_macs', macs);
+		else
+			uci.delete('zmesh', s['.name'], 'acl_macs');
+	});
+}
+
 function read_acl_list(g) {
 	const out = [];
 	const seen = {};
@@ -1748,10 +1760,71 @@ function read_node_overrides(uci) {
 	const map = {};
 	uci.foreach('zmesh', 'node', (s) => {
 		const id = lc(trim('' + (s.node_id || s.al_mac || s['.name'])));
-		if (length(id) > 0)
-			map[id] = s;
+		if (length(id) > 0) {
+			const clean = {};
+			for (let k, v in s) {
+				const lk = lc('' + k);
+				if (lk == 'adopt_pass' || index(lk, 'password') >= 0 || match(lk, /_pass$/))
+					continue;
+				clean[k] = v;
+			}
+			map[id] = clean;
+		}
 	});
 	return map;
+}
+
+function detect_live_mesh_channel() {
+	const p = popen('iw dev 2>/dev/null', 'r');
+	if (!p)
+		return '';
+	let in_mesh = false;
+	let line;
+	while ((line = p.read('line')) != null) {
+		if (match(line, /^\t*Interface\s+/)) {
+			in_mesh = false;
+		} else if (match(line, /type\s+mesh point/i)) {
+			in_mesh = true;
+		} else if (in_mesh) {
+			const m = match(line, /channel\s+([0-9]+)\b/);
+			if (m) {
+				p.close();
+				return m[1];
+			}
+		}
+	}
+	p.close();
+	return '';
+}
+
+function find_uci_mesh_backhaul(uci) {
+	try {
+		uci.load('wireless');
+		let hit = null;
+		uci.foreach('wireless', 'wifi-iface', (ws) => {
+			if (hit)
+				return;
+			if (lc(trim('' + (ws.mode || ''))) != 'mesh' || ws.disabled == '1')
+				return;
+			const dev = '' + (ws.device || '');
+			let ch = dev ? trim('' + (uci.get('wireless', dev, 'channel') || '')) : '';
+			if (!length(ch) || lc(ch) == 'auto')
+				ch = detect_live_mesh_channel();
+			const raw_rssi = ws.mesh_rssi_threshold;
+			const rssi = (raw_rssi != null && trim('' + raw_rssi) != '') ? +raw_rssi : 0;
+			hit = {
+				section: ws['.name'],
+				device: dev,
+				channel: ch,
+				mesh_id: '' + (ws.mesh_id || ''),
+				key: '' + (ws.key || ''),
+				rssi
+			};
+		});
+		return hit;
+	} catch (e) {
+		return null;
+	}
 }
 
 function lookup_override(overrides, nid) {
@@ -1923,6 +1996,47 @@ function normalize_remote_radios(raw_radios, norm_proto, ov) {
 	return out;
 }
 
+function read_mesh_backhaul_stats(ifname) {
+	const out = { rssi: null, tx_mbps: 0, rx_mbps: 0 };
+	if (!ifname || !is_wireless_bridge_port(ifname) || !match(ifname, /^[A-Za-z0-9_.-]{1,32}$/))
+		return out;
+	const p = popen(`iw dev ${ifname} station dump 2>/dev/null`, 'r');
+	if (!p)
+		return out;
+	const raw = p.read('all') || '';
+	p.close();
+	let cur = null;
+	let fallback = null;
+	for (let line in split(raw, '\n')) {
+		const sm = match(line, /^Station\s+[0-9a-fA-F:]{17}/);
+		if (sm) {
+			if (cur && !fallback)
+				fallback = cur;
+			cur = { rssi: null, tx_mbps: 0, rx_mbps: 0, estab: false };
+			continue;
+		}
+		if (!cur)
+			continue;
+		if (index(line, 'mesh plink:') >= 0 && index(line, 'ESTAB') >= 0)
+			cur.estab = true;
+		const sigm = match(line, /^\s*signal:\s*(-[0-9]+)/);
+		if (sigm && cur.rssi == null)
+			cur.rssi = +sigm[1];
+		const txm = match(line, /^\s*tx bitrate:\s*([0-9]+(\.[0-9]+)?)\s*MBit\/s/);
+		if (txm)
+			cur.tx_mbps = int(+txm[1] + 0.5);
+		const rxm = match(line, /^\s*rx bitrate:\s*([0-9]+(\.[0-9]+)?)\s*MBit\/s/);
+		if (rxm)
+			cur.rx_mbps = int(+rxm[1] + 0.5);
+	}
+	if (cur && cur.estab)
+		return { rssi: cur.rssi, tx_mbps: cur.tx_mbps, rx_mbps: cur.rx_mbps };
+	const pick = cur || fallback;
+	if (pick)
+		return { rssi: pick.rssi, tx_mbps: pick.tx_mbps, rx_mbps: pick.rx_mbps };
+	return out;
+}
+
 function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list, agent_info) {
 	const bridge = g.bridge || 'br-lan';
 	const net_maps = read_dhcp_arp_maps();
@@ -2023,11 +2137,16 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 			continue;
 		const ov = lookup_override(overrides, am);
 		const is_online_node = (r.online !== false);
-		const norm_bh = normalize_backhaul(r.backhaul_type);
+		let norm_bh = normalize_backhaul(r.backhaul_type);
 		const br_mac_lc = lc(trim('' + (r.br_mac || '')));
 		const node_fdb_port = fdb_map[am] || (valid_mac(br_mac_lc) ? (fdb_map[br_mac_lc] || '') : '');
 		const bh_port = node_fdb_port || r.backhaul_port || '';
 		const bh_spd = bh_port ? (port_info.speed_by_if[bh_port] || 0) : 0;
+		let bh_mesh_stats = null;
+		if (length(bh_port) > 0 && is_wireless_bridge_port(bh_port) && norm_bh == 'wired') {
+			norm_bh = '80211s';
+			bh_mesh_stats = read_mesh_backhaul_stats(bh_port);
+		}
 
 		if (is_online_node && length(node_fdb_port) > 0 && !is_wireless_bridge_port(node_fdb_port) && norm_bh == 'wired')
 			port_node_count[node_fdb_port] = (port_node_count[node_fdb_port] || 0) + 1;
@@ -2097,6 +2216,7 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 			norm_bh: norm_bh,
 			bh_port: bh_port,
 			bh_spd: bh_spd,
+			bh_mesh_stats: bh_mesh_stats,
 			r_clients: r_clients
 		});
 	}
@@ -2177,7 +2297,8 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 			firmware_upgrade: true,
 			ports: length(port_info.ports) > 0,
 			steer: true,
-			kick: true
+			kick: true,
+			block: !length(wifi_info.radios) || local_wifi_managed(g)
 		}
 	});
 
@@ -2215,11 +2336,15 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 			firmware_upgrade: can_fw_upg,
 			ports: (raw_caps.ports != null) ? !!raw_caps.ports : (length(r_ports) > 0),
 			steer: (raw_caps.steer != null) ? !!raw_caps.steer : true,
-			kick: (raw_caps.kick != null) ? !!raw_caps.kick : true
+			kick: (raw_caps.kick != null) ? !!raw_caps.kick : true,
+			/* false: a client on the MAC list can still use this node */
+			block: raw_caps.block
 		};
 		const lstate = (r.light_state != null) ? +r.light_state : -1;
 		const led_str = (lstate == 1) ? 'on' : ((lstate == 0) ? 'off' : '');
-		const link_rssi = (r.link_rssi_dbm != null && +r.link_rssi_dbm < 0) ? +r.link_rssi_dbm : null;
+		let link_rssi = (r.link_rssi_dbm != null && +r.link_rssi_dbm < 0) ? +r.link_rssi_dbm : null;
+		if (link_rssi == null && item.bh_mesh_stats && item.bh_mesh_stats.rssi != null)
+			link_rssi = item.bh_mesh_stats.rssi;
 
 		push(nodes, {
 			node_id: am,
@@ -2255,8 +2380,8 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 			host_port_mbps: bh_spd,
 			parent_node_id: ctrl_mac,
 			link_rssi_dbm: link_rssi,
-			link_tx_mbps: +(r.link_tx_mbps || bh_spd || 0),
-			link_rx_mbps: +(r.link_rx_mbps || bh_spd || 0),
+			link_tx_mbps: +(r.link_tx_mbps || (item.bh_mesh_stats ? item.bh_mesh_stats.tx_mbps : 0) || bh_spd || 0),
+			link_rx_mbps: +(r.link_rx_mbps || (item.bh_mesh_stats ? item.bh_mesh_stats.rx_mbps : 0) || bh_spd || 0),
 			light_state: lstate,
 			led_state: led_str,
 			rx_packets: +(r.rx_packets || 0),
@@ -2640,6 +2765,42 @@ function raw_node_mac(n) {
 	return lc(trim('' + (n.al_mac || n.node_id || '')));
 }
 
+/* Block or unblock @macs on the nodes at once; returns those that refused */
+function nodes_block(rnodes, act, macs) {
+	const uci = cursor();
+	uci.load('zmesh');
+	const overrides = read_node_overrides(uci);
+	const refused = [];
+	for (let r in rnodes) {
+		if (r.online === false)
+			continue;
+		const nid = raw_node_mac(r);
+		let ok = true;
+		for (let mac in macs)
+			if (!ctl_result(call_ctl([ 'node-action', nid, act, sprintf('%J', { sta_mac: mac }) ])).ok)
+				ok = false;
+		if (!ok)
+			push(refused, lookup_override(overrides, nid).alias || r.name || nid);
+	}
+	return refused;
+}
+
+/* The blacklist is saved: our agents get it with their settings, the others only what changes */
+function deny_changed(old_deny, new_deny) {
+	const added = filter(new_deny, (x) => !(x in old_deny));
+	const removed = filter(old_deny, (x) => !(x in new_deny));
+	if (!length(added) && !length(removed))
+		return;
+	const others = filter(remote_nodes(''), (n) => n.proto_id == 'tplink_tpds' ||
+		(n.proto_id != 'zmesh_ext' && n.capabilities?.block));
+	nodes_block(others, 'block', added);
+	nodes_block(others, 'unblock', removed);
+}
+
+function deny_list(uci) {
+	return (uci.get('zmesh', 'global', 'acl_mode') == 'deny') ? read_acl_list(uci.get_all('zmesh', 'global')) : [];
+}
+
 /* The APs of a node: { bssid, band, ssid, channel, bw } */
 function node_aps(target_node_id, local_id, rnodes) {
 	const out = [];
@@ -2722,8 +2883,10 @@ function locate_client(mac, hint_node_id, local_id, rnodes) {
 			const bssid = lc(trim('' + (c.bssid || '')));
 			const rad = filter(type(n.radios) == 'array' ? n.radios : [], (x) => bssid && lc('' + (x?.bssid || '')) == bssid)[0];
 			const hit = { obj: '', node: raw_node_mac(n), proto: normalize_proto(n.proto_id || n.proto), bssid,
-				      ssid: '' + (rad?.ssid || ''), band: normalize_radio_band(rad?.band || c.band) };
-			if (!found || hit.node == hint)
+				      ssid: '' + (rad?.ssid || ''), band: normalize_radio_band(rad?.band || c.band),
+				      wired: lc('' + (c.conn_type || c.band || '')) in [ 'wired', 'lan' ] };
+			/* A node also sees the Wi-Fi clients of the APs behind its LAN ports: as wired */
+			if (!found || (found.wired && !hit.wired) || (hit.node == hint && hit.wired == found.wired))
 				found = hit;
 		}
 	}
@@ -3142,6 +3305,15 @@ const methods = {
 
 			const overrides = read_node_overrides(uci);
 			const acl_macs = read_acl_list(g);
+			const g_bh_policy = g.backhaul_policy || 'wired';
+			const uci_mesh = !(g_bh_policy in [ 'auto', 'wireless' ]) ? find_uci_mesh_backhaul(uci) : null;
+			const cfg_bh_mode = uci_mesh ? 'wireless' : g_bh_policy;
+			const cfg_bh_ch = (uci_mesh && length(uci_mesh.channel) > 0) ? uci_mesh.channel : (g.backhaul_channel || '36');
+			const cfg_mesh_id = (uci_mesh && length(uci_mesh.mesh_id) > 0) ? uci_mesh.mesh_id : (g.mesh_id || 'ZMesh-11S-BACKHAUL');
+			const cfg_mesh_key = uci_mesh ? uci_mesh.key : (g.mesh_key || '');
+			const cfg_mesh_rssi = uci_mesh
+				? uci_mesh.rssi
+				: ((g.mesh_rssi_threshold != null && trim('' + g.mesh_rssi_threshold) != '') ? +g.mesh_rssi_threshold : -78);
 
 			const extra_bss = [];
 			uci.foreach('zmesh', 'bss', (s) => {
@@ -3248,12 +3420,14 @@ const methods = {
 				roam_reject_backoff_ms: +(g.roam_reject_backoff_ms || 10000),
 				roam_auto_steer: (g.roam_auto_steer != '0'),
 				roam_force: g.roam_force == '1',
-				backhaul_mode: g.backhaul_policy || 'wired',
+				backhaul_mode: cfg_bh_mode,
 				backhaul_available: !!access(BACKHAUL_BIN),
-				backhaul_channel: g.backhaul_channel || '36',
-				mesh_id: g.mesh_id || 'ZMesh-11S-BACKHAUL',
-				mesh_key: g.mesh_key || '',
-				mesh_rssi_threshold: +(g.mesh_rssi_threshold || -78),
+				uci_mesh_backhaul: !!uci_mesh,
+				uci_mesh_section: uci_mesh ? uci_mesh.section : '',
+				backhaul_channel: cfg_bh_ch,
+				mesh_id: cfg_mesh_id,
+				mesh_key: cfg_mesh_key,
+				mesh_rssi_threshold: cfg_mesh_rssi,
 				fast_roam_offload: opt_bool(g, 'fast_roam_offload', 'woe_offload', true),
 				woe_offload: opt_bool(g, 'fast_roam_offload', 'woe_offload', true),
 				woe: woe_status(),
@@ -3938,17 +4112,23 @@ const methods = {
 				return { ok: false, error: '全局 Beacon 周期需在 40..1000 ms 之间（默认 100 ms）' };
 
 			const mrssi = +(p.mesh_rssi_threshold ?? -78);
-			if (mrssi < -95 || mrssi > -40)
-				return { ok: false, error: '802.11s 节点接入最低 RSSI 必须在 -95..-40 dBm 负数区间内' };
+			if (mrssi != 0 && (mrssi < -95 || mrssi > -40))
+				return { ok: false, error: '802.11s 节点接入最低 RSSI 需为 0（不限制）或在 -95..-40 dBm 负数区间内' };
 
 			const bh_ch = '' + (p.backhaul_channel || '36');
 			if (!(bh_ch in VALID_5G_CHANNELS))
 				return { ok: false, error: '无线回程信道需选择合法的 5G 信道 (36..64 / 100..144 / 149..165)' };
 
+			const cdir = getenv('ZMESH_UCI_CONFDIR');
+			const uci = cdir ? cursor(cdir) : cursor();
+			uci.load('zmesh');
+			const cur_bh_policy = uci.get('zmesh', 'global', 'backhaul_policy') || 'wired';
+			const uci_mesh = !(cur_bh_policy in [ 'auto', 'wireless' ]) ? find_uci_mesh_backhaul(uci) : null;
+			const allow_uci_mesh_ch = !!(uci_mesh && length(uci_mesh.channel) > 0 && bh_ch == uci_mesh.channel);
 			const bh_policy = (p.backhaul_mode in [ 'auto', 'wireless' ]) ? p.backhaul_mode : 'wired';
-			if (bh_policy != 'wired' && +bh_ch >= 52 && +bh_ch <= 144)
+			if (bh_policy != 'wired' && +bh_ch >= 52 && +bh_ch <= 144 && !allow_uci_mesh_ch)
 				return { ok: false, error: '无线回程不能使用 DFS 雷达信道，请选择 36..48 或 149..165' };
-			if (bh_policy != 'wired' && cursor().get('zmesh', 'global', 'band_5g_disabled') == '1')
+			if (bh_policy != 'wired' && uci.get('zmesh', 'global', 'band_5g_disabled') == '1')
 				return { ok: false, error: '无线回程使用 5G，请先在「快速设置」打开 5G Wi-Fi' };
 
 			const mkey = '' + (p.mesh_key ?? '');
@@ -4025,12 +4205,9 @@ const methods = {
 				}
 			}
 
-			const cdir = getenv('ZMESH_UCI_CONFDIR');
-			const uci = cdir ? cursor(cdir) : cursor();
 			if (bh_policy != 'wired' && !access(BACKHAUL_BIN) &&
-			    bh_policy != uci.get('zmesh', 'global', 'backhaul_policy'))
+			    bh_policy != cur_bh_policy && !(uci_mesh && bh_policy == 'wireless'))
 				return { ok: false, error: '无线回程需要先安装软件包 zmesh-backhaul' };
-			uci.load('zmesh');
 			if (!uci.get('zmesh', 'global'))
 				uci.set('zmesh', 'global', 'zmesh');
 
@@ -4094,16 +4271,43 @@ const methods = {
 			uci.set('zmesh', 'global', 'roam_auto_steer', rauto_val ? '1' : '0');
 			uci.set('zmesh', 'global', 'roam_force', p.roam_force ? '1' : '0');
 			uci.set('zmesh', 'global', 'beacon_interval', '' + int(bint));
-			uci.set('zmesh', 'global', 'backhaul_policy', bh_policy);
-			uci.delete('zmesh', 'global', 'backhaul_mode');
-			uci.delete('zmesh', 'global', 'backhaul_band');
-			uci.set('zmesh', 'global', 'backhaul_channel', bh_ch);
-			uci.set('zmesh', 'global', 'mesh_id', mid);
-			if (length(mkey) >= 8)
-				uci.set('zmesh', 'global', 'mesh_key', mkey);
-			else if (length(uci.get('zmesh', 'global', 'mesh_key') || '') < 8)
-				uci.set('zmesh', 'global', 'mesh_key', substr(gen_random_hex16(), 0, 24));
-			uci.set('zmesh', 'global', 'mesh_rssi_threshold', '' + int(mrssi));
+			let mesh_reload_radio = '';
+			if (uci_mesh && bh_policy == 'wireless') {
+				/* Keep zmesh.global.backhaul_policy='wired' so zmesh-backhaul does not spawn a conflicting mesh0. */
+				let mesh_changed = false;
+				if (mid != uci_mesh.mesh_id) {
+					uci.set('wireless', uci_mesh.section, 'mesh_id', mid);
+					mesh_changed = true;
+				}
+				if (length(mkey) >= 8 && mkey != uci_mesh.key) {
+					uci.set('wireless', uci_mesh.section, 'key', mkey);
+					mesh_changed = true;
+				}
+				if (int(mrssi) != int(uci_mesh.rssi)) {
+					uci.set('wireless', uci_mesh.section, 'mesh_rssi_threshold', '' + int(mrssi));
+					mesh_changed = true;
+				}
+				if (mesh_changed) {
+					uci.commit('wireless');
+					mesh_reload_radio = uci_mesh.device;
+				}
+			} else {
+				if (uci_mesh && bh_policy == 'wired') {
+					uci.set('wireless', uci_mesh.section, 'disabled', '1');
+					uci.commit('wireless');
+					mesh_reload_radio = uci_mesh.device;
+				}
+				uci.set('zmesh', 'global', 'backhaul_policy', bh_policy);
+				uci.delete('zmesh', 'global', 'backhaul_mode');
+				uci.delete('zmesh', 'global', 'backhaul_band');
+				uci.set('zmesh', 'global', 'backhaul_channel', bh_ch);
+				uci.set('zmesh', 'global', 'mesh_id', mid);
+				if (length(mkey) >= 8)
+					uci.set('zmesh', 'global', 'mesh_key', mkey);
+				else if (length(uci.get('zmesh', 'global', 'mesh_key') || '') < 8)
+					uci.set('zmesh', 'global', 'mesh_key', substr(gen_random_hex16(), 0, 24));
+				uci.set('zmesh', 'global', 'mesh_rssi_threshold', '' + int(mrssi));
+			}
 			if (fro_set) {
 				uci.set('zmesh', 'global', 'fast_roam_offload', fro_val ? '1' : '0');
 				uci.delete('zmesh', 'global', 'woe_offload');
@@ -4111,12 +4315,14 @@ const methods = {
 			const woe_st = (p.woe_hw_offload != null) ? woe_apply(!!p.woe_hw_offload) : woe_status();
 			if (p.wps_gate_1905 != null)
 				uci.set('zmesh', 'global', 'wps_gate_1905', p.wps_gate_1905 ? '1' : '0');
+			const old_deny = deny_list(uci);
 			uci.set('zmesh', 'global', 'acl_mode', acl_mode);
 			uci.delete('zmesh', 'global', 'acl_macs');
 			if (length(valid_macs) > 0)
 				uci.set('zmesh', 'global', 'acl_mac', valid_macs);
 			else
 				uci.delete('zmesh', 'global', 'acl_mac');
+			guard_acl(uci, acl_mode, valid_macs);
 
 			if (type(p.timers) == 'array') {
 				const stale_tm = [];
@@ -4140,8 +4346,12 @@ const methods = {
 			const is_en = (uci.get('zmesh', 'global', 'enabled') == '1');
 			if (getenv('ZMESH_DRY_RUN') == '1')
 				return { ok: true, enabled: is_en, service_running: false, roam_11r: r11r_mode, woe: woe_st, woe_reboot_required: !!woe_st.reboot_required };
-			if (is_en)
+			if (mesh_reload_radio && match(mesh_reload_radio, /^[a-zA-Z0-9_]+$/))
+				system(`/sbin/wifi reload ${mesh_reload_radio} >/dev/null 2>&1`);
+			if (is_en) {
+				deny_changed(old_deny, deny_list(uci));
 				sync_local_wifi(true);
+			}
 			const running = is_en ? ensure_zmeshd(true, false, null) : false;
 			sched_reload();
 			return { ok: true, enabled: is_en, service_running: running, roam_11r: r11r_mode, woe: woe_st, woe_reboot_required: !!woe_st.reboot_required };
@@ -4216,6 +4426,15 @@ const methods = {
 					const r = node_action(target, 'unbind', null);
 					if (!r.ok)
 						return { ok: false, error: r.error || '远端节点解绑失败' };
+					const usec = safe_node_sec(target);
+					if (uci.get('zmesh', usec)) {
+						uci.delete('zmesh', usec, 'adopt_host');
+						uci.delete('zmesh', usec, 'adopt_port');
+						uci.delete('zmesh', usec, 'adopt_user');
+						uci.delete('zmesh', usec, 'adopt_pass');
+						uci.delete('zmesh', usec, 'adopt_profile');
+						uci.commit('zmesh');
+					}
 					return { ok: true, result: r.result };
 				}
 				if (is_fttr_slave_local(uci) && access('/usr/sbin/zmesh-agent')) {
@@ -4284,15 +4503,31 @@ const methods = {
 					const r = zmesh_call_ready(adopt_args);
 					if (!r.ok)
 						return { ok: false, error: r.error || '纳入零注入节点失败' };
-					if (mac) {
-						const sec = safe_node_sec(mac);
+					const saved_mac = mac || normalize_unicast_mac((r.result && r.result.al_mac) || '');
+					if (saved_mac) {
+						const sec = safe_node_sec(saved_mac);
+						const saved_proto = length(raw_proto) > 0 ? raw_proto : lc(trim('' + ((r.result && r.result.proto_id) || '')));
 						uci.set('zmesh', sec, 'node');
-						uci.set('zmesh', sec, 'node_id', mac);
-						uci.set('zmesh', sec, 'al_mac', mac);
-						if (length(raw_proto) > 0)
-							uci.set('zmesh', sec, 'proto', raw_proto);
+						uci.set('zmesh', sec, 'node_id', saved_mac);
+						uci.set('zmesh', sec, 'al_mac', saved_mac);
+						if (length(saved_proto) > 0)
+							uci.set('zmesh', sec, 'proto', saved_proto);
+						uci.set('zmesh', sec, 'adopt_host', host);
+						if (port > 0)
+							uci.set('zmesh', sec, 'adopt_port', '' + int(port));
+						else
+							uci.delete('zmesh', sec, 'adopt_port');
+						if (length(user) > 0)
+							uci.set('zmesh', sec, 'adopt_user', user);
+						else
+							uci.delete('zmesh', sec, 'adopt_user');
+						if (length(pwd) > 0)
+							uci.set('zmesh', sec, 'adopt_pass', pwd);
+						else
+							uci.delete('zmesh', sec, 'adopt_pass');
+						uci.set('zmesh', sec, 'adopt_profile', prof);
 						if (length(p.vendor || '') > 0)
-						uci.set('zmesh', sec, 'vendor', clean_text(p.vendor, 32));
+							uci.set('zmesh', sec, 'vendor', clean_text(p.vendor, 32));
 						if (length(p.model || '') > 0)
 							uci.set('zmesh', sec, 'model', clean_text(p.model, 48));
 						uci.commit('zmesh');
@@ -4460,8 +4695,12 @@ const methods = {
 				let acl_mode = (g.acl_mode in [ 'deny', 'allow' ]) ? g.acl_mode : 'disabled';
 				const cur_list = read_acl_list(g);
 				const next_list = [];
+				const rnodes = remote_nodes(local_id);
+				let on_wifi = true;
 
 				if (act == 'ban') {
+					const at = locate_client(mac, '', local_id, rnodes);
+					on_wifi = length(at.obj) > 0 || (length(at.node) > 0 && !at.wired);
 					if (acl_mode == 'allow') {
 						for (let m in cur_list) {
 							if (m != mac)
@@ -4502,29 +4741,27 @@ const methods = {
 					uci.set('zmesh', 'global', 'acl_mac', next_list);
 				else
 					uci.delete('zmesh', 'global', 'acl_mac');
+				guard_acl(uci, acl_mode, next_list);
 				uci.commit('zmesh');
 
-				/* Before zmeshd is reloaded: should it have to restart, it has no nodes at first */
-				let remote_ok = 0;
-				const not_done = [];
-				const remote_act = (act == 'ban') ? 'block' : 'unblock';
-				for (let r in remote_nodes(local_id)) {
-					if (r.online === false)
-						continue;
-					const br = ctl_result(call_ctl([ 'node-action', raw_node_mac(r), remote_act, sprintf('%J', { sta_mac: mac }) ]));
-					if (br.ok)
-						remote_ok++;
-					else
-						push(not_done, r.name || raw_node_mac(r));
-				}
+				/* Before zmeshd is restarted with the new list: it forgets its nodes then */
+				const not_done = nodes_block(rnodes, (act == 'ban') ? 'block' : 'unblock', [ mac ]);
+				const remote_ok = length(filter(rnodes, (r) => r.online !== false)) - length(not_done);
 				/* The MAC filter of the local APs, then the list zmeshd sends the nodes */
 				sync_local_wifi(true);
 				ensure_zmeshd(true, false, null);
+				const notes = [];
+				if (!on_wifi)
+					push(notes, '未检测到该终端连接 Wi-Fi：黑名单只禁止它连接 Wi-Fi，不影响网线上网');
+				if (act == 'ban' && !local_wifi_managed(g))
+					push(notes, '本机的 Wi-Fi 不由本页管理，黑名单在本机不会长期生效');
+				if (length(not_done))
+					push(notes, (act == 'ban') ?
+						`以下节点不支持拉黑，该终端仍可能连上它们：${join('、', not_done)}` :
+						`以下节点没有执行解除拉黑：${join('、', not_done)}`);
 				return {
 					ok: true, acl_mode: acl_mode, count: length(next_list), remote_dispatched: remote_ok,
-					warning: length(not_done) ? ((act == 'ban') ?
-						`以下节点不支持拉黑，该终端仍可能连上它们：${join('、', not_done)}` :
-						`以下节点没有执行解除拉黑：${join('、', not_done)}`) : ''
+					warning: join('；', notes)
 				};
 			}
 
@@ -5587,6 +5824,7 @@ const methods = {
 				if (length(dg))
 					uci.set('zmesh', 'global', 'default_group', dg);
 			}
+			const old_deny = deny_list(uci);
 			uci.set('zmesh', 'global', 'acl_mode', mode);
 			if (length(macs) > 0)
 				uci.set('zmesh', 'global', 'acl_mac', macs);
@@ -5595,11 +5833,7 @@ const methods = {
 
 			if (!uci.get('zmesh', 'guard_main'))
 				uci.set('zmesh', 'guard_main', 'ac_guard');
-			uci.set('zmesh', 'guard_main', 'acl_mode', mode);
-			if (length(macs) > 0)
-				uci.set('zmesh', 'guard_main', 'acl_macs', macs);
-			else
-				uci.delete('zmesh', 'guard_main', 'acl_macs');
+			guard_acl(uci, mode, macs);
 			uci.set('zmesh', 'guard_main', 'wids_passive_enable', (p.wids_passive_enable === false || p.wids_passive_enable == '0') ? '0' : '1');
 			uci.set('zmesh', 'guard_main', 'poe_watchdog_max_resets_24h', '' + max_resets);
 			uci.commit('zmesh');
@@ -5609,7 +5843,103 @@ const methods = {
 			const rec = call_ctl([ 'reconcile', '--reload' ]);
 			if (!rec.ok && getenv('ZMESH_DRY_RUN') != '1' && access('/usr/libexec/zmesh/apply-local-ac'))
 				system('/usr/libexec/zmesh/apply-local-ac >/dev/null 2>&1');
+			if (uci.get('zmesh', 'global', 'enabled') == '1' && getenv('ZMESH_DRY_RUN') != '1') {
+				/* The reconciler does not hand the list to zmeshd itself, a reload does */
+				deny_changed(old_deny, deny_list(uci));
+				ensure_zmeshd(true, false, null);
+			}
 			return { ok: true, acl_count: length(macs), daemon_reconciled: !!rec.ok };
+		}
+	},
+
+	get_topology_store: {
+		call: function() {
+			const path = '/etc/zmesh/topology_ui.json';
+			const allowed = {
+				'zmesh.topo.layout.v1': true,
+				'zmesh.topo.style.v1': true,
+				'zmesh.topo.pos.v1.modern': true,
+				'zmesh.topo.pos.v1.classic': true,
+				'zmesh.fp.plan.v1': true,
+				'zmesh.fp.pos.v2': true,
+				'zmesh.fp.edit.v1': true,
+				'zmesh.fp.custom.v1': true,
+				'zmesh.fp.expanded.v1': true,
+				'zmesh.fp.groups.v1': true
+			};
+			const raw = read_json_file(path);
+			const out = {};
+			if (type(raw) == 'object') {
+				for (let k, v in raw) {
+					if (allowed[k] && type(v) == 'string')
+						out[k] = v;
+				}
+			}
+			return { ok: true, data: out };
+		}
+	},
+
+	save_topology_store: {
+		args: { payload: {} },
+		call: function(req) {
+			const p = (type(req.args?.payload) == 'object') ? req.args.payload : {};
+			const path = '/etc/zmesh/topology_ui.json';
+			const tmp_path = '/etc/zmesh/.topology_ui.json.tmp';
+			const allowed = {
+				'zmesh.topo.layout.v1': true,
+				'zmesh.topo.style.v1': true,
+				'zmesh.topo.pos.v1.modern': true,
+				'zmesh.topo.pos.v1.classic': true,
+				'zmesh.fp.plan.v1': true,
+				'zmesh.fp.pos.v2': true,
+				'zmesh.fp.edit.v1': true,
+				'zmesh.fp.custom.v1': true,
+				'zmesh.fp.expanded.v1': true,
+				'zmesh.fp.groups.v1': true
+			};
+
+			let data = {};
+			if (type(p.replace) == 'object') {
+				for (let k, v in p.replace) {
+					if (allowed[k] && type(v) == 'string')
+						data[k] = v;
+				}
+			} else {
+				const existing = read_json_file(path);
+				if (type(existing) == 'object') {
+					for (let k, v in existing) {
+						if (allowed[k] && type(v) == 'string')
+							data[k] = v;
+					}
+				}
+				if (type(p.set) == 'object') {
+					for (let k, v in p.set) {
+						if (allowed[k] && type(v) == 'string')
+							data[k] = v;
+					}
+				}
+				if (type(p.remove) == 'array') {
+					for (let k in p.remove) {
+						if (allowed[k])
+							delete data[k];
+					}
+				}
+			}
+
+			const serialized = sprintf('%J\n', data);
+			if (length(serialized) > 700000)
+				return { ok: false, error: '拓扑图数据超过路由器存储上限（700 KB），请缩小自定义底图图片' };
+
+			if (!access('/etc/zmesh'))
+				system('mkdir -p /etc/zmesh');
+			if (!write_json_file(tmp_path, data))
+				return { ok: false, error: '无法写入路由器拓扑存储文件' };
+			chmod(tmp_path, 0o644);
+			if (!rename(tmp_path, path)) {
+				unlink(tmp_path);
+				return { ok: false, error: '无法提交路由器拓扑存储文件' };
+			}
+			return { ok: true, keys: length(keys(data)), bytes: length(serialized) };
 		}
 	}
 };

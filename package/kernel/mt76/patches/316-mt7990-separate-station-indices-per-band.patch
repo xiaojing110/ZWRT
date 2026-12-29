@@ -1,0 +1,36 @@
+From: vhu231 <bocchi@ukr.net>
+Subject: [PATCH] wifi: mt76: mt7996: MT7990: separate station indices per band
+
+A phone that has been on 5 GHz cannot join on 2.4 GHz at the first try, and
+the other way round. The association works, but the frames of the 4-way
+handshake stay in the PLE queue of the station (AC3) and never go on air.
+
+The driver always takes the lowest free WTBL index, so the station gets the
+index it had on the other band. The firmware does not serve an index the first
+time it is used on another band. A new index works at once. Removing the entry
+with STA_REC_REMOVE, other VoW settings or no beamforming do not help.
+
+Take the indices of band 1 from the upper half of the table. If that is full,
+use the lower half as before.
+
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -1157,7 +1157,17 @@
+ 	if (!phy)
+ 		return -EINVAL;
+ 
+-	idx = mt76_wcid_alloc(dev->mt76.wcid_mask, MT7996_WTBL_STA);
++	/*
++	 * MT7990: the first station that gets an index which was used on the
++	 * other band before is not served: its data frames stay in the queue
++	 * of the station. Give each band its own part of the table.
++	 */
++	idx = -1;
++	if (is_mt7990(&dev->mt76) && phy->mt76->band_idx != MT_BAND0)
++		idx = __mt76_wcid_alloc(dev->mt76.wcid_mask,
++					MT7996_WTBL_STA / 2, MT7996_WTBL_STA);
++	if (idx < 0)
++		idx = mt76_wcid_alloc(dev->mt76.wcid_mask, MT7996_WTBL_STA);
+ 	if (idx < 0)
+ 		return -ENOSPC;
+ 

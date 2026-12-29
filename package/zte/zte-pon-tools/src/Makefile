@@ -14,7 +14,7 @@ PONCAL_OBJS := uci_cfg.o pon_calibrate.o pon_calib_bin.o pon_calib_jffs2.o
 all: zte-pond zte-ponctl zte-pon-calibrate
 
 zte-pond: $(POND_OBJS)
-	$(LD_CC) $(LDFLAGS) -o $@ $(POND_OBJS) -lm
+	$(LD_CC) $(LDFLAGS) -o $@ $(POND_OBJS) -lubox -lubus -lm
 
 zte-ponctl: $(PONCTL_OBJS)
 	$(LD_CC) $(LDFLAGS) -o $@ $(PONCTL_OBJS) -lm

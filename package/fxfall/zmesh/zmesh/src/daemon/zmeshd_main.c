@@ -631,6 +631,7 @@ int main(int argc, char **argv)
 			}
 #ifndef ZMESH_NO_WSC
 			renew_tick(st, now);
+			block_tick(st, now);
 #endif
 			zmeshd_run_roam_arbitrator_tick(st, now);
 			st->last_tick_ms = now;
@@ -680,6 +681,7 @@ static void zmeshd_no_main_keep_refs(void)
 	(void)enrolled_remove;
 	(void)renew_profile_loaded;
 	(void)renew_tick;
+	(void)block_tick;
 #endif
 }
 #endif /* !ZMESHD_NO_MAIN */

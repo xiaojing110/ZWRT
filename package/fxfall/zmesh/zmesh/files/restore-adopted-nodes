@@ -1,0 +1,106 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Restore persisted agentless L3 adopted nodes (owrt_ubus / aimesh) after zmeshd starts.
+
+[ "${ZMESH_DRY_RUN:-0}" = "1" ] && exit 0
+
+. /lib/functions.sh
+
+RUN_DIR=/var/run/zmesh
+SOCK_PATH="${RUN_DIR}/zmeshd.sock"
+
+uci_bool() {
+	case "${1:-$2}" in
+	0|off|false|no|disabled) echo 0 ;;
+	*) echo 1 ;;
+	esac
+}
+
+enabled=$(uci_bool "$(uci -q get zmesh.global.enabled)" 1)
+fttr_slave=$(uci_bool "$(uci -q get zmesh.global.fttr_slave)" 0)
+role=$(uci -q get zmesh.global.role || echo controller)
+prpl=$(uci -q get prplmesh.config.enabled 2>/dev/null || echo 0)
+
+[ "$enabled" = "1" ] || exit 0
+[ "$fttr_slave" != "1" ] || exit 0
+[ "$role" != "agent" ] || exit 0
+[ "$prpl" != "1" ] || exit 0
+
+has_targets=0
+
+_check_node() {
+	local sec="$1" proto host
+	config_get proto "$sec" proto ''
+	config_get host "$sec" adopt_host ''
+	[ -n "$host" ] || return 0
+	case "$proto" in
+	owrt_ubus|owrt-ubus|aimesh|qmesh)
+		has_targets=1
+		;;
+	esac
+}
+
+config_load zmesh
+config_foreach _check_node node
+[ "$has_targets" = "1" ] || exit 0
+
+# Wait for zmeshd control socket to become ready (up to 30s)
+i=0
+ready=0
+while [ "$i" -lt 30 ]; do
+	if [ -S "$SOCK_PATH" ] && zmesh-ctl status >/dev/null 2>&1; then
+		ready=1
+		break
+	fi
+	i=$((i + 1))
+	sleep 1
+done
+
+if [ "$ready" != "1" ]; then
+	logger -t zmesh-adopt "zmeshd not ready after 30s; skipping restore of adopted nodes"
+	exit 0
+fi
+
+nodes_json="$(zmesh-ctl nodes 2>/dev/null | tr 'A-F' 'a-f')"
+
+_restore_node() {
+	local sec="$1" proto host port user pass mac prof mac_lc
+	config_get proto "$sec" proto ''
+	config_get host "$sec" adopt_host ''
+	[ -n "$host" ] || return 0
+	case "$proto" in
+	owrt-ubus) proto="owrt_ubus" ;;
+	qmesh) proto="aimesh" ;;
+	owrt_ubus|aimesh) ;;
+	*) return 0 ;;
+	esac
+	config_get port "$sec" adopt_port ''
+	config_get user "$sec" adopt_user ''
+	config_get pass "$sec" adopt_pass ''
+	config_get mac "$sec" al_mac ''
+	[ -n "$mac" ] || config_get mac "$sec" node_id ''
+	config_get prof "$sec" adopt_profile 'generic_openwrt_nl80211'
+	[ -n "$prof" ] || prof="generic_openwrt_nl80211"
+
+	mac_lc="$(printf '%s' "$mac" | tr 'A-F' 'a-f')"
+	if [ -n "$mac_lc" ] && printf '%s
+' "$nodes_json" | grep -qF "$mac_lc"; then
+		return 0
+	fi
+
+	set -- adopt "$host" --proto "$proto"
+	[ -n "$user" ] && set -- "$@" --user "$user"
+	[ -n "$pass" ] && set -- "$@" --pass "$pass"
+	[ -n "$port" ] && set -- "$@" --port "$port"
+	[ -n "$mac_lc" ] && set -- "$@" --mac "$mac_lc"
+	set -- "$@" "$prof"
+
+	if zmesh-ctl "$@" >/dev/null 2>&1; then
+		logger -t zmesh-adopt "restored ${proto} node ${mac_lc:-unknown} (${host})"
+	else
+		logger -t zmesh-adopt "failed to restore ${proto} node ${mac_lc:-unknown} (${host})"
+	fi
+}
+
+config_foreach _restore_node node
+exit 0

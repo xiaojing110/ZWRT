@@ -1,0 +1,164 @@
+From: ZWRT-Mod <zwrt-mod@users.noreply.github.com>
+Subject: [PATCH] wifi: mt76: mt7996: restart the chip at once after a failed L1 recovery
+
+When the firmware did not answer in an L1 recovery, the driver waited up to 90
+seconds, cleared the reset flags and went on. The chip was restarted only when
+the next command timed out.
+
+Wait 5 seconds per state, as mt7915 does now, and stop waiting when the firmware
+reports a crash meanwhile. If a state does not arrive, skip the following ones
+and start the full reset right away. Log start, result and duration.
+
+---
+ mt7996/mac.c    | 60 +++++++++++++++++++++++++++++++++++++++--------------
+ mt7996/mt7996.h |  4 ++--
+ 2 files changed, 46 insertions(+), 18 deletions(-)
+
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 543ab8a..0b8f867 100644
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -2284,14 +2284,17 @@ void mt7996_update_channel(struct mt76_phy *mphy)
+ static bool
+ mt7996_wait_reset_state(struct mt7996_dev *dev, u32 state)
+ {
+-	bool ret;
+-
+-	ret = wait_event_timeout(dev->reset_wait,
+-				 (READ_ONCE(dev->recovery.state) & state),
+-				 MT7996_RESET_TIMEOUT);
++	/* recovery.restart: the firmware crashed meanwhile, no answer to come */
++	wait_event_timeout(dev->reset_wait,
++			   (READ_ONCE(dev->recovery.state) & state) ||
++			   READ_ONCE(dev->recovery.restart),
++			   MT7996_RESET_TIMEOUT);
++	if (READ_ONCE(dev->recovery.state) & state)
++		return true;
+ 
+-	WARN(!ret, "Timeout waiting for MCU reset state %x\n", state);
+-	return ret;
++	dev_err(dev->mt76.dev, "no answer in L1 recovery: want 0x%x, have 0x%x\n",
++		state, READ_ONCE(dev->recovery.state));
++	return false;
+ }
+ 
+ static void
+@@ -2641,6 +2644,8 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 	struct ieee80211_hw *hw;
+ 	struct mt7996_dev *dev;
+ 	struct mt7996_phy *phy;
++	unsigned long start = jiffies;
++	bool recovered = false;
+ 	int i;
+ 
+ 	dev = container_of(work, struct mt7996_dev, reset_work);
+@@ -2674,8 +2679,8 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 	if (!(READ_ONCE(dev->recovery.state) & MT_MCU_CMD_STOP_DMA))
+ 		return;
+ 
+-	dev_info(dev->mt76.dev,"\n%s L1 SER recovery start.",
+-		 wiphy_name(hw->wiphy));
++	dev_info(dev->mt76.dev, "%s L1 SER recovery start, state 0x%x\n",
++		 wiphy_name(hw->wiphy), READ_ONCE(dev->recovery.state));
+ 
+ 	if (mtk_wed_device_active(&dev->mt76.mmio.wed_hif2))
+ 		mtk_wed_device_stop(&dev->mt76.mmio.wed_hif2);
+@@ -2729,13 +2734,14 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 		idr_init(&dev->mt76.token);
+ 
+ 		mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
+-		mt7996_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
++		recovered = mt7996_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
+ 	} else {
+ 		mt7996_zte_woe_ser_abort(dev);
+ 	}
+ 
+ 	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
+-	mt7996_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
++	if (recovered)
++		recovered = mt7996_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
+ 
+ 	/* enable DMA Rx/Tx and interrupt */
+ 	mt7996_dma_start(dev, false, false);
+@@ -2763,9 +2769,12 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 
+ 	__mt7996_npu_hw_init(dev);
+ 
+-	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
+-	mt7996_for_each_phy(dev, phy)
+-		clear_bit(MT76_RESET, &phy->mt76->state);
++	/* else the full reset below clears them, no command may be sent before */
++	if (recovered) {
++		clear_bit(MT76_MCU_RESET, &dev->mphy.state);
++		mt7996_for_each_phy(dev, phy)
++			clear_bit(MT76_RESET, &phy->mt76->state);
++	}
+ 
+ 	mt76_for_each_q_rx(&dev->mt76, i) {
+ 		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
+@@ -2794,6 +2803,22 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 	napi_schedule(&dev->mt76.tx_napi);
+ 	local_bh_enable();
+ 
++	if (!recovered) {
++		/*
++		 * Restart the chip at once instead of waiting for a command to
++		 * time out. After a crash dump_work is queued already.
++		 */
++		WRITE_ONCE(dev->recovery.restart, true);
++		mutex_unlock(&dev->mt76.mutex);
++		dev_err(dev->mt76.dev,
++			"%s L1 SER recovery failed after %u ms, restarting the chip\n",
++			wiphy_name(hw->wiphy), jiffies_to_msecs(jiffies - start));
++		/* a late interrupt queued it; the dump goes first */
++		cancel_work(&dev->reset_work);
++		queue_work(dev->mt76.wq, &dev->dump_work);
++		return;
++	}
++
+ 	ieee80211_wake_queues(hw);
+ 	mt7996_update_beacons(dev);
+ 
+@@ -2802,8 +2827,9 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 	mt7996_for_each_phy(dev, phy)
+ 		ieee80211_queue_delayed_work(hw, &phy->mt76->mac_work,
+ 					     MT7996_WATCHDOG_TIME);
+-	dev_info(dev->mt76.dev,"\n%s L1 SER recovery completed.",
+-		 wiphy_name(dev->mt76.hw->wiphy));
++	dev_info(dev->mt76.dev, "%s L1 SER recovery completed in %u ms\n",
++		 wiphy_name(dev->mt76.hw->wiphy),
++		 jiffies_to_msecs(jiffies - start));
+ }
+ 
+ /* firmware coredump */
+@@ -2892,6 +2918,8 @@ void mt7996_reset(struct mt7996_dev *dev)
+ 
+ 		mt7996_irq_disable(dev, MT_INT_MCU_CMD);
+ 		queue_work(dev->mt76.wq, &dev->dump_work);
++		/* an L1 recovery that is waiting for the firmware gives up */
++		wake_up(&dev->reset_wait);
+ 		return;
+ 	}
+ 
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index 0a8dfa7..dad1a18 100644
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -20,7 +20,7 @@
+ 					 mt7996_max_interface_num(dev))
+ 
+ #define MT7996_WATCHDOG_TIME		(HZ / 10)
+-#define MT7996_RESET_TIMEOUT		(30 * HZ)
++#define MT7996_RESET_TIMEOUT		(5 * HZ)
+ 
+ #define MT7996_TX_RING_SIZE		2048
+ #define MT7996_TX_MCU_RING_SIZE		256
+@@ -512,7 +512,7 @@ struct mt7996_dev {
+ 		u32 wm_reset_count;
+ 		bool hw_full_reset:1;
+ 		bool hw_init_done:1;
+-		bool restart:1;
++		bool restart;	/* no bit field, set in several contexts */
+ 	} recovery;
+ 
+ 	/* protects coredump data */

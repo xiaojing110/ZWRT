@@ -243,6 +243,12 @@ test: bins plugins
 	$(CC) $(CFLAGS) $(SAN_FLAGS) $(BUILTIN_FLAGS) \
 		$(COMMON_SRCS) $(TRANS_SRCS) $(BUILTIN_SRCS) \
 		$(DAEMON_SUPPORT_SRCS) \
+		tests/test_client_block.c $(EXPORT_FLAG) $(DL_LIBS) \
+		-o $(BUILD_DIR)/tests/test_client_block
+	$(BUILD_DIR)/tests/test_client_block
+	$(CC) $(CFLAGS) $(SAN_FLAGS) $(BUILTIN_FLAGS) \
+		$(COMMON_SRCS) $(TRANS_SRCS) $(BUILTIN_SRCS) \
+		$(DAEMON_SUPPORT_SRCS) \
 		tests/test_backhaul_m2.c $(EXPORT_FLAG) $(DL_LIBS) \
 		-o $(BUILD_DIR)/tests/test_backhaul_m2
 	$(BUILD_DIR)/tests/test_backhaul_m2

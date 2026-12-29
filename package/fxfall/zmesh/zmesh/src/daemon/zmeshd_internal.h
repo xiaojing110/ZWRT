@@ -64,6 +64,13 @@ extern bool zmesh_1905_parse_sta_link_metrics(const uint8_t *val, size_t len,
 #define ZMESH_RENEW_2G               0x01U  /* as WSC RF Bands */
 #define ZMESH_RENEW_5G               0x02U
 #define ZMESH_RENEW_BANDS            (ZMESH_RENEW_2G | ZMESH_RENEW_5G)
+/* Client Association Control: a block ends by itself, so it is repeated */
+#define ZMESH_BLOCK_VALID_S          600U
+#define ZMESH_BLOCK_REFRESH_MS       240000U
+#define ZMESH_BLOCK_WAIT_MS          5000U /* for the 1905 Ack */
+#define ZMESH_BLOCK_AGAIN_MS         10000U /* while the client is still there */
+#define ZMESH_BLOCK_TRIES            3U
+#define ZMESH_NODE_BSS               16U
 #define ZMESH_FT_MDID_ZTE            0x5254U
 #define ZMESH_FT_ZTE_RESEND_MS       30000ULL
 
@@ -103,6 +110,7 @@ struct zmesh_remote_sta {
 	uint64_t               signal_ms;    /* when info.signal_dbm was measured */
 	uint64_t               metrics_ms;   /* last 1905 metrics report, 0 = none */
 	int64_t                assoc_ms;     /* when it associated, 0 = not known */
+	uint64_t               block_ms;     /* last Client Association Control about it */
 	uint8_t                source_mask;
 };
 
@@ -155,6 +163,12 @@ struct zmesh_node_ext {
 	uint32_t policy;       /* intent_policy() of the last INTENT_DELTA, 0 = none */
 	bool     radio_state;  /* sends RADIO_STATE: no other frame describes its radios */
 	bool     down;         /* age_nodes() has seen it offline */
+	bool     block_wait;   /* no Ack yet for the last MAC list sent */
+	uint8_t  block_miss;   /* MAC lists in a row without an Ack */
+	uint16_t block_mid;    /* its last request */
+	uint64_t block_next_ms;
+	uint8_t  bss_cnt;      /* every AP of the node, a radio only has its main one */
+	uint8_t  bss[ZMESH_NODE_BSS][6];
 };
 
 
@@ -338,6 +352,7 @@ struct zmeshd_state {
 #define ZMESHD_FUNC __attribute__((visibility("hidden")))
 #define age_nodes zmeshd_priv_age_nodes
 #define band_name zmeshd_priv_band_name
+#define block_tick zmeshd_priv_block_tick
 #define broadcast_autocfg_renew zmeshd_priv_broadcast_autocfg_renew
 #define bssid_channel zmeshd_priv_bssid_channel
 #define build_host_api zmeshd_priv_build_host_api
@@ -374,6 +389,9 @@ struct zmeshd_state {
 #define json_get_str zmeshd_priv_json_get_str
 #define load_json_config zmeshd_priv_load_json_config
 #define mark_node_unbound zmeshd_priv_mark_node_unbound
+#define node_block_by_1905 zmeshd_priv_node_block_by_1905
+#define node_block_client zmeshd_priv_node_block_client
+#define node_blocks_clients zmeshd_priv_node_blocks_clients
 #define node_has_11r zmeshd_priv_node_has_11r
 #define node_has_verified_radio_bssids zmeshd_priv_node_has_verified_radio_bssids
 #define node_is_wsc_agent zmeshd_priv_node_is_wsc_agent
@@ -466,6 +484,7 @@ ZMESHD_FUNC bool json_get_int(const char *json, const char *key, int *out);
 ZMESHD_FUNC bool json_get_str(const char *json, const char *key, char *out, size_t out_sz);
 ZMESHD_FUNC bool load_json_config(struct zmeshd_state *st, const char *conf_path);
 ZMESHD_FUNC void mark_node_unbound(struct zmeshd_state *st, const uint8_t al_mac[6]);
+ZMESHD_FUNC bool node_blocks_clients(struct zmeshd_state *st, size_t idx);
 ZMESHD_FUNC bool node_has_11r(const struct zmeshd_state *st, const struct zmesh_node_ir *nd);
 ZMESHD_FUNC bool node_has_verified_radio_bssids(const struct zmesh_node_ir *nd);
 ZMESHD_FUNC bool node_is_zte_oem(const struct zmesh_node_ir *nd);
@@ -557,9 +576,13 @@ ZMESHD_FUNC void zmeshd_reconcile_11k_neighbors(struct zmeshd_state *st,
 ZMESHD_FUNC void zmeshd_reconcile_ft_state(struct zmeshd_state *st, uint64_t now_ms);
 ZMESHD_FUNC void zmeshd_run_roam_arbitrator_tick(struct zmeshd_state *st, uint64_t now_ms);
 #ifndef ZMESH_NO_WSC
+ZMESHD_FUNC void block_tick(struct zmeshd_state *st, uint64_t now_ms);
 ZMESHD_FUNC void enrolled_load(struct zmeshd_state *st);
 ZMESHD_FUNC void enrolled_remove(struct zmeshd_state *st, const uint8_t mac[6]);
 ZMESHD_FUNC bool host_peer_admitted(void *host_ctx, const uint8_t src_mac[6]);
+ZMESHD_FUNC bool node_block_by_1905(struct zmeshd_state *st, size_t idx);
+ZMESHD_FUNC const char *node_block_client(struct zmeshd_state *st, size_t idx, const char *req,
+					 bool block, bool *queued);
 ZMESHD_FUNC bool node_is_wsc_agent(const struct zmesh_node_ir *nd);
 ZMESHD_FUNC void renew_profile_loaded(struct zmeshd_state *st);
 ZMESHD_FUNC void renew_tick(struct zmeshd_state *st, uint64_t now_ms);

@@ -16,7 +16,8 @@
 					"get_diag",
 					"upgrade_status",
 					"roompon_query",
-					"get_ac_overview"
+					"get_ac_overview",
+					"get_topology_store"
 				],
 				"uci": [
 					"get",
@@ -62,7 +63,8 @@
 					"ac_rrm_plan",
 					"ac_poe_action",
 					"ac_wids_ack",
-					"save_ac_guard"
+					"save_ac_guard",
+					"save_topology_store"
 				],
 				"uci": [
 					"add",

@@ -960,6 +960,36 @@ static int owrt_format_hostapd_cli_set_nr_json(char *out, size_t out_cap,
 			(unsigned)id, sid, eif, bmac, hex_ssid, e->nr_hex26);
 }
 
+static bool owrt_ac_vap_needs_add(const struct owrt_peer *p, uint8_t slot, uint8_t b)
+{
+	const struct zmesh_wire_ac_vap *wv;
+	const char *primary_sec;
+	uint8_t prev;
+
+	if (!p || b >= 2U || slot >= p->ac_vap_plan.vap_count)
+		return false;
+	if (!p->uci_dev[b][0])
+		return false;
+	wv = &p->ac_vap_plan.vaps[slot];
+	if ((wv->band_mask & (uint8_t)(1U << b)) == 0U)
+		return false;
+	if (wv->vlan_id >= 2U)
+		return true;
+
+	/* Reuse the band's existing primary wifi-iface for the first non-VLAN
+	 * VAP on that band (e.g. split 2.4G/5G corp_main + corp_5g). */
+	primary_sec = (b == 0U) ? p->uci_sec_2g : p->uci_sec_5g;
+	if (primary_sec[0]) {
+		for (prev = 0U; prev < slot; ++prev) {
+			const struct zmesh_wire_ac_vap *pv = &p->ac_vap_plan.vaps[prev];
+			if (pv->vlan_id < 2U && (pv->band_mask & (uint8_t)(1U << b)) != 0U)
+				return true;
+		}
+		return false;
+	}
+	return true;
+}
+
 ZMESH_NOINLINE
 static bool build_ubus_http_req(struct owrt_peer *p,
 				const struct zmesh_mod_host_api *host,
@@ -1272,9 +1302,7 @@ static bool build_ubus_http_req(struct owrt_peer *p,
 			slot = (uint8_t)(p->ac_vap_cursor / 2U);
 			b    = (uint8_t)(p->ac_vap_cursor % 2U);
 			wv   = &p->ac_vap_plan.vaps[slot];
-			if ((slot > 0U || wv->vlan_id >= 2U) &&
-			    p->uci_dev[b][0] &&
-			    (wv->band_mask & (uint8_t)(1U << b)) != 0U)
+			if (owrt_ac_vap_needs_add(p, slot, b))
 				break;
 			wv = NULL;
 			p->ac_vap_cursor++;
@@ -2379,9 +2407,7 @@ static bool owrt_has_more_ac_vaps(const struct owrt_peer *p)
 		return false;
 	for (cur = p->ac_vap_cursor; cur < total; ++cur) {
 		uint8_t slot = (uint8_t)(cur / 2U), b = (uint8_t)(cur % 2U);
-		const struct zmesh_wire_ac_vap *wv = &p->ac_vap_plan.vaps[slot];
-		if ((slot > 0U || wv->vlan_id >= 2U) && p->uci_dev[b][0] &&
-		    (wv->band_mask & (uint8_t)(1U << b)) != 0U)
+		if (owrt_ac_vap_needs_add(p, slot, b))
 			return true;
 	}
 	return false;
@@ -3881,8 +3907,8 @@ static zmesh_err_t owrt_ubus_exec_action(const struct zmesh_mod_host_api *host,
 			p->ft_mdid = vmsg->vaps[0].mdid ? vmsg->vaps[0].mdid : 0x5A4DU;
 			p->pending_sync = true;
 		}
-		p->pending_ac_vap = (vmsg->vap_count > 1U ||
-				     (vmsg->vap_count == 1U && vmsg->vaps[0].vlan_id >= 2U));
+		p->pending_ac_vap = true;
+		p->pending_ac_vap = owrt_has_more_ac_net_vlan(p) || owrt_has_more_ac_vaps(p);
 		p->write_tries = 0U;
 		if (!p->pending_confirm)
 			p->next_allowed_ms = 0ULL;

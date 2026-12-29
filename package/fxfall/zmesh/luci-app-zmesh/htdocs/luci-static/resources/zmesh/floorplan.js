@@ -160,41 +160,89 @@ var TEMPLATES = [
 	}
 ];
 
-function getStorage() {
-	try {
-		return (typeof window !== 'undefined' && window.localStorage) ? window.localStorage : null;
-	} catch (e) {
-		return null;
-	}
+/* In-memory mirror backed by router-side /etc/zmesh/topology_ui.json (no localStorage). */
+var MEM_STORE = {};
+var PENDING_SET = {};
+var PENDING_DEL = {};
+var FLUSH_SCHEDULED = false;
+var SAVING_COUNT = 0;
+var PERSIST_FN = null;
+
+function setPersistHandler(fn) {
+	PERSIST_FN = (typeof fn === 'function') ? fn : null;
+}
+
+function hasPendingPersist() {
+	return SAVING_COUNT > 0 || Object.keys(PENDING_SET).length > 0 || Object.keys(PENDING_DEL).length > 0;
+}
+
+function hydrateStore(obj) {
+	if (!obj || typeof obj !== 'object' || Array.isArray(obj))
+		return;
+	var next = {};
+	Object.keys(obj).forEach(function(k) {
+		if (typeof obj[k] === 'string')
+			next[k] = obj[k];
+	});
+	MEM_STORE = next;
+}
+
+function flushPersist() {
+	FLUSH_SCHEDULED = false;
+	if (!PERSIST_FN)
+		return;
+	var setKeys = Object.keys(PENDING_SET);
+	var delKeys = Object.keys(PENDING_DEL);
+	if (!setKeys.length && !delKeys.length)
+		return;
+	var patch = { set: {}, remove: [] };
+	setKeys.forEach(function(k) {
+		patch.set[k] = PENDING_SET[k];
+		delete PENDING_SET[k];
+	});
+	delKeys.forEach(function(k) {
+		patch.remove.push(k);
+		delete PENDING_DEL[k];
+	});
+	SAVING_COUNT++;
+	Promise.resolve().then(function() {
+		return PERSIST_FN(patch);
+	}).then(function() {
+		SAVING_COUNT = Math.max(0, SAVING_COUNT - 1);
+		if (Object.keys(PENDING_SET).length || Object.keys(PENDING_DEL).length)
+			scheduleFlush();
+	}, function() {
+		SAVING_COUNT = Math.max(0, SAVING_COUNT - 1);
+		if (Object.keys(PENDING_SET).length || Object.keys(PENDING_DEL).length)
+			scheduleFlush();
+	});
+}
+
+function scheduleFlush() {
+	if (FLUSH_SCHEDULED || !PERSIST_FN)
+		return;
+	FLUSH_SCHEDULED = true;
+	Promise.resolve().then(flushPersist);
 }
 
 function storeGet(key) {
-	try {
-		var s = getStorage();
-		return s ? s.getItem(key) : null;
-	} catch (e) {
-		return null;
-	}
+	return Object.prototype.hasOwnProperty.call(MEM_STORE, key) ? MEM_STORE[key] : null;
 }
 
 function storeSet(key, val) {
-	try {
-		var s = getStorage();
-		if (!s)
-			return false;
-		s.setItem(key, val);
-		return true;
-	} catch (e) {
-		return false;
-	}
+	var s = String(val == null ? '' : val);
+	MEM_STORE[key] = s;
+	delete PENDING_DEL[key];
+	PENDING_SET[key] = s;
+	scheduleFlush();
+	return true;
 }
 
 function storeRemove(key) {
-	try {
-		var s = getStorage();
-		if (s)
-			s.removeItem(key);
-	} catch (e) {}
+	delete MEM_STORE[key];
+	delete PENDING_SET[key];
+	PENDING_DEL[key] = true;
+	scheduleFlush();
 }
 
 function round1(v) {
@@ -302,8 +350,9 @@ function saveCustomPlan(dataUrl, name, imgW, imgH) {
 		throw new Error(_('The selected file is not a supported image.'));
 	var aspect = (Number(imgW) > 0 && Number(imgH) > 0) ? Number(imgH) / Number(imgW) : (720 / 1000);
 	var payload = JSON.stringify({ dataUrl: clean, name: String(name || 'Custom Floor Plan').slice(0, 80), aspect: aspect });
-	if (!storeSet(CUSTOM_KEY, payload))
-		throw new Error(_('Could not save the floor plan: browser storage is full. Try a smaller image.'));
+	if (payload.length > 650000)
+		throw new Error(_('Could not save the floor plan: image is too large for router storage. Try a smaller image.'));
+	storeSet(CUSTOM_KEY, payload);
 	storeSet(PLAN_KEY, 'custom');
 	clearDevicePositions('custom');
 	resetPlanEdits('custom');
@@ -1750,5 +1799,11 @@ return baseclass.extend({
 	editableLayoutTransformForRooms: editableLayoutTransformForRooms,
 	resolveDraftRooms: resolveDraftRooms,
 	attachEditorRoomDrag: attachEditorRoomDrag,
-	buildEditorPreviewSvg: buildEditorPreviewSvg
+	buildEditorPreviewSvg: buildEditorPreviewSvg,
+	setPersistHandler: setPersistHandler,
+	hasPendingPersist: hasPendingPersist,
+	hydrateStore: hydrateStore,
+	storeGet: storeGet,
+	storeSet: storeSet,
+	storeRemove: storeRemove
 });

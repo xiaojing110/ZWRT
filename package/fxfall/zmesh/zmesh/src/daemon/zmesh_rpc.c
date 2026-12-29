@@ -263,7 +263,8 @@ static size_t format_nodes_json(struct zmeshd_state *st, char *out, size_t out_s
 			     "\"last_seen_ms\":%llu,"
 			     "\"capabilities\":{\"led\":%s,\"locate\":%s,\"reboot\":%s,"
 			     "\"radio_cfg\":%s,\"radio_override\":%s,\"upgrade\":%s,"
-			     "\"firmware_upgrade\":%s,\"ports\":%s,\"steer\":%s,\"kick\":%s},"
+			     "\"firmware_upgrade\":%s,\"ports\":%s,\"steer\":%s,\"kick\":%s,"
+			     "\"block\":%s},"
 			     "\"ports\":[",
 			     (i > 0U) ? "," : "", mac, mac, ename,
 			     evend, emod, esn, esn, eproto,
@@ -290,7 +291,8 @@ static size_t format_nodes_json(struct zmeshd_state *st, char *out, size_t out_s
 			     (nd->caps_mask & ZMESH_CAP_UPGRADE) ? "true" : "false",
 			     (nd->caps_mask & ZMESH_CAP_PORTS) ? "true" : "false",
 			     (nd->caps_mask & ZMESH_CAP_STEER) ? "true" : "false",
-			     (nd->caps_mask & ZMESH_CAP_KICK) ? "true" : "false");
+			     (nd->caps_mask & ZMESH_CAP_KICK) ? "true" : "false",
+			     node_blocks_clients(st, i) ? "true" : "false");
 		if (n < 0 || (size_t)n >= out_sz - pos - 8U) {
 			pos = node_start;
 			out[pos] = '\0';
@@ -1467,12 +1469,15 @@ static void rpc_handle_node_action(struct zmeshd_state *st, const char *req,
 							err_str = "unsupported";
 							break;
 						}
-					} else if (is_ext && (kind == ZMESH_ACT_BLOCK ||
-							      kind == ZMESH_ACT_UNBLOCK) &&
-						   (st->node_ext[i].caps & ZMESH_EXT_CAP_ACL) != 0U) {
-						/* It gets the whole list with its next M2 */
-						ok = queued = true;
+#ifndef ZMESH_NO_WSC
+					} else if ((kind == ZMESH_ACT_BLOCK ||
+						    kind == ZMESH_ACT_UNBLOCK) &&
+						   (is_ext || node_block_by_1905(st, i))) {
+						err_str = node_block_client(st, i, req, kind == ZMESH_ACT_BLOCK,
+									    &queued);
+						ok = err_str[0] == '\0';
 						break;
+#endif
 					} else {
 						act_ir.band = 1U;
 						if (json_get_str(req, "band", sbuf, sizeof(sbuf)) &&

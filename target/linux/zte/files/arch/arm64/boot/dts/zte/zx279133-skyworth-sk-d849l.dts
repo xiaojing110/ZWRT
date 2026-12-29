@@ -121,7 +121,8 @@
 	 *  - WLAN:     gpio4.1  (active low, stock led_wlan)
 	 *  - WPS:      gpio0.13 (active low, stock led_wps)
 	 *  - PHONE:    gpio1.10 (active low, stock led_phone1; POTS unsupported)
-	 *  - USB1/2:   gpio1.5 / gpio2.3 (stock led_usb1 / led_usb2)
+	 *  - USB1/2:   gpio2.3 / gpio1.5 (USB1 3.0 socket -> &usb3, USB2 2.0
+	 *              socket -> &usb2)
 	 */
 	leds {
 		compatible = "gpio-leds";
@@ -207,25 +208,26 @@
 
 		/*
 		 * One LED per socket, pairing verified on hardware:
-		 * USB1 (USB 3.0) -> green:usb1 (gpio1.5), USB2 (USB 2.0) ->
-		 * green:usb2 (gpio2.3); the trigger-sources are cross-wired
-		 * relative to the controller names.
+		 * USB1 (USB 3.0 socket, SuperSpeed on &usb3 / 15010000) ->
+		 * green:usb1 (gpio2.3), USB2 (USB 2.0 socket, high-speed on
+		 * &usb2 / 15008000) -> green:usb2 (gpio1.5). Same wiring as
+		 * SK-D847N.
 		 */
 		led-usb1 {
 			function = "usb1";
 			color = <LED_COLOR_ID_GREEN>;
-			gpios = <&gpio1 5 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio2 3 GPIO_ACTIVE_LOW>;
 			linux,default-trigger = "usbport";
-			trigger-sources = <&usb2_port1>;
+			trigger-sources = <&usb3_port1>;
 			default-state = "off";
 		};
 
 		led-usb2 {
 			function = "usb2";
 			color = <LED_COLOR_ID_GREEN>;
-			gpios = <&gpio2 3 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio1 5 GPIO_ACTIVE_LOW>;
 			linux,default-trigger = "usbport";
-			trigger-sources = <&usb3_port1>;
+			trigger-sources = <&usb2_port1>;
 			default-state = "off";
 		};
 	};
@@ -285,6 +287,23 @@
  */
 &pwm_pins {
 	pins = "p0-13";
+};
+
+/*
+ * Release p4-3 (pin 59 = gpio3.15 = led-pon) from pcie0_pins and p4-5
+ * (pin 61 = gpio4.1 = led-wlan) from pcie1_pins. pinctrl-zx279133 sets
+ * .strict = true and gpio-zx279133 hooks gpiochip_generic_request, so
+ * claiming p4-3/p4-5 on &pcie0 would make leds-gpio abort with -EINVAL
+ * on led-pon / led-wlan (or block &pcie0 if leds-gpio probes first).
+ * Keep only p4-2 (bit 4) and p4-4 (bit 6) muxed to PCIe
+ * (0x10e20010 = 0xa5, matching SK-D847N).
+ */
+&pcie0_pins {
+	pins = "p4-2";
+};
+
+&pcie1_pins {
+	pins = "p4-4";
 };
 
 /* No external 2.5G PHY on this board: MDIO1 pads (p2-0/p2-1) are unused. */
@@ -444,6 +463,9 @@
 };
 
 &pcie0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie0_pins &pcie1_pins>;
+	max-link-speed = <1>;
 	status = "okay";
 };
 
@@ -452,6 +474,8 @@
 };
 
 &pcie1 {
+	max-link-speed = <1>;
+	zte,pcie-retrain;
 	status = "okay";
 };
 

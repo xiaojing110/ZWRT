@@ -500,7 +500,7 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
  		goto free_hif2_irq;
 --- /dev/null
 +++ b/mt7996/zte_woe.c
-@@ -0,0 +1,2131 @@
+@@ -0,0 +1,2143 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279133 hardware WOE adapter for mt76 / mt7996e (MT7993, "MT7990")
@@ -1312,9 +1312,21 @@ Based on Heroicus/ZWRT-G100S-17N3 dcac338b69ef36ced27cfcaa8fa62362a65a8a96
 +static void mt7996_woe_op_tx_cleanup(struct mt76_dev *mdev,
 +				     struct mt76_queue *q, bool flush)
 +{
++	struct mt7996_zte_woe_ctx *ctx = mt7996_woe_ctx(mdev);
 +	struct mt7996_woe_band *b;
 +
-+	b = mt7996_woe_band_by_txq(mt7996_woe_ctx(mdev), q);
++	/*
++	 * mt7996_dma_reset() flushes the rings after ser_reset() has zeroed
++	 * them, but before the chip is reset: DMA_IDX still has the old value.
++	 * As WOE read pointer next to a write pointer of 0 it makes the ring
++	 * look full if it is 1, so WOE would not send anything after a full
++	 * reset that comes when only one frame has been sent. Nothing is left
++	 * to complete here.
++	 */
++	if (ctx && READ_ONCE(ctx->ser_in_progress))
++		return;
++
++	b = mt7996_woe_band_by_txq(ctx, q);
 +	if (!b || !q->regs)
 +		return;
 +	if (flush || mt7996_woe_tx_needs_sync(b)) {

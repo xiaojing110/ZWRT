@@ -26,7 +26,7 @@
  *      effective_11r == 0: ieee80211r = '0', delete r0kh / r1kh / ft_psk_generate_local
  */
 import { cursor } from 'uci';
-import { basename, dirname, glob, mkdir, readfile, realpath, unlink, writefile } from 'fs';
+import { basename, dirname, glob, mkdir, popen, readfile, realpath, unlink, writefile } from 'fs';
 
 const SHA256_K = [
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -166,9 +166,113 @@ const uci = confdir ? cursor(confdir) : cursor();
 
 const ZMESH_UNSET = '__unset__';
 
+
+/*
+ * On co-located AP + 802.11s mesh radios (e.g. mt7915e on DFS channels),
+ * a single-BSS hostapd reload can leave an AP iface without an operating
+ * channel (Channel: 0 / handle_probe_req: send failed). Detect any AP iface
+ * sharing a phy with a mesh point that lost its channel and cycle that radio.
+ */
+function find_orphaned_ap_radios() {
+	let p = popen('iw dev 2>/dev/null', 'r');
+	if (!p)
+		return [];
+	let txt = p.read('all') || '';
+	p.close();
+
+	let mesh_phys = {};
+	let ap_ifaces = [];
+	let cur_phy = null;
+	let cur_if = null;
+	let cur_type = null;
+	let cur_has_ch = false;
+
+	function flush_if() {
+		if (!cur_if || !cur_phy)
+			return;
+		if (cur_type == 'mesh point')
+			mesh_phys[cur_phy] = true;
+		else if (cur_type == 'AP')
+			push(ap_ifaces, { phy: cur_phy, ifname: cur_if, has_ch: cur_has_ch });
+	}
+
+	for (let line in split(txt, '\n')) {
+		let m;
+		if ((m = match(line, /^phy#([0-9]+)/)) != null) {
+			flush_if();
+			cur_phy = 'phy' + m[1];
+			cur_if = null;
+			cur_type = null;
+			cur_has_ch = false;
+		} else if ((m = match(line, /^[[:space:]]+Interface[[:space:]]+([^[:space:]]+)/)) != null) {
+			flush_if();
+			cur_if = m[1];
+			cur_type = null;
+			cur_has_ch = false;
+		} else if ((m = match(line, /^[[:space:]]+type[[:space:]]+(.+)$/)) != null) {
+			cur_type = trim(m[1]);
+		} else if (match(line, /^[[:space:]]+channel[[:space:]]+[0-9]+/) != null) {
+			cur_has_ch = true;
+		}
+	}
+	flush_if();
+
+	let bad_ifaces = {};
+	for (let a in ap_ifaces) {
+		if (!a.has_ch && mesh_phys[a.phy])
+			bad_ifaces[a.ifname] = true;
+	}
+	if (!length(keys(bad_ifaces)))
+		return [];
+
+	let up = popen('ubus call network.wireless status 2>/dev/null', 'r');
+	if (!up)
+		return [];
+	let st_txt = up.read('all') || '';
+	up.close();
+	let st = null;
+	try {
+		st = json(st_txt);
+	} catch (e) {
+		return [];
+	}
+	if (type(st) != 'object')
+		return [];
+
+	let radios = [];
+	for (let rname, rinfo in st) {
+		if (type(rinfo) != 'object' || type(rinfo.interfaces) != 'array')
+			continue;
+		let hit = false;
+		for (let iface in rinfo.interfaces) {
+			if (type(iface) == 'object' && iface.ifname && bad_ifaces[iface.ifname]) {
+				hit = true;
+				break;
+			}
+		}
+		if (hit && match(rname, /^[A-Za-z0-9_]+$/) != null)
+			push(radios, rname);
+	}
+	return radios;
+}
+
+function heal_orphaned_ap_radios(tag) {
+	let bad = find_orphaned_ap_radios();
+	for (let rname in bad) {
+		system([ 'logger', '-t', tag, `AP interface lost channel on co-located mesh radio ${rname}, cycling radio` ]);
+		system([ '/sbin/wifi', 'down', rname ]);
+		system('sleep 2');
+		system([ '/sbin/wifi', 'up', rname ]);
+	}
+	return length(bad);
+}
+
 function reload_wifi() {
-	if (!dry_run && !no_reload)
+	if (!dry_run && !no_reload) {
 		system('ubus call network reload >/dev/null 2>&1 || (/sbin/wifi reload >/dev/null 2>&1 &)');
+		system('sleep 3');
+		heal_orphaned_ap_radios('zmesh-wifi');
+	}
 }
 
 /* Guest, IoT and additional APs, made by this script */
@@ -1149,15 +1253,17 @@ for (let r in radios) {
 		let t_ssid = ssid;
 		let t_enc = enc_raw;
 		let t_key = key;
+		const raw_key_5g = trim('' + (g.passphrase_5g || g.key_5g || ''));
+		const raw_key_5gh = trim('' + (g.passphrase_5gh || g.key_5gh || ''));
 		if (!smart_connect && band == '5g') {
 			t_ssid = length(trim('' + (g.ssid_5g || ''))) > 0 ? trim('' + g.ssid_5g) : (ssid + sfx);
 			t_enc = length(trim('' + (g.encryption_5g || ''))) > 0 ? trim('' + g.encryption_5g) : enc_raw;
-			t_key = (g.key_5g != null && length(trim('' + g.key_5g)) > 0) ? trim('' + g.key_5g) : key;
+			t_key = length(raw_key_5g) > 0 ? raw_key_5g : key;
 		} else if (!smart_connect && (band == '5gh' || band == '6g')) {
 			const fb5 = length(trim('' + (g.ssid_5g || ''))) > 0 ? trim('' + g.ssid_5g) : (ssid + (band == '6g' ? '-6G' : '-5G2'));
 			t_ssid = length(trim('' + (g.ssid_5gh || ''))) > 0 ? trim('' + g.ssid_5gh) : fb5;
 			t_enc = length(trim('' + (g.encryption_5gh || ''))) > 0 ? trim('' + g.encryption_5gh) : (g.encryption_5g || enc_raw);
-			t_key = (g.key_5gh != null && length(trim('' + g.key_5gh)) > 0) ? trim('' + g.key_5gh) : ((g.key_5g != null && length(trim('' + g.key_5g)) > 0) ? trim('' + g.key_5g) : key);
+			t_key = length(raw_key_5gh) > 0 ? raw_key_5gh : (length(raw_key_5g) > 0 ? raw_key_5g : key);
 		}
 		const ov_ssid = local_ov ? trim('' + (local_ov.ssid_override || '')) : '';
 		if (length(ov_ssid) > 0)

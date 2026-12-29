@@ -219,6 +219,7 @@ return view.extend({
 	},
 
 	mountContent: function(container, d) {
+		this.lastDashboard = d;
 		var prevWrap = container ? container.querySelector('.zmesh-topo-wrap') : null;
 		if (prevWrap) {
 			this.topoScrollTop = prevWrap.scrollTop || 0;
@@ -239,7 +240,8 @@ return view.extend({
 		return api.ensureI18n().then(function() {
 			return Promise.all([
 				api.getDashboard(),
-				L.resolveDefault(api.getAcOverview(), null)
+				L.resolveDefault(api.getAcOverview(), null),
+				L.resolveDefault(api.ensureTopoStore(true), null)
 			]).then(function(res) {
 				var d = res[0] || {};
 				if (res[1] && typeof res[1] === 'object')
@@ -464,7 +466,32 @@ return view.extend({
 				);
 			}
 		}, _('Delete Node')) : '';
+		var fpToggleBtn = '';
+		var fpOv = (floorplan.getLayoutMode() === 'floorplan' && typeof api.getFloorplanOverflowInfo === 'function') ?
+			api.getFloorplanOverflowInfo(floorplan.getActivePlan().id, allNodes || [], node) : null;
+		if (fpOv && fpOv.hasOverflow) {
+			var fpPlanId = floorplan.getActivePlan().id;
+			var fpExp = fpOv.expanded;
+			var fpLbl = fpExp ?
+				api.fpText('Collapse Floor Plan Clients (%d)', '收起户型图终端（%d）').format(clients.length) :
+				api.fpText('Expand All Floor Plan Clients (%d)', '展开户型图全部终端（%d）').format(clients.length);
+			fpToggleBtn = E('button', {
+				'type': 'button',
+				'class': 'btn zmesh-btn zmesh-fp-modal-toggle',
+				'click': function() {
+					api.setFloorplanClientsExpanded(fpPlanId, node, !fpExp);
+					ui.hideModal();
+					if (container) {
+						if (self.lastDashboard)
+							self.mountContent(container, self.lastDashboard);
+						else
+							self.refresh(container);
+					}
+				}
+			}, fpLbl);
+		}
 		var footerRow = E('div', { 'class': 'button-row', 'style': 'margin-top:14px;display:flex;justify-content:flex-end;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+			fpToggleBtn,
 			E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral zmesh-btn', 'click': ui.hideModal }, _('Off')),
 			isTpStockRe ? E('span', { 'class': 'zmesh-pill muted', 'title': _('Stock firmware on this model disables its standalone Web UI once joined; settings are managed by the controller') }, _('Standalone Web UI Unavailable')) : '',
 			nodeUrl ? E('a', { 'class': 'btn zmesh-btn', 'href': nodeUrl, 'target': '_blank', 'rel': 'noopener' }, [ _('Open Node Web UI (') + node.ip + ')' ]) : '',
@@ -711,7 +738,7 @@ return view.extend({
 			E('div', { 'class': 'zmesh-head' }, [
 				E('div', {}, [
 					E('h3', { 'class': 'zmesh-title' }, _('Mesh-wide online clients and real-time 2.4G / 5G / Wired distribution')),
-					E('div', { 'class': 'zmesh-sub' }, _('Three-layer attribution using controller/agent wireless association tables, TP-Link Mesh+ / ZTE 1905 reports, and non-uplink port FDB; supports custom aliases, 802.11v roaming steering, and mesh-wide blocking'))
+					E('div', { 'class': 'zmesh-sub' }, _('Three-layer attribution using controller/agent wireless association tables, TP-Link Mesh+ / ZTE 1905 reports, and non-uplink port FDB; supports custom aliases, 802.11v roaming steering, and mesh-wide Wi-Fi blocking'))
 				]),
 				tabBar
 			]),
@@ -1236,6 +1263,264 @@ return view.extend({
 		ui.showModal([ title ], [ body ], 'cbi-modal', 'zmesh-room-actions-modal');
 	},
 
+
+	showGroupDetailModal: function(groupItem, container, d) {
+		var self = this;
+		var grp = groupItem.group;
+		var planId = floorplan.getActivePlan().id;
+		var nodes = Array.isArray(d && d.nodes) ? d.nodes : [];
+		var onlineEntries = Array.isArray(groupItem.onlineEntries) ? groupItem.onlineEntries : [];
+		var offlineIds = Array.isArray(groupItem.offlineIds) ? groupItem.offlineIds : [];
+		var rows = onlineEntries.map(function(oe) {
+			var c = oe.client;
+			var pNode = oe.node;
+			var sig = (c.signal !== null && c.signal !== undefined) ? (c.signal + ' dBm') : '-';
+			var spd = api.formatSpeedShort(c.port_speed_mbps || c.tx_mbps || c.rx_mbps);
+			var upM = Number(c.rx_mbps || 0) || '-';
+			var downM = Number(c.tx_mbps || 0) || '-';
+			var wifiRate = (upM !== '-' || downM !== '-') ? ('↑ ' + upM + ' / ↓ ' + downM + ' Mbps') : _('IEEE 1905.1 Report');
+			var rate = (c.conn_type === 'wired') ?
+				(spd ? ((_('Wired Direct') + ' ') + spd) : _('Wired Access')) :
+				((c.conn_type === 'lan') ? _('Shared Port (rate/medium unknown)') : wifiRate);
+			var hostCell = E('span', { 'style': 'display:inline-flex;align-items:center;gap:4px;' }, [
+				E('span', {}, [ String(c.alias || c.hostname || c.ip || c.mac || '-') ])
+			]);
+			api.decorateOUI(hostCell, c.mac, false);
+			var pLabel = String((pNode && (pNode.alias || pNode.hostname || pNode.node_id)) || '-');
+			return E('tr', {}, [
+				E('td', {}, hostCell),
+				E('td', { 'style': 'font-family:var(--zmesh-mono);font-size:12px;' }, [
+					E('div', {}, [ String(c.ip || '-') ]),
+					E('div', { 'style': 'color:var(--zmesh-muted);' }, [ String(c.mac || '-') ])
+				]),
+				E('td', {}, [ pLabel ]),
+				E('td', {}, E('div', { 'style': 'display:flex;gap:4px;flex-wrap:wrap;' }, api.renderClientBandPills(c))),
+				E('td', {}, sig),
+				E('td', {}, rate),
+				E('td', {}, c.mac ? E('button', {
+					'type': 'button',
+					'class': 'btn zmesh-btn zmesh-btn-sm',
+					'click': function() {
+						api.openClientActionModal(c, pNode, nodes, function() {
+							if (container)
+								self.refresh(container);
+						}, function() {
+							self.showGroupDetailModal(groupItem, container, d);
+						});
+					}
+				}, _('Manage')) : '')
+			]);
+		});
+		var blocks = [
+			E('div', { 'class': 'zmesh-table-wrap' }, [
+				E('table', { 'class': 'zmesh-table' }, [
+					E('thead', {}, E('tr', {}, [
+						E('th', {}, _('Client Name')),
+						E('th', {}, 'IP / MAC'),
+						E('th', {}, api.fpText('Node', '所属节点')),
+						E('th', {}, _('Band / Ethernet Port')),
+						E('th', {}, _('Signal Strength')),
+						E('th', {}, _('Link Rate')),
+						E('th', {}, _('Action'))
+					])),
+					E('tbody', {}, rows.length ? rows : [
+						E('tr', {}, E('td', { 'colspan': 7, 'style': 'text-align:center;padding:16px;' },
+							api.fpText('No online clients in this group', '该分组当前暂无在线终端')))
+					])
+				])
+			])
+		];
+		if (offlineIds.length) {
+			blocks.push(E('div', { 'style': 'margin-top:10px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;' }, [
+				E('span', { 'class': 'zmesh-sub', 'style': 'margin:0;' }, api.fpText('Offline members:', '离线成员：'))
+			].concat(offlineIds.map(function(mid) { return api.pill('muted', mid); }))));
+		}
+		var footer = E('div', { 'class': 'button-row', 'style': 'margin-top:14px;display:flex;justify-content:flex-end;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+			E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button-negative zmesh-btn zmesh-btn-danger zmesh-fp-ungroup-btn',
+				'click': function() {
+					api.deleteFloorplanGroup(planId, grp.id, container);
+					ui.hideModal();
+					ui.addTimeLimitedNotification(null, E('p', {}, [ api.fpText('Split "%s" back into separate clients', '已拆分「%s」，终端已恢复独立显示').format(grp.name) ]), 2600, 'notice');
+					self.mountContent(container, d);
+				}
+			}, api.fpText('Split Clients', '拆分为独立终端')),
+			E('button', {
+				'type': 'button',
+				'class': 'btn zmesh-btn zmesh-btn-primary zmesh-fp-editgroup-btn',
+				'click': function() {
+					ui.hideModal();
+					self.openFloorplanGroupModal(container, d, grp.id);
+				}
+			}, api.fpText('Edit Group', '编辑分组')),
+			E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral zmesh-btn', 'click': ui.hideModal }, _('Off'))
+		]);
+		ui.showModal([ grp.name || '' ], [
+			E('div', { 'class': 'zmesh-modal' }, [
+				E('div', { 'class': 'zmesh-node-detail-scroll' }, blocks),
+				footer
+			])
+		], 'cbi-modal', 'zmesh-node-detail-modal');
+	},
+
+	openFloorplanGroupModal: function(container, d, editGroupId) {
+		var self = this;
+		var planId = floorplan.getActivePlan().id;
+		var groups = api.getFloorplanGroups(planId);
+		var editing = editGroupId ? groups.find(function(g) { return g.id === editGroupId; }) : null;
+		var nodes = Array.isArray(d && d.nodes) ? d.nodes : [];
+		var memberOwner = {};
+		groups.forEach(function(g) {
+			g.members.forEach(function(m) { memberOwner[m] = g; });
+		});
+		var allClients = [];
+		var seenCid = {};
+		nodes.forEach(function(n) {
+			var nName = String(n.alias || n.hostname || n.node_id || '-');
+			(Array.isArray(n.clients) ? n.clients : []).forEach(function(c) {
+				var cid = api.fpClientId(c);
+				if (!cid || seenCid[cid])
+					return;
+				seenCid[cid] = true;
+				allClients.push({ cid: cid, client: c, nodeName: nName, offline: false });
+			});
+		});
+		if (editing) {
+			editing.members.forEach(function(cid) {
+				if (!seenCid[cid]) {
+					seenCid[cid] = true;
+					allClients.push({ cid: cid, client: { mac: cid, hostname: cid }, nodeName: api.fpText('Offline', '离线'), offline: true });
+				}
+			});
+		}
+		var selected = {};
+		if (editing)
+			editing.members.forEach(function(cid) { selected[cid] = true; });
+		var nameInput = E('input', {
+			'type': 'text',
+			'class': 'zmesh-input zmesh-input-sm zmesh-fp-group-name',
+			'maxlength': '24',
+			'value': editing ? editing.name : '',
+			'placeholder': '',
+			'style': 'flex:1;min-width:180px;'
+		});
+		var errEl = E('div', { 'class': 'alert-message danger', 'style': 'display:none;margin:8px 0 0;' });
+		var existingSection = '';
+		if (groups.length) {
+			existingSection = E('div', {
+				'style': 'margin-bottom:14px;padding:10px 12px;background:var(--zmesh-surface-alt);border:1px solid var(--zmesh-border);border-radius:var(--zmesh-radius-sm);'
+			}, [
+				E('div', { 'style': 'font-size:12px;font-weight:700;margin-bottom:8px;' },
+					api.fpText('Existing Merged Groups', '已创建的合并分组')),
+				E('div', { 'style': 'display:flex;flex-direction:column;gap:6px;' }, groups.map(function(g) {
+					return E('div', {
+						'style': 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 8px;background:var(--zmesh-surface);border:1px solid var(--zmesh-border);border-radius:6px;'
+					}, [
+						E('div', { 'style': 'min-width:0;' }, [
+							E('strong', { 'style': 'font-size:12.5px;' }, g.name), ' ',
+							E('span', { 'class': 'zmesh-sub', 'style': 'font-size:11.5px;' }, api.fpText('(%d clients)', '（%d 台）').format(g.members.length))
+						]),
+						E('div', { 'style': 'display:flex;gap:6px;' }, [
+							E('button', {
+								'type': 'button',
+								'class': 'btn zmesh-btn zmesh-btn-sm',
+								'click': function() {
+									ui.hideModal();
+									self.openFloorplanGroupModal(container, d, g.id);
+								}
+							}, api.fpText('Edit', '编辑')),
+							E('button', {
+								'type': 'button',
+								'class': 'btn cbi-button-negative zmesh-btn zmesh-btn-sm zmesh-btn-danger',
+								'click': function() {
+									api.deleteFloorplanGroup(planId, g.id, container);
+									ui.hideModal();
+									self.mountContent(container, d);
+									self.openFloorplanGroupModal(container, d, editing && editing.id !== g.id ? editing.id : null);
+								}
+							}, api.fpText('Split', '拆分'))
+						])
+					]);
+				}))
+			]);
+		}
+		var cliRows = allClients.map(function(it) {
+			var owner = memberOwner[it.cid];
+			var inOther = (owner && (!editing || owner.id !== editing.id));
+			var cb = E('input', {
+				'type': 'checkbox',
+				'class': 'zmesh-fp-group-cb',
+				'data-cid': it.cid,
+				'checked': selected[it.cid] ? 'checked' : null
+			});
+			cb.addEventListener('change', function() {
+				if (cb.checked)
+					selected[it.cid] = true;
+				else
+					delete selected[it.cid];
+				errEl.style.display = 'none';
+			});
+			var disp = String(it.client.alias || it.client.hostname || it.client.ip || it.cid);
+			var sub = (it.client.ip ? it.client.ip + ' · ' : '') + it.nodeName;
+			return E('label', {
+				'style': 'display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--zmesh-border);border-radius:8px;cursor:pointer;background:var(--zmesh-surface);'
+			}, [
+				cb,
+				E('div', { 'style': 'flex:1;min-width:0;' }, [
+					E('div', { 'style': 'font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, disp),
+					E('div', { 'style': 'font-size:11px;color:var(--zmesh-muted);font-family:var(--zmesh-mono);' }, sub)
+				]),
+				inOther ? api.pill('cyan', api.fpText('In %s', '在「%s」').format(owner.name)) :
+					(it.offline ? api.pill('muted', api.fpText('Offline', '离线')) : '')
+			]);
+		});
+		var formBox = E('div', {}, [
+			E('div', { 'style': 'font-size:12.5px;font-weight:700;margin-bottom:8px;' },
+				editing ? api.fpText('Edit Group: %s', '编辑分组：%s').format(editing.name) : api.fpText('Create New Merged Group', '新建合并分组')),
+			E('div', { 'style': 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;' }, [
+				E('span', { 'style': 'font-size:12px;font-weight:600;white-space:nowrap;' }, api.fpText('Name', '分组名')),
+				nameInput
+			]),
+			E('div', { 'class': 'zmesh-sub', 'style': 'margin-bottom:8px;' },
+				api.fpText('Select at least 2 clients (you can also drag one client card onto another directly on the floor plan).', '请至少勾选 2 台终端（也可以在户型图中直接将一个终端拖到另一个终端上松开合并）。')),
+			E('div', { 'style': 'display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px;max-height:290px;overflow-y:auto;padding-right:2px;' },
+				cliRows.length ? cliRows : [ E('div', { 'class': 'zmesh-sub' }, api.fpText('No clients available', '暂无可合并终端')) ]),
+			errEl
+		]);
+		var saveBtn = E('button', {
+			'type': 'button',
+			'class': 'btn zmesh-btn zmesh-btn-primary zmesh-fp-group-save',
+			'click': function() {
+				var mems = Object.keys(selected);
+				if (mems.length < 2) {
+					errEl.textContent = api.fpText('Please select at least 2 clients to merge.', '请至少选择 2 台终端进行合并。');
+					errEl.style.display = '';
+					return;
+				}
+				var rawName = nameInput.value.trim();
+				if (!rawName)
+					rawName = api.nextFloorplanGroupName(planId);
+				var saved = api.upsertFloorplanGroup(planId, { id: editing ? editing.id : '', name: rawName, members: mems }, container);
+				if (saved) {
+					ui.hideModal();
+					ui.addTimeLimitedNotification(null, E('p', {}, [ api.fpText('Saved group "%s" (%d clients)', '已保存合并分组「%s」（%d 台终端）').format(saved.name, saved.members.length) ]), 2600, 'notice');
+					self.mountContent(container, d);
+				}
+			}
+		}, editing ? api.fpText('Save Group', '保存分组') : api.fpText('Merge Selected', '创建合并分组'));
+		var footer = E('div', { 'class': 'button-row', 'style': 'margin-top:14px;display:flex;justify-content:flex-end;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+			E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral zmesh-btn', 'click': ui.hideModal }, _('Cancel')),
+			saveBtn
+		]);
+		ui.showModal([ api.fpText('Merge Floor Plan Clients', '合并户型图终端') ], [
+			E('div', { 'class': 'zmesh-modal' }, [
+				E('div', { 'class': 'zmesh-node-detail-scroll' }, [ existingSection, formBox ]),
+				footer
+			])
+		], 'cbi-modal', 'zmesh-node-detail-modal');
+	},
+
 	renderContent: function(data, container) {
 		var self = this;
 		var d = data || {};
@@ -1488,6 +1773,12 @@ return view.extend({
 					},
 					onRoomAction: function(roomId, nx, ny) {
 						self.openRoomActionModal(container, d, roomId, nx, ny);
+					},
+					onSelectGroup: function(groupItem) {
+						self.showGroupDetailModal(groupItem, container, d);
+					},
+					onGroupsChanged: function() {
+						self.mountContent(container, d);
 					}
 				});
 				var topoWrap = E('div', { 'class': 'zmesh-topo-wrap' + (topoStyle === 'modern' ? ' zmesh-topo-modern-wrap' : '') + (isFloorplan ? ' zmesh-fp-wrap' : '') }, [ topoSvg ]);
@@ -1563,6 +1854,13 @@ return view.extend({
 					'title': _('Add a room to this floor plan without moving network devices'),
 					'click': function() { self.addFloorplanRoom(container, d, 0.5, 0.5, false); }
 				}, _('Add Room')) : '';
+				var fpGrpCnt = isFloorplan ? api.getFloorplanGroups(activePlan.id).length : 0;
+				var topoMergeBtn = isFloorplan ? E('button', {
+					'type': 'button',
+					'class': 'zmesh-btn zmesh-btn-sm zmesh-fp-merge-btn',
+					'title': api.fpText('Merge multiple clients into a single card on the floor plan', '将多个终端在户型图中合并为一个显示单位'),
+					'click': function() { self.openFloorplanGroupModal(container, d, null); }
+				}, fpGrpCnt > 0 ? api.fpText('Merge Clients (%d)', '合并终端 (%d)').format(fpGrpCnt) : api.fpText('Merge Clients', '合并终端')) : '';
 				var topoResetBtn = isFloorplan ? E('button', {
 					'type': 'button',
 					'class': 'zmesh-btn zmesh-btn-sm zmesh-topo-reset zmesh-fp-auto-btn',
@@ -1606,7 +1904,7 @@ return view.extend({
 					]);
 				});
 				var topoSub = isFloorplan ?
-					_('Drag devices into rooms, or drag a room to rearrange the layout; rooms and devices move independently. Long-press a room for room actions. Positions are saved per floor plan in this browser.') :
+					api.fpText('Drag devices into rooms, or drag a room to rearrange the layout; rooms and devices move independently. Long-press a room for room actions. Positions, room edits, and merged groups are saved on the router.', '可将设备拖入房间，也可拖动房间调整布局，房间与设备互不干扰。长按房间可打开房间操作菜单。户型图、合并分组与设备位置保存在路由器中。') :
 					_('Shows each node link type and rate; click any node to inspect ports, LEDs, and connected clients. Drag any node to rearrange; links follow automatically.');
 				self.syncTopoWrapUi(topoWrap, topoSvg, topoToggleBtn, container ? container.clientWidth : 0);
 				return E('div', { 'class': 'zmesh-card zmesh-topo-card' + (isFloorplan ? ' zmesh-fp-card-mode' : '') }, [
@@ -1628,6 +1926,7 @@ return view.extend({
 							planBtn,
 							topoEditBtn,
 							topoAddRoomBtn,
+							topoMergeBtn,
 							topoResetBtn
 						]),
 						E('div', { 'class': 'zmesh-topo-legend' }, legendItems.concat([
@@ -1712,7 +2011,8 @@ return view.extend({
 		var seq = ++this.refreshSeq;
 		return Promise.all([
 			api.getDashboard(),
-			L.resolveDefault(api.getAcOverview(), null)
+			L.resolveDefault(api.getAcOverview(), null),
+			L.resolveDefault(api.ensureTopoStore(true), null)
 		]).then(function(res) {
 			var d = res[0] || {};
 			if (res[1] && typeof res[1] === 'object')
