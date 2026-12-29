@@ -73,7 +73,7 @@ Based on Heroicus/ZWRT-G100S-17N3 e68ae7c09c1bc5ede2f968c5950e7601acc4ae9c
  
  #define fw_name(_dev, name, ...)	({			\
  	char *_fw;						\
-@@ -644,12 +645,211 @@ mt7996_mcu_update_tx_gi(struct rate_info *rate, struct all_sta_trx_rate *mcu_rat
+@@ -644,12 +645,245 @@ mt7996_mcu_update_tx_gi(struct rate_info *rate, struct all_sta_trx_rate *mcu_rat
  	return 0;
  }
  
@@ -177,7 +177,33 @@ Based on Heroicus/ZWRT-G100S-17N3 e68ae7c09c1bc5ede2f968c5950e7601acc4ae9c
 +		rate.eht_gi = tx->tx_gi;
 +		atomic_inc(&d->eht);
 +		break;
++	case MT_PHY_TYPE_EHT_MU:
++		/* firmware reports EHT unicast rates with the EHT_MU mode
++		 * (15) in the ALL_STA event; treat it like EHT_SU, otherwise
++		 * every EHT client row falls into bad_mode and the stuck
++		 * legacy-6M rate is never refreshed.
++		 */
++		if (!peer->eht_cap.has_eht || rate.mcs > 13 ||
++		    tx->tx_gi > NL80211_RATE_INFO_EHT_GI_3_2)
++			goto bad_phy;
++		rate.flags = RATE_INFO_FLAGS_EHT_MCS;
++		rate.eht_gi = tx->tx_gi;
++		atomic_inc(&d->eht);
++		break;
 +	default:
++		/* DEBUG: dump raw ALL_STA rate fields for mode values that do
++		 * not map to VHT/HE/EHT. Suspected firmware encodes a
++		 * different phy-mode enumeration; log wcid, the whole
++		 * tx/rx byte block and the current stuck rate to identify it.
++		 */
++		dev_info(dev->mt76.dev,
++			 "WOE_RATE_DBG wcid=%u mode=%u flags=%u stbc=%u gi=%u bw=%u ldpc=%u mcs=%u nss=%u | rx rate=%u mode=%u nsts=%u gi=%u coding=%u stbc=%u bw=%u | cur legacy=%u flags=%x mcs=%u nss=%u bw=%u\n",
++			 wcid->idx, tx->tx_mode, tx->flags, tx->tx_stbc,
++			 tx->tx_gi, tx->tx_bw, tx->tx_ldpc, tx->tx_mcs,
++			 tx->tx_nss, tx->rx_rate, tx->rx_mode, tx->rx_nsts,
++			 tx->rx_gi, tx->rx_coding, tx->rx_stbc, tx->rx_bw,
++			 wcid->rate.legacy, wcid->rate.flags,
++			 wcid->rate.mcs, wcid->rate.nss, wcid->rate.bw);
 +		atomic_inc(&d->bad_mode);
 +		return false;
 +	}
@@ -192,6 +218,14 @@ Based on Heroicus/ZWRT-G100S-17N3 e68ae7c09c1bc5ede2f968c5950e7601acc4ae9c
 +	return true;
 +
 +bad_phy:
++	/* DEBUG: passed mode gate but failed capability checks */
++	dev_info(dev->mt76.dev,
++			 "WOE_RATE_DBG bad_phy wcid=%u mode=%u mcs=%u nss=%u bw=%u gi=%u stbc=%u peer rx_nss=%u peer bw=%u vht=%d he=%d eht=%d ant_mask=0x%x\n",
++			 wcid->idx, tx->tx_mode, tx->tx_mcs, tx->tx_nss,
++			 tx->tx_bw, tx->tx_gi, tx->tx_stbc,
++			 READ_ONCE(peer->rx_nss), READ_ONCE(peer->bandwidth),
++			 peer->vht_cap.vht_supported, peer->he_cap.has_he,
++			 peer->eht_cap.has_eht, phy->antenna_mask);
 +	atomic_inc(&d->bad_phy);
 +	return false;
 +unbound:

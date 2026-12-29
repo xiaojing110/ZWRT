@@ -1,0 +1,51 @@
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -281,6 +281,31 @@
+ 	return 0;
+ }
+ 
++static void
++mt7996_wcid_rate_to_rx_status(struct mt76_rx_status *status,
++			      struct rate_info *rate)
++{
++	switch (rate->flags) {
++	case RATE_INFO_FLAGS_VHT_MCS:
++		status->encoding = RX_ENC_VHT;
++		break;
++	case RATE_INFO_FLAGS_HE_MCS:
++		status->encoding = RX_ENC_HE;
++		status->he_gi = rate->he_gi;
++		break;
++	case RATE_INFO_FLAGS_EHT_MCS:
++		status->encoding = RX_ENC_EHT;
++		status->eht.gi = rate->eht_gi;
++		break;
++	default:
++		return;
++	}
++
++	status->rate_idx = rate->mcs;
++	status->nss = rate->nss;
++	status->bw = rate->bw;
++}
++
+ static int
+ mt7996_mac_fill_rx_rate(struct mt7996_dev *dev,
+ 			struct mt76_rx_status *status,
+@@ -622,6 +647,16 @@
+ 		ret = mt7996_mac_fill_rx_rate(dev, status, sband, rxv, &mode);
+ 		if (ret < 0)
+ 			return ret;
++
++		/* ZTE WOE: NPU-forwarded data frames carry bogus legacy
++		 * P-RXV rate tuples (always CCK/OFDM, 1 stream), which pins
++		 * the mac80211 rx bitrate at a legacy rate. Overwrite the
++		 * status rate with the station rate last refreshed from the
++		 * firmware ALL_STA event.
++		 */
++		if (ieee80211_is_data(fc) && mode < MT_PHY_TYPE_VHT &&
++		    status->wcid && status->wcid->rate.flags)
++			mt7996_wcid_rate_to_rx_status(status, &status->wcid->rate);
+ 	}
+ 
+ 	amsdu_info = FIELD_GET(MT_RXD4_NORMAL_PAYLOAD_FORMAT, rxd4);
