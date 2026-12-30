@@ -95,12 +95,13 @@
 	reserved-memory {
 
 		/*
-		 * Hardware WOE DDR (woe@19200000): 64 MiB TX buffer pools,
-		 * rings, TKPLA and the stock TCF queue descriptor pool.
+		 * Hardware WOE DDR (woe@19200000) for the MT7993 (zte-nnp-wed):
+		 * the 32 MiB static ledger of zte_nnp_woe_slice_ddr_ledger()
+		 * (3 x 4 MiB TX pools, 3 x 168 KiB rings, TKPLA, RX slab).
 		 * Free on the 1 GiB map (secmon @ 0xbff70000).
 		 */
 		woe_ddr_reserved: buffer@93000000 {
-			reg = <0x0 0x93000000 0x0 0x04000000>;
+			reg = <0x0 0x93000000 0x0 0x02000000>;
 			no-map;
 		};
 
