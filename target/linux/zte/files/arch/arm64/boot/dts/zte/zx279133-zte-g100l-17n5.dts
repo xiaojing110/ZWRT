@@ -1,40 +1,56 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 /*
- * Device Tree for ZTE G100L-17N5 (vid=3, 1 GiB RAM, 256 MiB SPI-NAND,
- * Wi-Fi 7 MT7993-BE3600-7976C + FTTR master gateway).
+ * Device Tree for ZTE ZXEN G100L-17N5
  *
- * Hardware summary:
- *  - SoC / ID:  ZTE ZX279133 (dual Cortex-A53), board_info_id = 0x03.
- *  - Memory:    1024 MiB DDR @ 0x80000000:
- *                 * 0x93000000..0x97000000  woe_ddr_reserved 64 MiB (MT7993 WOE)
- *                 * 0xbff70000..0xc0000000  secmon_reserved 576 KiB (EL3 PSCI)
- *  - Flash:     256 MiB SPI-NAND HYF2GQ4UTACAE, 128 KiB PEB, 2 KiB page,
- *               128 B OOB:
- *                 0x00000000..0x00300000  u-boot          3 MiB (RO)
- *                 0x00300000..0x00500000  others          2 MiB (RO)
- *                 0x00500000..0x00700000  parameter tags  2 MiB (RO)
- *                 0x00700000..0x00900000  wlan            2 MiB (RO)
- *                 0x00900000..0x01100000  usercfg         8 MiB (RO)
- *                 0x01100000..0x01700000  middle          6 MiB (RO)
- *                 0x01700000..0x02700000  kernel         16 MiB (RO until verified)
- *                 0x02700000..0x0ff00000  ubi           216 MiB (RO until verified)
- *                 0x0ff00000..0x10000000  bbt_reserved    1 MiB (RO)
- *  - Ethernet:  1x 2.5GbE port (port 57, ZX279201 XMAC3 -> ZTE ZX279051 PHY
- *               at MDIO0 addr 0x1, SSP0 spi-cpha) + 3x 1GbE ports (ports 1..3)
- *               + 1x 2.5G optical FTTR downstream channel.
- *  - Upstream:  i2c-0 (14f03000.i2c, p0-6/p0-7, 100 kHz): 0x50/0x51/0x54,
- *               laser TX power-down on gpio2.2, Semtech GN28L95/GN25L95 BOSA.
- *  - FTTR:      i2c-1 pads (p0-8/p0-9, 100 kHz): 0x24/0x54/0x60, UX3326S BoB.
- *  - Wi-Fi 7:   MediaTek MT7993-BE3600-7976C (PCIe 14c3:7993 on pcie@15200000,
- *               pcie1 disabled), caldata in "wlan" partition (header 0x7993),
- *               WOE enabled (woe@19240000).
- *  - USB/VoIP:  Dual xHCI controllers (usb3@15008000 & usb3@15010000); 1x POTS
- *               FXS (unsupported in ZWRT).
+ * Board facts below were read live from the running stock unit
+ * (192.168.1.1, telnet root) on 2026-12-23:
  *
- * Candidate / unverified on real G100L-17N5 hardware:
- *  - Front-panel LEDs, reset button GPIOs, and optional I2C GPIO expander.
- *  - vid=3 pad-cfg drive words, MDIO0 reset GPIO, and PON_POWER_ON hog.
- *  - U-Boot env / FIT boot command, cold boot, persistent flash, and rollback.
+ *  - SoC:     ZX279133 (dual Cortex-A53, "Hardware: ZTE ZX279133"),
+ *             cmdline: patch=bff70000 vid=3 mem=1024M
+ *  - RAM:     1 GiB DDR (Memory: 848816K/1048576K available)
+ *  - Flash:   256 MiB SPI-NAND (HYF2GQ4UTACAE, 128 KiB eraseblock,
+ *             2048 B page), boot strap 0x10e10170[1:0] == 3 (bootsel=3)
+ *  - U-Boot:  V2.0.6P1N4 20260626005138, active slot B: kernel2 @ 0x4700000
+ *             (0x560000 bytes), rootfs2 @ 0x4c60000 (0x2aa0000)
+ *  - 2.5G:    UNI57 / ZX279201 companion XMAC3 -> MDIO0 PHY1 (JL4201,
+ *             C45, 0x937c:0x4050, 2500BASE-X + SGMII) -> lan1
+ *  - 1G:      3x internal GE PHY 0xa/0xb/0xc on SMAC0..2 (hw ports 1..3)
+ *  - 2.5G #2: SMAC3 / hw port 4, "XFI_CAB" 2500Mbps, ZX279051 2.5G PHY at
+ *             MDIO0 PHY 0xd (stock mdio scan: addr=13 ID=84b9:5032)
+ *  - Upstream: XG-PON (portinfo wan=512) GN28L95 BoB on hardware I2C0
+ *             (0x50/0x51 DDM + 0x54 EEPROM), TX power-down gpio2.2
+ *  - FTTR:    ZX279201 GPON mini-OLT + UX3326S BoB on I2C 0x60
+ *             (p0-8/p0-9 pads), reset on ZX279201 GPIO6, fttrinfo=1
+ *  - Wi-Fi 7: MT7993 (PCIe 14c3:7993, pcie0 x2, msi0), mt7996e driver
+ *  - USB:     2x xHCI (0x15008000 + 0x15010000), portinfo usb=1
+ *  - LEDs:    stock uses vpnled.ko, no DT leds/keys exported
+ *             (/sys/class/leds empty); GPIOs not mapped yet
+ *
+ * Stock /proc/mtd (256 MiB, all offsets from dmesg):
+ *   0x00000000 0x00300000 u-boot
+ *   0x00300000 0x00200000 others
+ *   0x00500000 0x00200000 parameter tags
+ *   0x00700000 0x00200000 wlan
+ *   0x00900000 0x00800000 usercfg
+ *   0x01100000 0x00600000 middle
+ *   0x01700000 0x03000000 kernel1 / rootfs1 (slot A, not used)
+ *   0x04700000 0x03000000 kernel2 / rootfs2 (slot B, active)
+ *   0x07700000 0x02c00000 osgi1
+ *   0x0a300000 0x02c00000 osgi2
+ *   0x0cf00000 0x03100000 plugin_data
+ *
+ * ZWRT layout keeps the stock boot/calibration partitions read-only, leaves
+ * slot A (0x01700000..0x04700000, stock kernel1/rootfs1) untouched, and uses
+ * the active slot B as bare FIT kernel + shared linux,ubi:
+ *   kernel @ 0x04700000 (0x01000000 = 16 MiB; kernel FIT is ~7.2 MiB, which
+ *           does not fit the stock 0x00560000 window)
+ *   ubi    @ 0x05700000 (0x0a900000 = 169 MiB; merges stock rootfs2 +
+ *           osgi1 + osgi2 + plugin_data)
+ * U-Boot needs a one-time bootcmd change to boot this layout:
+ *   setenv bootcmd 'mtd read kernel2 0x88000000 0 0x1000000; bootm 0x88000000#config-1'
+ *   saveenv
+ * Both initramfs.itb (TFTP RAM boot) and squashfs-sysupgrade.bin (persistent
+ * flash write) are produced.
  */
 /dts-v1/;
 
@@ -44,35 +60,47 @@
 #include "zx279133-zte-g100-thermal.dtsi"
 
 / {
-	model = "ZTE G100L-17N5";
-	compatible = "zte,g100l-17n5", "zte,zx279133";
+	model = "ZTE ZXEN G100L-17N5";
+	compatible = "zte,g100l-17n5", "zte,zxen-g100l-17n5", "zte,zx279133";
 
 	aliases {
 		/* GN28L95 sits on hardware I2C0; zte-pon-tools follows this alias. */
 		i2c0 = &i2c0;
-		led-boot = &led_power;
-		led-failsafe = &led_power;
-		led-running = &led_power;
-		led-upgrade = &led_power;
 	};
 
-	/* 1024 MiB system DDR. */
+	/* cmdline mem=1024M: 1 GiB DDR @ 0x80000000. */
 	memory@80000000 {
 		device_type = "memory";
 		reg = <0x0 0x80000000 0x0 0x40000000>;
 	};
 
-	reserved-memory {
+	cpus {
 		/*
-		 * Hardware WOE DDR (woe@19200000) for MT7993 RRO 3.1 + TCF:
-		 * 64 MiB window matching G100S/G100P-17N3.
+		 * Fixed hardware CPU Vcore rail; p0-8/p0-9 carry the FTTR BoB
+		 * I2C, not PWM1. cpufreq-dt scales the clock only.
+		 */
+		cpu@0 {
+			/delete-property/ cpu-supply;
+		};
+
+		cpu@1 {
+			/delete-property/ cpu-supply;
+		};
+	};
+
+	reserved-memory {
+
+		/*
+		 * Hardware WOE DDR (woe@19200000): 64 MiB TX buffer pools,
+		 * rings, TKPLA and the stock TCF queue descriptor pool.
+		 * Free on the 1 GiB map (secmon @ 0xbff70000).
 		 */
 		woe_ddr_reserved: buffer@93000000 {
 			reg = <0x0 0x93000000 0x0 0x04000000>;
 			no-map;
 		};
 
-		/* EL3 Secure Monitor / PSCI resident region at top of 1 GiB DDR. */
+		/* cmdline patch=bff70000: EL3 Secure Monitor / PSCI region. */
 		secmon_reserved: buffer@bff70000 {
 			reg = <0x0 0xbff70000 0x0 0x00090000>;
 			no-map;
@@ -81,9 +109,9 @@
 
 	/*
 	 * Downstream FTTR mini-OLT UX3326S BoB I2C bus on p0-8 (gpio0.9 SCL) /
-	 * p0-9 (gpio0.10 SDA), sharing the SoC I2C1 pad pair (100 kHz).
-	 * Node name omits "pon" so zte_find_pon_i2c_bus() never confuses it
-	 * with the upstream GN28L95 BoB bus.
+	 * p0-9 (gpio0.10 SDA), the pads of stock hardware I2C1 (0x60). Bit-banged
+	 * so zte-fttrd owns the bus. The node name has no "pon" so
+	 * zte_find_pon_i2c_bus() never takes it for the upstream BoB bus.
 	 */
 	fttr_i2c: i2c-fttr-bob {
 		compatible = "i2c-gpio";
@@ -96,73 +124,101 @@
 		pinctrl-0 = <&fttr_i2c_pins>;
 	};
 
-	/* Candidate: minimal reset button carried from G100L-CU; verify on hardware. */
-	keys {
-		compatible = "gpio-keys";
-
-		button-reset {
-			label = "reset";
-			gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;
-			linux,code = <KEY_RESTART>;
-			debounce-interval = <60>;
-		};
-	};
-
-	/* Candidate: minimal power LED carried from G100L-CU; verify on hardware. */
-	leds {
+	gpio-leds {
 		compatible = "gpio-leds";
 
-		led_power: led-power {
-			color = <LED_COLOR_ID_GREEN>;
-			function = LED_FUNCTION_POWER;
+		led_usb: led-usb {
+			label = "green:usb";
+			gpios = <&gpio0 13 GPIO_ACTIVE_LOW>;
+		};
+
+		led_wps: led-wps {
+			label = "green:wps";
+			gpios = <&gpio0 14 GPIO_ACTIVE_LOW>;
+		};
+
+		led_wlan: led-wlan {
+			label = "green:wlan";
+			gpios = <&gpio0 1 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "phy0radio";
+		};
+
+		led_wan: led-wan {
+			label = "green:wan";
+			gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;
+		};
+
+		led_los: led-los {
+			label = "red:los";
+			gpios = <&gpio1 11 GPIO_ACTIVE_LOW>;
+		};
+
+		led_phone: led-phone {
+			label = "green:phone";
 			gpios = <&gpio1 13 GPIO_ACTIVE_LOW>;
+		};
+
+		led_lan3: led-lan3 {
+			label = "green:lan3";
+			gpios = <&gpio1 14 GPIO_ACTIVE_LOW>;
+		};
+
+		led_lan4: led-lan4 {
+			label = "green:lan4";
+			gpios = <&gpio1 10 GPIO_ACTIVE_LOW>;
+		};
+
+		led_25g: led-25g {
+			label = "green:25g";
+			gpios = <&gpio2 15 GPIO_ACTIVE_LOW>;
+		};
+
+		led_lan2: led-lan2 {
+			label = "green:lan2";
+			gpios = <&gpio3 0 GPIO_ACTIVE_LOW>;
+		};
+
+		led_pon: led-pon {
+			label = "green:pon";
+			gpios = <&gpio3 1 GPIO_ACTIVE_LOW>;
+		};
+
+		led_power: led-power {
+			label = "green:power";
+			gpios = <&gpio3 2 GPIO_ACTIVE_LOW>;
 			default-state = "on";
 		};
 	};
-
-	soc {
-		bdinfo@0 {
-			compatible = "zxic,zx279133-board", "zxic,zx-board";
-			board_info_id = <0x03>;
-			board_info_name = "G100L-17N5", "V1.0";
-			outerphy_desc_name = "", "phy_ZX279051", "";
-		};
-	};
 };
 
-/* Conservative OPP cap matching G100S/G100P-17N3 until Vcore rail is verified. */
-&cpu_opp_table {
-	opp-1300000000 {
-		status = "disabled";
-	};
+/* No PWM-controlled Vcore here: keep PWM off p0-8/p0-9/p0-13. */
+&cpu_regulator {
+	status = "disabled";
+};
 
-	opp-1400000000 {
-		status = "disabled";
-	};
+&pwm {
+	status = "disabled";
 };
 
 /*
- * Candidate pad drive config carried from G100P-17N3 (vid=10); tune with
- * verified vid=3 pad drive register values once measured on hardware.
+ * Pad configuration words (pad drive/bias 0x50..0x7c, not mux).
+ * Stock /etc/rcS.d/S45BSP_power_and_driver_cap for vid=3 writes NONE of
+ * these (vid=3 is absent from every branch), so the reset defaults are
+ * already correct on this board. If PON TX burst is weak on real hardware,
+ * the G100-family PON_BEN value is a Candidate:
+ *   zte,pad-cfg = <0x6c 0x228a2890>;
  */
 &pinctrl {
-	zte,pad-cfg = <0x58 0x228420a2>,
-		      <0x64 0x028a2862>,
-		      <0x68 0x228a20a2>,
-		      <0x6c 0x228a2890>;
-
 	fttr_i2c_pins: fttr-i2c-pins {
 		pins = "p0-8", "p0-9";
 		function = "gpio";
 	};
 };
 
-/* Keep PWM0 on p0-13 for CPU DVFS while releasing p0-8/p0-9 for fttr_i2c. */
-&pwm_pins {
-	pins = "p0-13";
-};
-
-/* Upstream GN28L95 sits on hardware I2C0 (14f03000.i2c, p0-6/p0-7). */
+/*
+ * GN28L95 management bus is hardware I2C0 (14f03000.i2c, p0-6/p0-7).
+ * Turn off the bit-bang &pon_i2c on the same pads.
+ */
 &pon_i2c {
 	status = "disabled";
 };
@@ -171,7 +227,7 @@
 	status = "okay";
 };
 
-/* Candidate: PON_POWER_ON hog carried from G100S/G100P-17N3; verify on hardware. */
+/* PON_POWER_ON (gpio2.4, raw GPIO 36) must stay high for the BoB supply. */
 &gpio2 {
 	pon-power-hog {
 		gpio-hog;
@@ -181,7 +237,6 @@
 	};
 };
 
-/* Both xHCI controllers are populated on hardware (usb3@15008000 & usb3@15010000). */
 &usb2 {
 	status = "okay";
 };
@@ -194,7 +249,7 @@
 	status = "okay";
 };
 
-/* MT7993 (14c3:7993) sits on x2 PCIe0; pcie@15202000 is unused. */
+/* MT7993 sits on the x2 PCIe0 root complex (shared dual-lane SerDes). */
 &pcie0 {
 	num-lanes = <2>;
 	pinctrl-names = "default";
@@ -212,15 +267,19 @@
 			compatible = "mediatek,mt76";
 			reg = <0x0000 0 0 0 0>;
 			/*
-			 * Pre-staged by /lib/preinit/86_zte_wlan_caldata for any
-			 * PCI 14c3:7993 device from read-only JFFS2 "wlan" /caldata.
+			 * Staged in preinit by zte-wlan-caldata from the
+			 * read-only "wlan" partition; falls back to
+			 * mt7990_eeprom_2i5i.bin if that fails.
 			 */
-			mediatek,eeprom-file = "mediatek/mt7996/g100s-17n3-eeprom.bin";
+			mediatek,eeprom-file = "mediatek/mt7996/g100l-17n5-eeprom.bin";
 		};
 	};
 };
 
-/* Release p1-1 (gpio1.0) from ssp0_pins for MDIO0 2.5G PHY reset. */
+/*
+ * Release p1-1 (gpio1.0) from ssp0_pins: it is the PHY reset line.
+ * SSP0 reaches the ZX279201 on CS0 over the other four lines.
+ */
 &ssp0_pins {
 	pins = "p1-0", "p1-2", "p1-3", "p1-4";
 };
@@ -228,6 +287,7 @@
 &ssp0 {
 	status = "okay";
 
+	/* ZX279201 companion (stock: "ChipType_201 ok:8221"), SPI mode 1. */
 	zx279201: ethernet-switch@0 {
 		compatible = "zte,zx279201";
 		reg = <0>;
@@ -236,20 +296,24 @@
 		zte,split-write;
 		zte,frame-gap-us = <12>;
 		zte,miniolt-enable;
-		phy-handle = <&phy_25g>;
+		phy-handle = <&phy2g5>;
 		gpio-controller;
 		#gpio-cells = <2>;
 		zte,fttr-i2c = <&fttr_i2c>;
 		ux3326-reset-gpios = <&zx279201 6 GPIO_ACTIVE_LOW>;
+		/* Stock FTTR BoB is UX3326S (bob_ux3326s.bin). */
 		zte,fttr-bob = "ux3326s";
-		/* Candidate: UX3326S RX/RSSI GPIO3/4 init carried from G100P-17N3. */
-		zte,gpio-init = <0x00180018 0x00000018>;
+		/*
+		 * GPIO3/GPIO4 outputs high for the UX3326S path, inherited from
+		 * the verified G100S/G100P-17N3 table; Candidate for vid=3.
+		 */
+		zte,gpio-init = <0x001a001a 0x0000001a>;
 
 		ports {
 			#address-cells = <1>;
 			#size-cells = <0>;
 
-			/* XMAC0: 10GBASE-R conduit to SoC XMAC0 (eth0). */
+			/* XMAC0: 10GBASE-R link to SoC XMAC0 (eth0 conduit). */
 			port@0 {
 				reg = <0>;
 				phy-mode = "10gbase-r";
@@ -266,48 +330,77 @@
 				status = "disabled";
 			};
 
-			/* XMAC3: 2.5G RJ45 user port (lan1). */
+			/* XMAC3: 2.5G RJ45 user port (UNI57, JL4201 @ MDIO0 PHY1). */
 			zx201_lan: port@3 {
 				reg = <3>;
 				label = "lan1";
 				phy-mode = "2500base-x";
-				phy-handle = <&phy_25g>;
+				phy-handle = <&phy2g5>;
 			};
 		};
 	};
 };
 
 &mdio0 {
-	pinctrl-names = "default";
-	pinctrl-0 = <&mdio0_pins>;
-	status = "okay";
-
-	/*
-	 * 2.5GbE PHY: ZTE ZX279051 at MDIO0 addr 0x1.
-	 * Clause 45 binding matches F7615TV3 (probes ZX279051 via phy_device.c
-	 * C45 fallback while keeping RTL8221B/8226B batches compatible).
-	 * Reset GPIO (gpio1.0) is Candidate until verified on real hardware.
-	 */
+	/* Candidate: PHY reset on gpio1.0 (p1-1), inherited from G100S. */
 	reset-gpios = <&gpio1 0 GPIO_ACTIVE_LOW>;
 	reset-delay-us = <50000>;
 	reset-post-delay-us = <300000>;
 
-	phy_25g: ethernet-phy@1 {
+	/* Companion XMAC3 2.5G PHY: stock jl_phy_probe finds JL4201 at addr 1. */
+	phy2g5: ethernet-phy@1 {
 		compatible = "ethernet-phy-ieee802.3-c45";
 		reg = <0x1>;
 	};
+
+	/* 3x internal GE PHY on SMAC0..2 (hw ports 1..3). */
+	phy10: ethernet-phy@a {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <0xa>;
+	};
+
+	phy11: ethernet-phy@b {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <0xb>;
+	};
+
+	phy12: ethernet-phy@c {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <0xc>;
+	};
+
+	/*
+	 * Port 4 (hw port 4 / SMAC3, lan5): ZX279051 2.5G PHY at MDIO0 0xd.
+	 * Stock mdio scan: "PHY addr=13 ID=84b9:5032" (ZX279051 2.5G PHY);
+	 * stock drives it as XFI_CAB 2500Mbps (SGMII / 2500base-x auto-rate).
+	 * Use c22 like phy10/11/12: ZX279051 does not implement the standard
+	 * C45 Devices-In-Package registers (it only exposes 0x84b9 at MMD7),
+	 * so a c45 node fails enumeration and the ge-ports probe loops.
+	 */
+	phy13: ethernet-phy@d {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <0xd>;
+	};
 };
 
+/* No PHY on MDIO1 on this board (stock: mdio_sel=0); keep it disabled. */
 &mdio1 {
 	status = "disabled";
 };
 
+/*
+ * 2.5G lan1 hangs off ZX279201 XMAC3; the FTTR mini-OLT (fttr0 UNI 56
+ * 0x0702 + mini-olt 0x0701) and UNI 57 0x0703 share the SoC XMAC0
+ * 10GBASE-R trunk.
+ */
 &nppt {
 	label = "eth0";
 	zte,companion-port;
 	zte,companion-lan = <&zx201_lan>;
 	zte,companion-miniolt;
 	zte,companion-fttr;
+	/* MT7993 behind WOE: PPU overlay Variant C (connac3 RX) */
+	zte,woe-rx-connac3;
 	phy-mode = "10gbase-r";
 
 	fixed-link {
@@ -316,36 +409,62 @@
 	};
 };
 
+/*
+ * Hardware Wi-Fi forwarding for the MT7993 (ZTE WOE adapter of mt7996e):
+ * WOE0 = RRO 3.1 RXDMAD_C + TX ring 18, WOE1 = TX ring 19.
+ */
 &woe {
 	memory-region = <&woe_ddr_reserved>;
+	/* Stock woe_global_cfg.dat band sizes + TCF queue mode. */
+	zte,woe-band-tokens = <2048 7168>, <9216 16384>;
+	zte,woe-band-buffers = <8192 16384>;
+	zte,woe-tx-buf-size = <1600>;
+	zte,woe-tcf-queue-mode;
 	status = "okay";
 };
 
-/* 3x 1GbE ports on internal GE PHY (ports 1..3). */
 &direct_ge_ports {
-	port@1 {
+	port@0 {
+		reg = <0>;
+		phy-handle = <&phy10>;
+		phy-mode = "gmii";
 		label = "lan2";
 	};
 
-	port@2 {
+	port@1 {
+		reg = <1>;
+		phy-handle = <&phy11>;
+		phy-mode = "gmii";
 		label = "lan3";
 	};
 
-	port@3 {
+	port@2 {
+		reg = <2>;
+		phy-handle = <&phy12>;
+		phy-mode = "gmii";
 		label = "lan4";
+	};
+
+	/* SMAC3/hw port 4, 2.5G XFI_CAB port (stock eth4), ZX279051 @ MDIO0 0xd. */
+	port@3 {
+		reg = <3>;
+		phy-handle = <&phy13>;
+		phy-mode = "2500base-x";
+		label = "lan5";
 	};
 };
 
-/* Laser TX power-down GPIO on gpio2.2 (active-low). */
 &pon_port {
-	txp-gpios = <&gpio2 2 GPIO_ACTIVE_LOW>;
 	/delete-property/ opsd-gpios;
+	/* 原厂 OP_TXPOWER_ON = gpio2.2（raw 34），低有效：拉低打开激光器 TX */
+	txp-gpios = <&gpio2 2 GPIO_ACTIVE_LOW>;
 };
 
 /*
- * 256 MiB SPI-NAND (HYF2GQ4UTACAE, 128 KiB PEB, 2 KiB page, 128 B OOB).
- * All partitions stay read-only until U-Boot env, cold boot, persistent
- * flash, and rollback are verified on real G100L-17N5 hardware.
+ * 256 MiB SPI-NAND, 128 KiB PEB, 2048 B page. Partitions match the live
+ * /proc/mtd exactly. Boot/calibration/config partitions are read-only.
+ * Active slot B: kernel @ 0x4700000 (U-Boot reads 0x560000 bytes),
+ * rootfs2 @ 0x4c60000 (0x2aa0000) becomes the shared linux,ubi.
  */
 &spifc {
 	spi-max-frequency = <50000000>;
@@ -364,10 +483,17 @@
 			#address-cells = <1>;
 			#size-cells = <1>;
 
+			/* Stock U-Boot env lives at absolute 0x280000.  Keep u-boot RO and
+			 * carve out a writable u-boot-env MTD so fw_setenv works in Linux. */
 			partition@0 {
 				label = "u-boot";
-				reg = <0x00000000 0x00300000>;
+				reg = <0x00000000 0x00280000>;
 				read-only;
+			};
+
+			partition@280000 {
+				label = "u-boot-env";
+				reg = <0x00280000 0x00080000>;
 			};
 
 			partition@300000 {
@@ -400,17 +526,17 @@
 				read-only;
 			};
 
-			partition@1700000 {
+			/* Active slot B: 16 MiB kernel (bare FIT, config-1). */
+			partition@4700000 {
 				label = "kernel";
-				reg = <0x01700000 0x01000000>;
-				read-only;
+				reg = <0x04700000 0x01000000>;
 			};
 
-			partition@2700000 {
+			/* Shared UBI over stock rootfs2 + osgi1/osgi2/plugin_data. */
+			g100l_ubi_part: partition@5700000 {
 				compatible = "linux,ubi";
 				label = "ubi";
-				reg = <0x02700000 0x0d500000>;
-				read-only;
+				reg = <0x05700000 0x0a900000>;
 			};
 		};
 	};

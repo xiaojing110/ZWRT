@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# G100L-17N5: the 2.4 GHz radio runs EHT40 on channel 11. Without noscan,
+# hostapd's OBSS scan on the secondary channel (ch 7) reports overlapping
+# BSSes and silently downgrades the AP to 20 MHz. Disable the scan so the
+# configured 40 MHz width is kept.
+[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "zte,g100l-17n5" ] || exit 0
+[ -x /sbin/uci ] || exit 0
+
+if uci -q get wireless.radio0 >/dev/null 2>&1; then
+	uci -q set wireless.radio0.noscan='1'
+	uci -q commit wireless
+fi
+
+exit 0

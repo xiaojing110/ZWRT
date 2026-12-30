@@ -1,22 +1,32 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# ZTE G100L-17N5 (ZX279133, vid=3, 1 GiB DDR, 256 MiB SPI-NAND HYF2GQ4UTACAE):
-#  - 1x 2.5G port (port 57) via ZX279201 companion switch (SSP0 spi-cpha +
-#    10GBASE-R UNI57, ZTE ZX279051 PHY at MDIO0 addr 0x1) + 3x 1G ports
-#    (ports 1..3) + FTTR downstream UX3326S mini-OLT (i2c-1 p0-8/p0-9, 0x60)
-#    + dual USB xHCI.
-#  - Upstream GN28L95 BoB on hardware I2C0 (p0-6/p0-7), tx-pwrdown gpio2.2.
-#  - MediaTek MT7993-BE3600-7976C Wi-Fi 7 (PCIe 14c3:7993 on pcie0 x2 +
-#    64 MiB WOE, /wlan/caldata header 0x7993) via kmod-mt7996e.
-#  - IMAGES is kept empty until U-Boot env, cold boot, persistent flash, and
-#    rollback are verified on real G100L-17N5 hardware.
+# ZTE ZXEN G100L-17N5 (ZX279133 + ZX279201 companion, 1 GiB DDR, 256 MiB
+# SPI-NAND, MT7993 Wi-Fi 7, GN28L95 XG-PON + UX3326S FTTR mini-OLT).
+#
+# Live stock facts (192.168.1.1, vid=3):
+#  - cmdline: console=ttyAMA0,115200n8 patch=bff70000 vid=3 mem=1024M
+#  - /proc/mtd: u-boot 3M, others 2M, parameter tags 2M, wlan 2M,
+#    usercfg 8M, middle 6M, kernel1/rootfs1 48M @0x1700000,
+#    kernel2 48M @0x4700000, rootfs2 42.625M @0x4c60000, osgi1 44M,
+#    osgi2 44M, plugin_data 49M.
+#  - U-Boot V2.0.6P1N4 boots slot B: kernel @0x4700000 (0x560000 window),
+#    rootfs2 @0x4c60000.
+#  - 5 LAN: companion UNI57 2.5G (JL4201 @ MDIO0 PHY1) + 3x 1G internal
+#    (SMAC0..2, PHY 0xa..0xc) + 1x 2.5G SMAC3/hw port 4 (RTL8226B, Candidate).
+#
+# Produces both initramfs.itb (U-Boot TFTP RAM boot) and
+# squashfs-sysupgrade.bin (persistent write: kernel 16 MiB @0x4700000 +
+# ubi 169 MiB @0x5700000). U-Boot needs the one-time bootcmd change:
+#   setenv bootcmd 'mtd read kernel2 0x88000000 0 0x1000000; bootm 0x88000000#config-1'
+#   saveenv
+# KERNEL_SIZE 16384k = 0x1000000 (kernel FIT is ~7.2 MiB).
 
 define Device/zte_g100l-17n5
   $(Device/zte-xgpon-onu-nand-ubi)
   DEVICE_VENDOR := ZTE
-  DEVICE_MODEL := G100L-17N5
+  DEVICE_MODEL := ZXEN G100L-17N5
   DEVICE_DTS := zx279133-zte-g100l-17n5
-  KERNEL_SIZE := 15360k
+  KERNEL_SIZE := 16384k
   DEVICE_PACKAGES += \
 	kmod-zte-zx279201 \
 	kmod-mt7996e \
@@ -30,7 +40,6 @@ define Device/zte_g100l-17n5
 	zte-fttrd \
 	luci-app-zte-fttr \
 	$(ZTE_WIFI_MESH_PACKAGES)
-  IMAGES :=
-  SUPPORTED_DEVICES := zte,g100l-17n5
+  SUPPORTED_DEVICES := zte,g100l-17n5 zte,zxen-g100l-17n5
 endef
 TARGET_DEVICES += zte_g100l-17n5

@@ -550,8 +550,27 @@ static void omci_init_unis_from_mib(struct fttr_ctx *ctx, struct fttr_onu *onu)
 
 	if (cnt > FTTR_MAX_UNIS)
 		cnt = FTTR_MAX_UNIS;
-	if (cnt == 0U)
-		cnt = 2U; /* conservative 2x1G fallback when MIB upload yielded no ME 11 */
+	if (cnt == 0U) {
+		/*
+		 * MIB upload yielded no ME 11 (Huawei 155-11 answers the upload
+		 * without PPTP Ethernet UNI records).  Assume the factory UNI
+		 * instances so omci_cfg_step() still builds the bridge ports and
+		 * unlocks the ports: 0x0101/0x0102 is the Huawei numbering,
+		 * 0x0001/0x0002 the ZTE one.  A wrong instance is rejected by
+		 * the slave as unknown and the step stays optional, so the
+		 * guesses are harmless.
+		 */
+		static const uint16_t fb[] = { 0x0101U, 0x0102U, 0x0001U, 0x0002U };
+		const uint8_t nfb = (uint8_t)(sizeof(fb) / sizeof(fb[0]));
+
+		for (uint8_t i = 0U; i < nfb; i++)
+			onu->omci_uni[i] = fb[i];
+		onu->omci_uni_cnt = nfb;
+		fprintf(stderr,
+			"zte-fttrd: onu=%u SN=%s no ME 11 in MIB upload, fallback UNI instances 0x%x 0x%x 0x%x 0x%x\n",
+			onu->onu_id, onu->sn, fb[0], fb[1], fb[2], fb[3]);
+		cnt = 2U; /* conservative 2x1G UI fallback when MIB upload yielded no ME 11 */
+	}
 	onu->uni_count = cnt;
 	for (uint8_t p = 0U; p < cnt; p++) {
 		onu->unis[p].link_up = false;
@@ -957,6 +976,8 @@ static void omci_prov_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
 		onu->prov_total = get16(&f->content[0]);
 		if (onu->prov_total > OMCI_MAX_UPLOAD)
 			onu->prov_total = OMCI_MAX_UPLOAD;
+		fprintf(stderr, "zte-fttrd: onu=%u SN=%s MIB upload entries %u\n",
+			onu->onu_id, onu->sn, onu->prov_total);
 		if (!onu->prov_total)
 			omci_init_unis_from_mib(ctx, onu);
 		omci_prov_enter(ctx, onu, onu->prov_total ? OMCI_PROV_UPLOAD_NEXT :
