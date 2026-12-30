@@ -23,8 +23,8 @@
  *             (p0-8/p0-9 pads), reset on ZX279201 GPIO6, fttrinfo=1
  *  - Wi-Fi 7: MT7993 (PCIe 14c3:7993, pcie0 x2, msi0), mt7996e driver
  *  - USB:     2x xHCI (0x15008000 + 0x15010000), portinfo usb=1
- *  - LEDs:    stock uses vpnled.ko, no DT leds/keys exported
- *             (/sys/class/leds empty); GPIOs not mapped yet
+ *  - LEDs:    stock uses vpnled.ko; the front-panel LEDs are driven by the
+ *             gpio-leds node below (GPIOs verified on the live unit)
  *
  * Stock /proc/mtd (256 MiB, all offsets from dmesg):
  *   0x00000000 0x00300000 u-boot
@@ -66,6 +66,10 @@
 	aliases {
 		/* GN28L95 sits on hardware I2C0; zte-pon-tools follows this alias. */
 		i2c0 = &i2c0;
+		led-boot = &led_power;
+		led-failsafe = &led_power;
+		led-running = &led_power;
+		led-upgrade = &led_power;
 	};
 
 	/* cmdline mem=1024M: 1 GiB DDR @ 0x80000000. */
@@ -189,6 +193,15 @@
 			default-state = "on";
 		};
 	};
+
+	soc {
+		bdinfo@0 {
+			compatible = "zxic,zx279133-board", "zxic,zx-board";
+			board_info_id = <0x03>;
+			board_info_name = "G100L-17N5", "V1.0";
+			outerphy_desc_name = "", "phy_ZX279051", "";
+		};
+	};
 };
 
 /* No PWM-controlled Vcore here: keep PWM off p0-8/p0-9/p0-13. */
@@ -267,11 +280,10 @@
 			compatible = "mediatek,mt76";
 			reg = <0x0000 0 0 0 0>;
 			/*
-			 * Staged in preinit by zte-wlan-caldata from the
-			 * read-only "wlan" partition; falls back to
-			 * mt7990_eeprom_2i5i.bin if that fails.
+			 * Pre-staged by /lib/preinit/86_zte_wlan_caldata for any
+			 * PCI 14c3:7993 device from read-only JFFS2 "wlan" /caldata.
 			 */
-			mediatek,eeprom-file = "mediatek/mt7996/g100l-17n5-eeprom.bin";
+			mediatek,eeprom-file = "mediatek/mt7996/g100s-17n3-eeprom.bin";
 		};
 	};
 };
@@ -342,6 +354,10 @@
 };
 
 &mdio0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdio0_pins>;
+	status = "okay";
+
 	/* Candidate: PHY reset on gpio1.0 (p1-1), inherited from G100S. */
 	reset-gpios = <&gpio1 0 GPIO_ACTIVE_LOW>;
 	reset-delay-us = <50000>;
@@ -399,8 +415,6 @@
 	zte,companion-lan = <&zx201_lan>;
 	zte,companion-miniolt;
 	zte,companion-fttr;
-	/* MT7993 behind WOE: PPU overlay Variant C (connac3 RX) */
-	zte,woe-rx-connac3;
 	phy-mode = "10gbase-r";
 
 	fixed-link {
@@ -409,17 +423,9 @@
 	};
 };
 
-/*
- * Hardware Wi-Fi forwarding for the MT7993 (ZTE WOE adapter of mt7996e):
- * WOE0 = RRO 3.1 RXDMAD_C + TX ring 18, WOE1 = TX ring 19.
- */
+/* Hardware Wi-Fi forwarding for the MT7993 (zte-nnp-wed, woe@19200000). */
 &woe {
 	memory-region = <&woe_ddr_reserved>;
-	/* Stock woe_global_cfg.dat band sizes + TCF queue mode. */
-	zte,woe-band-tokens = <2048 7168>, <9216 16384>;
-	zte,woe-band-buffers = <8192 16384>;
-	zte,woe-tx-buf-size = <1600>;
-	zte,woe-tcf-queue-mode;
 	status = "okay";
 };
 
