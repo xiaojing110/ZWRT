@@ -283,7 +283,7 @@
 			 * Pre-staged by /lib/preinit/86_zte_wlan_caldata for any
 			 * PCI 14c3:7993 device from read-only JFFS2 "wlan" /caldata.
 			 */
-			mediatek,eeprom-file = "mediatek/mt7996/g100s-17n3-eeprom.bin";
+			mediatek,eeprom-file = "mediatek/mt7996/g100l-17n5-eeprom.bin";
 		};
 	};
 };
