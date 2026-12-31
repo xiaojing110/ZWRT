@@ -5837,10 +5837,19 @@ static int nnp_map_pon_hw_if_available(struct nnp_kmod_priv *vpriv)
 						       "zte,zx279133-pon";
 	struct device_node *np = of_find_compatible_node(NULL, NULL, compat);
 
-	if (!np)
+	if (!np) {
+		if (vpriv->base.is_zx279132)
+			vpriv->topcrm_base = devm_ioremap(vpriv->base.dev,
+							  NNP_PON_TOPCRM_PHYS,
+							  NNP_PON_TOPCRM_SIZE);
 		return 0;
+	}
 	if (!of_device_is_available(np)) {
 		of_node_put(np);
+		if (vpriv->base.is_zx279132)
+			vpriv->topcrm_base = devm_ioremap(vpriv->base.dev,
+							  NNP_PON_TOPCRM_PHYS,
+							  NNP_PON_TOPCRM_SIZE);
 		return 0;
 	}
 	of_node_put(np);
@@ -7407,7 +7416,7 @@ static int nnp_netdev_event(struct notifier_block *nb,
 	return NOTIFY_DONE;
 }
 
-static u64 nnp_live_plcr_clk_hz(const struct nnp_priv *priv)
+static u64 nnp_live_plcr_clk_hz(struct nnp_priv *priv)
 {
 	unsigned long vco = zx279133_p1376_rate_get();
 	unsigned long stock_vco = zx279133_p1376_stock_rate_get();
@@ -7415,15 +7424,37 @@ static u64 nnp_live_plcr_clk_hz(const struct nnp_priv *priv)
 	if (!priv)
 		return NNP_PLCR_CLK_HZ;
 	if (priv->is_zx279132) {
+		struct nnp_kmod_priv *vpriv = nnp_from_base(priv);
+		u32 pc_mux = 3U;
+
 		/*
-		 * ZX279132 SE PLCR ticks on pll_2458m / 5 (491.52 MHz on G7615,
-		 * 471.86 MHz on G100, up to 640 MHz at 1.6 GHz OC; #616).
-		 * Guard against the !CONFIG_COMMON_CLK_ZX279133 stub returning
-		 * ZX279133_P1376_STOCK_HZ (1.376 GHz).
+		 * ZX279132 SE PLCR ticks on pon_core_clk / 2:
+		 *   pc_mux=3 -> pll_lsp/2 (1000 MHz) -> 500 MHz (stock)
+		 *   pc_mux=2 -> pll_2458m/2 (vco/2)  -> vco/4 (589.8..800 MHz OC)
+		 *   pc_mux=0 -> 1100 MHz             -> 550 MHz
+		 *   pc_mux=1 -> 125 MHz              -> 62.5 MHz
 		 */
-		if (!vco || !stock_vco || stock_vco == ZX279133_P1376_STOCK_HZ)
+		if (vpriv->topcrm_base)
+			pc_mux = (readl(vpriv->topcrm_base + 0x0cU) >> 4) & 3U;
+		else if (vco && stock_vco &&
+			 stock_vco != ZX279133_P1376_STOCK_HZ &&
+			 vco != stock_vco)
+			pc_mux = 2U;
+
+		switch (pc_mux) {
+		case 0U:
+			return 550000000ULL;
+		case 1U:
+			return 62500000ULL;
+		case 2U:
+			if (!vco || !stock_vco ||
+			    stock_vco == ZX279133_P1376_STOCK_HZ)
+				return 614400000ULL;
+			return (u64)(vco / 4UL);
+		case 3U:
+		default:
 			return NNP_PLCR_CLK_HZ_132;
-		return (u64)(vco / 5UL);
+		}
 	}
 	if (!vco || !stock_vco || vco == stock_vco)
 		return NNP_PLCR_CLK_HZ;

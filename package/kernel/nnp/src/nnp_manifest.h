@@ -55,30 +55,7 @@
 #define NNP_MF_FLAG_NO_SPA15_CSUM   (1U << 2) /* FG-139 mandatory on cleanroom nnp.bin */
 #define NNP_MF_FLAG_Z3_PROVEN       (1U << 3)
 #define NNP_MF_FLAG_TRIPLE_SIM_CERT (1U << 4)
-#define NNP_MF_FLAG_EXT_PORT_V24    (1U << 5) /* ABI 2.4 ext-eth / USB-WAN vports 57..61 */
-#define NNP_MF_FLAGS_KNOWN_MASK     0x003fU
-
-/* Universal External Ethernet (`ext-eth` + USB-WAN) ABI 2.4 Silicon Contract */
-#define NNP_EXT_VPORT_BASE               57U
-#define NNP_EXT_VPORT_MAX                61U
-#define NNP_EXT_VPORT_COUNT              5U
-#define NNP_EXT_EGRESS_CPU_QUEUE         8U  /* IDM RX Q8 (`qid9 = 0x0193 + 8 = 0x019b`) */
-
-#define NNP_EXT_INGRESS_META4_MAGIC      0xa0000000U /* 5'b10100 << 27 (BIT(27)==0) */
-#define NNP_EXT_INGRESS_META4_MASK       0xf8000000U
-#define NNP_EXT_INGRESS_META4_VPORT_SHIFT 20U
-#define NNP_EXT_INGRESS_META4_IPV4       (1U << 19)
-#define NNP_EXT_INGRESS_META4_IPV6       (1U << 18)
-#define NNP_EXT_INGRESS_META4_TCP        (1U << 17)
-#define NNP_EXT_INGRESS_META4_UDP        (1U << 16)
-#define NNP_EXT_INGRESS_META4_L4_SHIFT   8U
-#define NNP_EXT_INGRESS_META4_L3_MASK    0xffU
-
-#define NNP_IDM_EXT_EGRESS_HI24          0x45585400U /* "EXT\0" */
-#define NNP_IDM_EXT_EGRESS_HI24_MASK     0xffffff00U
-#define NNP_IDM_EXT_EGRESS_WIRETAP_BIT   (1U << 6)
-#define NNP_IDM_EXT_EGRESS_VPORT_MASK    0x3fU
-#define NNP_IDM_EXT_PUNT_HI24            0x45584900U /* "EXI\0" */
+#define NNP_MF_FLAGS_KNOWN_MASK     0x001fU
 
 #ifndef NNP_TAIL80_EXPECTED_CRC32
 #define NNP_TAIL80_EXPECTED_CRC32   0xd93c938fU /* FG-017 BE59 Tail-80 invariant */

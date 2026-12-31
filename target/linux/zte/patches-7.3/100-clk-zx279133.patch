@@ -342,7 +342,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
  obj-y					+= actions/
 --- /dev/null
 +++ b/drivers/clk/clk-zx279133.c
-@@ -0,0 +1,2921 @@
+@@ -0,0 +1,2929 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#include <linux/bitfield.h>
@@ -1141,7 +1141,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 + * ZX279132 28nm CPU PLL (pll_2200m_clk @ 0x10e10080, zx-pll,factor = <0x2>):
 + * Hardware formula (25 MHz * 2 * fbdiv / (refdiv * postdiv1 * postdiv2)).
 + * Live G7615 silicon at 1100 MHz reads CONFIG0=0x40102c11, CONFIG1=0x1f000000:
-+ * On ZX279132 (verified via live U-Boot register readback and hardware
++ * On ZX279132 (proven from G7615 SPL 0x8264..0x8414 and live U-Boot register
 + * dump 0x10e10080=0x40102c11, 0x10e10084=0x1f000000):
 + * - CONFIG0 BIT(30) is LOCK (1=locked), CONFIG0 BIT(28) is kept 0.
 + * - CONFIG1 BIT(28) is active-high ENABLE (1=EN, 0=PD), matching pll-en-bit = <0x1c>.
@@ -1332,12 +1332,12 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 + * - >1600 MHz (VCO > 3200 MHz) hangs live G100 silicon and is intentionally excluded.
 + */
 +static const struct zx279132_p2458_entry zx279132_p2458_table[] = {
-+	{ 1180, 2359296000UL, 47U, 0x2f9874U }, /* CCI 590 MHz, SE 472 MHz */
-+	{ 1229, 2457600000UL, 49U, 0x26e978U }, /* CCI 614 MHz, SE 492 MHz */
-+	{ 1300, 2600000000UL, 52U, 0x000000U }, /* CCI 650 MHz, SE 520 MHz */
-+	{ 1400, 2800000000UL, 56U, 0x000000U }, /* CCI 700 MHz, SE 560 MHz */
-+	{ 1500, 3000000000UL, 60U, 0x000000U }, /* CCI 750 MHz, SE 600 MHz */
-+	{ 1600, 3200000000UL, 64U, 0x000000U }, /* CCI 800 MHz, SE 640 MHz */
++	{ 1180, 2359296000UL, 47U, 0x2f9874U }, /* CCI 590 MHz, SE 590 MHz */
++	{ 1229, 2457600000UL, 49U, 0x26e978U }, /* CCI 614 MHz, SE 614 MHz */
++	{ 1300, 2600000000UL, 52U, 0x000000U }, /* CCI 650 MHz, SE 650 MHz */
++	{ 1400, 2800000000UL, 56U, 0x000000U }, /* CCI 700 MHz, SE 700 MHz */
++	{ 1500, 3000000000UL, 60U, 0x000000U }, /* CCI 750 MHz, SE 750 MHz */
++	{ 1600, 3200000000UL, 64U, 0x000000U }, /* CCI 800 MHz, SE 800 MHz */
 +};
 +
 +static unsigned long zx279132_p2458_recalc_hz(u32 cfg0, u32 cfg1)
@@ -1459,11 +1459,11 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +		u32 cci_khz = zx279132_oc_cci_khz(cci_mux, vco_hz);
 +		u32 nppt_khz = zx279132_oc_nppt_khz(nppt_mux, vco_hz);
 +		u32 pc_khz = zx279132_oc_pon_core_khz(pc_mux, vco_hz);
-+		u32 se_khz = (u32)(vco_hz / 5000UL);
-+		u32 police_bps = (u32)div64_u64((u64)(vco_hz / 5UL) * 8ULL + 31250ULL,
++		u32 se_khz = pc_khz / 2U;
++		u32 police_bps = (u32)div64_u64((u64)se_khz * 8000ULL + 31250ULL,
 +						62500ULL);
-+		u32 ssch_permille = stock_hz ?
-+			(u32)div64_u64((u64)vco_hz * 1000ULL, stock_hz) : 1000U;
++		u32 ssch_permille = (u32)div64_u64((u64)nppt_khz * 1000ULL,
++						   ZX279132_NPPT_STOCK_HZ / 1000UL);
 +		bool is_stock = (vco_hz == stock_hz && cci_mux == 3U &&
 +				 nppt_mux == 7U && pc_mux == 3U);
 +
@@ -1488,8 +1488,8 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +		u32 nppt_khz = zx279133_oc_nppt_khz(nppt_mux, nppt_div, vco_hz);
 +		u32 police_bps = (u32)div64_u64((u64)(vco_hz / 4UL) * 8ULL + 31250ULL,
 +						62500ULL);
-+		u32 ssch_permille = (u32)div64_u64((u64)vco_hz * 1000ULL,
-+						   ZX279133_P1376_STOCK_HZ);
++		u32 ssch_permille = (u32)div64_u64((u64)nppt_khz * 1000ULL,
++						   ZX279133_NPPT_STOCK_HZ / 1000UL);
 +		bool is_stock = (vco_hz == ZX279133_P1376_STOCK_HZ &&
 +				 nppt_mux == 6U && nppt_div == 5U);
 +
@@ -1702,11 +1702,11 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +				     0, &new_vco_hz);
 +	mutex_unlock(&zx279133_oc_lock);
 +
-+	dev_info(dev, "ZX279132 NPU PPU=%u MHz CCI=%u MHz SYS=%u MHz SE=%lu MHz\n",
++	dev_info(dev, "ZX279132 NPU PPU=%u MHz CCI=%u MHz SYS=%u MHz SE=%u MHz\n",
 +		 zx279132_oc_pon_core_khz(target_pc, new_vco_hz) / 1000U,
 +		 zx279132_oc_cci_khz(old_cci, new_vco_hz) / 1000U,
 +		 zx279132_oc_sys_khz(r00 & 3U, new_vco_hz) / 1000U,
-+		 new_vco_hz / 5000000UL);
++		 zx279132_oc_pon_core_khz(target_pc, new_vco_hz) / 2000U);
 +	return 0;
 +}
 +
@@ -1830,6 +1830,8 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +
 +	new_vco_hz = entry->vco_hz;
 +	WRITE_ONCE(zx279133_p1376_vco_hz, new_vco_hz);
++	if (park_nppt)
++		WRITE_ONCE(zx279133_nppt_cur_hz, new_vco_hz / 4UL);
 +	zx279133_cpu_pll_transition_unlock();
 +
 +	blocking_notifier_call_chain(&zx279133_p1376_notifier_list,
@@ -2050,6 +2052,12 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +				    7U << 24, target_mux << 24, true);
 +	WRITE_ONCE(zx279133_nppt_cur_hz, target_hz);
 +	zx279133_cpu_pll_transition_unlock();
++	{
++		unsigned long vco_hz = READ_ONCE(zx279133_p1376_vco_hz);
++
++		blocking_notifier_call_chain(&zx279133_p1376_notifier_list,
++					     0, &vco_hz);
++	}
 +	mutex_unlock(&zx279133_oc_lock);
 +
 +	dev_info(dev, "NPPT/WOE1=%u MHz (mux=%u div=%u)\n",
@@ -2216,7 +2224,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +
 +		/*
 +		 * ZX279133-only early CCI bus boost: switch TOPCRM+0x04[6:4] from
-+		 * boot 500 MHz (idx 7) to clk688m (idx 6, pll-1376m / 2 = 688.128 MHz)
++		 * OEM 500 MHz (idx 7) to clk688m (idx 6, pll-1376m / 2 = 688.128 MHz)
 +		 * before peripheral DMA probes. pll-1376m is always-on (shared with
 +		 * a53_mclk 688 MHz OPP / clk344m / clk172m). 132 (614.4M) untouched.
 +		 */
@@ -2473,7 +2481,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +		u32 val;
 +
 +		/*
-+		 * ZX279132 DTS marks gephy_pclk (0x44 BIT(4)), pon_core_wclk
++		 * OEM zx279132.dts marks gephy_pclk (0x44 BIT(4)), pon_core_wclk
 +		 * (0x48 BIT(4)), and pon_woe0_wclk (0x48 BIT(9)) ignore-unused so
 +		 * internal GE PHYs (0xb..0xd) and NPPT/PON blocks stay clocked.
 +		 */

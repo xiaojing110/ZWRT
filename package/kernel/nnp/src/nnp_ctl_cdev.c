@@ -2486,11 +2486,12 @@ static int nnp_dbg_sqm_show(struct seq_file *m, void *v)
 
 	mutex_lock(&vpriv->base.datapath_lock);
 	if (vpriv->v2_drv) {
-		seq_printf(m, "sqm_dscp_configured=%u dirty64=0x%016llx wan_dl_pipe=%u plcr_meters=%u\n",
+		seq_printf(m, "sqm_dscp_configured=%u dirty64=0x%016llx wan_dl_pipe=%u plcr_meters=%u plcr_clk_hz=%llu\n",
 			   vpriv->v2_drv->sqm_dscp_configured,
 			   (unsigned long long)vpriv->v2_drv->sqm_dscp_dirty64,
 			   vpriv->v2_drv->wan_dl_pipe_enabled ? 1U : 0U,
-			   vpriv->v2_drv->plcr_meters_configured);
+			   vpriv->v2_drv->plcr_meters_configured,
+			   (unsigned long long)vpriv->v2_drv->plcr_clk_hz);
 	} else {
 		seq_puts(m, "sqm: v2_drv uninitialized\n");
 	}
