@@ -44,29 +44,96 @@ return view.extend({
 			}).catch(function() {});
 		};
 
+		var syncActive = false;
+		var syncTimer = null;
+
+		var stopSyncPoll = function() {
+			if (syncTimer) {
+				window.clearTimeout(syncTimer);
+				syncTimer = null;
+			}
+		};
+
+		var notifySyncErrors = function(r) {
+			var msg = (r && r.error) || _('请检查服务商密钥或域名配置');
+			var errs = (r && Array.isArray(r.errors)) ? r.errors : [];
+			var box = E('div', {});
+			box.appendChild(E('p', {}, _('同步失败：') + msg));
+			if (errs.length) {
+				var ul = E('ul', { 'style': 'margin:6px 0 0 18px;padding:0;' });
+				errs.slice(0, 20).forEach(function(it) {
+					var label = '';
+					if (it.id) label += it.id + ' ';
+					if (it.domains) label += '(' + it.domains + ') ';
+					label += (it.message || _('未知错误'));
+					ul.appendChild(E('li', {}, label));
+				});
+				box.appendChild(ul);
+			}
+			ui.addNotification(null, box, 'danger');
+		};
+
 		var runSync = function(sectionId, titleText) {
-			ui.showModal(titleText, [
-				E('p', { 'class': 'spinning' }, _('正在提交更改并向 DNS 服务商同步解析记录...'))
-			], 'cbi-modal');
+			if (syncActive)
+				return Promise.resolve();
+			syncActive = true;
+			var modalText = E('p', { 'class': 'spinning' }, _('正在提交更改并向 DNS 服务商同步解析记录...'));
+			ui.showModal(titleText, [ modalText ], 'cbi-modal');
+			var finish = function() {
+				stopSyncPoll();
+				syncActive = false;
+			};
 			return m.save(null, true).catch(function() {}).then(function() {
 				return api.applyIfDirty();
 			}).then(function() {
-				return api.ddnsSync(sectionId || '', true);
+				return api.ddnsSyncStart(sectionId || '', true);
 			}).then(function(r) {
-				ui.hideModal();
-				if (r && r.ok) {
-					ui.addTimeLimitedNotification(null,
-						E('p', _('同步完成：更新 ') + (r.updated || 0) + _(' 条，未变化跳过 ') + (r.skipped || 0) + _(' 条。')),
-						3000, 'info');
-				} else {
-					ui.addNotification(null,
-						E('p', _('同步失败：') + ((r && r.error) || _('请检查服务商密钥或域名配置'))),
-						'danger');
+				if (!r || !r.ok) {
+					finish();
+					ui.hideModal();
+					if (r && r.already_running)
+						ui.addNotification(null, E('p', _('同步任务已在后台运行，请稍候再试。')), 'warning');
+					else
+						notifySyncErrors(r);
+					return refreshLiveState(true);
 				}
-				return refreshLiveState(true);
+				var polls = 0;
+				var pollOnce = function() {
+					api.ddnsJobStatus().then(function(st) {
+						if (!st)
+							throw new Error('empty ddns job status');
+						if (st.running === true && st.done !== true) {
+							polls++;
+							if (polls > 300)
+								throw new Error(_('同步超时，请稍后在日志中查看进度'));
+							if (st.stage)
+								dom.content(modalText, st.stage);
+							syncTimer = window.setTimeout(pollOnce, 1000);
+							return;
+						}
+						finish();
+						ui.hideModal();
+						if (st.ok) {
+							ui.addTimeLimitedNotification(null,
+								E('p', _('同步完成：更新 ') + (st.updated || 0) + _(' 条，未变化跳过 ') + (st.skipped || 0) + _(' 条。')),
+								3000, 'info');
+						} else {
+							notifySyncErrors(st);
+						}
+						return refreshLiveState(true);
+					}).catch(function(err) {
+						finish();
+						ui.hideModal();
+						ui.addNotification(null, E('p', _('请求异常：') + (err && err.message ? err.message : err)), 'danger');
+						return refreshLiveState(true);
+					});
+				};
+				pollOnce();
+				return null;
 			}).catch(function(err) {
+				finish();
 				ui.hideModal();
-				ui.addNotification(null, E('p', _('请求异常：') + (err.message || err)), 'danger');
+				ui.addNotification(null, E('p', _('请求异常：') + (err && err.message ? err.message : err)), 'danger');
 			});
 		};
 

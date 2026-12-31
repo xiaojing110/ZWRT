@@ -7,11 +7,14 @@
 #include "ctl_internal.h"
 
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
 #include <sys/stat.h>
+
+#define DDNS_RULE_BUDGET_SEC 60
 
 static const char *uci_str(struct uci_context *ctx, struct uci_section *s, const char *k, const char *def)
 {
@@ -65,6 +68,38 @@ static const char *jget_str(struct json_object *obj, const char *k)
 	return "";
 }
 
+static bool jhas_key(struct json_object *obj, const char *k)
+{
+	struct json_object *v = NULL;
+	return obj && json_object_object_get_ex(obj, k, &v);
+}
+
+static bool jget_bool(struct json_object *obj, const char *k, bool def)
+{
+	struct json_object *v = NULL;
+	if (obj && json_object_object_get_ex(obj, k, &v) && v)
+		return json_object_get_boolean(v);
+	return def;
+}
+
+static void ddns_append_err(char *buf, size_t sz, const char *fmt, ...)
+{
+	if (!buf || sz == 0)
+		return;
+	size_t used = strlen(buf);
+	if (used + 3 >= sz)
+		return;
+	if (used > 0) {
+		memcpy(buf + used, "; ", 2);
+		used += 2;
+		buf[used] = '\0';
+	}
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(buf + used, sz - used, fmt, ap);
+	va_end(ap);
+}
+
 static void write_acme_job_progress(const char *cid, bool running, bool ok, const char *stage, const char *err_msg, int days_left)
 {
 	mkdir(LUMEN_RUNTIME_DIR, 0755);
@@ -107,6 +142,7 @@ int lumen_cmd_ddns_sync(const char *only_id, bool force)
 	}
 
 	struct json_object *state = lumen_load_json_file_obj(LUMEN_DDNS_STATE);
+	struct json_object *out_errors = json_object_new_array();
 	int updated = 0, skipped = 0, failed = 0;
 	char last_err[256] = {0};
 
@@ -133,33 +169,75 @@ int lumen_cmd_ddns_sync(const char *only_id, bool force)
 		if (!dom_csv[0] || (!v4_en && !v6_en))
 			continue;
 
+		/*
+		 * Compare against the last *successfully synced* address/domain set,
+		 * never the last attempted value.  Otherwise a failed DDNS run marks
+		 * the current address as done and the next cron invocation skips it
+		 * forever.  Fall back to the legacy state fields for old ddns.json.
+		 */
 		struct json_object *prev = NULL;
 		json_object_object_get_ex(state, sid, &prev);
-		const char *prev_v4 = prev ? jget_str(prev, "ipv4") : "";
-		const char *prev_v6 = prev ? jget_str(prev, "ipv6") : "";
-		const char *prev_doms = prev ? jget_str(prev, "domains") : "";
+		char prev_sv4[64] = "", prev_sv6[64] = "";
+		char prev_sv4_doms[768] = "", prev_sv6_doms[768] = "";
+		char prev_sdom[768] = "";
+		if (prev) {
+			bool prev_ok = jget_bool(prev, "ok", false);
+			const char *old_v4 = jget_str(prev, "ipv4");
+			const char *old_v6 = jget_str(prev, "ipv6");
+			const char *old_doms = jget_str(prev, "domains");
+			/*
+			 * Legacy ddns.json (before synced_* fields) stored the attempted
+			 * address/domains even on failure.  Only trust those values as
+			 * already-synced when the previous run succeeded, otherwise an
+			 * upgrade from r11 would keep skipping a previously failed family.
+			 */
+			const char *fallback_doms = prev_ok ? old_doms : "";
+			const char *sd = jhas_key(prev, "synced_domains") ? jget_str(prev, "synced_domains") : fallback_doms;
+			const char *fallback_v4 = prev_ok ? old_v4 : "";
+			const char *fallback_v6 = prev_ok ? old_v6 : "";
+			snprintf(prev_sv4, sizeof(prev_sv4), "%s",
+			         jhas_key(prev, "synced_ipv4") ? jget_str(prev, "synced_ipv4") : fallback_v4);
+			snprintf(prev_sv6, sizeof(prev_sv6), "%s",
+			         jhas_key(prev, "synced_ipv6") ? jget_str(prev, "synced_ipv6") : fallback_v6);
+			snprintf(prev_sdom, sizeof(prev_sdom), "%s", sd);
+			snprintf(prev_sv4_doms, sizeof(prev_sv4_doms), "%s",
+			         jhas_key(prev, "synced_v4_domains") ? jget_str(prev, "synced_v4_domains") : sd);
+			snprintf(prev_sv6_doms, sizeof(prev_sv6_doms), "%s",
+			         jhas_key(prev, "synced_v6_domains") ? jget_str(prev, "synced_v6_domains") : sd);
+		}
 
-		char cur_v4[64] = {0}, cur_v6[64] = {0}, rule_err[256] = {0};
-		bool rule_ok = true;
+		char cur_v4[64] = {0}, cur_v6[64] = {0}, op_err[200] = {0}, rule_err[256] = {0};
+		bool v4_detect_ok = true, v6_detect_ok = true;
 
 		if (v4_en) {
 			const char *sm = uci_str(ctx, s, "ipv4_source", "iface");
 			const char *sv = strcmp(sm, "url") == 0 ? uci_str(ctx, s, "ipv4_url", "") :
 			                 (strcmp(sm, "cmd") == 0 ? uci_str(ctx, s, "ipv4_cmd", "") : uci_str(ctx, s, "ipv4_iface", "wan"));
-			if (lumen_detect_ip(4, sm, sv, cur_v4, sizeof(cur_v4), rule_err, sizeof(rule_err)) != 0)
-				rule_ok = false;
+			if (lumen_detect_ip(4, sm, sv, cur_v4, sizeof(cur_v4), op_err, sizeof(op_err)) != 0) {
+				v4_detect_ok = false;
+				ddns_append_err(rule_err, sizeof(rule_err), "IPv4: %s",
+				                op_err[0] ? op_err : "detection failed");
+			}
 		}
 		if (v6_en) {
 			const char *sm = uci_str(ctx, s, "ipv6_source", "iface");
 			const char *sv = strcmp(sm, "url") == 0 ? uci_str(ctx, s, "ipv6_url", "") :
 			                 (strcmp(sm, "cmd") == 0 ? uci_str(ctx, s, "ipv6_cmd", "") : uci_str(ctx, s, "ipv6_iface", "auto"));
-			if (lumen_detect_ip(6, sm, sv, cur_v6, sizeof(cur_v6), rule_err, sizeof(rule_err)) != 0)
-				rule_ok = false;
+			if (lumen_detect_ip(6, sm, sv, cur_v6, sizeof(cur_v6), op_err, sizeof(op_err)) != 0) {
+				v6_detect_ok = false;
+				ddns_append_err(rule_err, sizeof(rule_err), "IPv6: %s",
+				                op_err[0] ? op_err : "detection failed");
+			}
 		}
 
-		bool same_doms = (strcmp(prev_doms, dom_csv) == 0);
-		bool need_v4 = v4_en && cur_v4[0] && (force || !same_doms || strcmp(prev_v4, cur_v4) != 0);
-		bool need_v6 = v6_en && cur_v6[0] && (force || !same_doms || strcmp(prev_v6, cur_v6) != 0);
+		bool same_v4_doms = (strcmp(prev_sv4_doms, dom_csv) == 0);
+		bool same_v6_doms = (strcmp(prev_sv6_doms, dom_csv) == 0);
+		bool need_v4 = v4_en && v4_detect_ok && cur_v4[0] &&
+		               (force || !same_v4_doms || strcmp(prev_sv4, cur_v4) != 0);
+		bool need_v6 = v6_en && v6_detect_ok && cur_v6[0] &&
+		               (force || !same_v6_doms || strcmp(prev_sv6, cur_v6) != 0);
+		bool rule_ok = v4_detect_ok && v6_detect_ok;
+		bool v4_update_ok = true, v6_update_ok = true;
 
 		if (!need_v4 && !need_v6 && rule_ok) {
 			skipped++;
@@ -169,29 +247,92 @@ int lumen_cmd_ddns_sync(const char *only_id, bool force)
 		char dcopy[768];
 		snprintf(dcopy, sizeof(dcopy), "%s", dom_csv);
 		char *save = NULL;
+		time_t rule_start = time(NULL);
 		for (char *fqdn = strtok_r(dcopy, ",", &save); fqdn; fqdn = strtok_r(NULL, ",", &save)) {
 			if (!fqdn[0]) continue;
-			char rr[128], root[128], op_err[200];
+			if (time(NULL) - rule_start >= DDNS_RULE_BUDGET_SEC) {
+				v4_update_ok = false;
+				v6_update_ok = false;
+				rule_ok = false;
+				ddns_append_err(rule_err, sizeof(rule_err),
+				                "rule sync time budget exceeded (%ds)", DDNS_RULE_BUDGET_SEC);
+				break;
+			}
+			char rr[128], root[128];
 			lumen_split_fqdn(pkg, fqdn, rr, sizeof(rr), root, sizeof(root));
 			if (need_v4) {
-				if (lumen_dns_record_op(false, prov, aid, asec, ext, root, rr, fqdn, "A", cur_v4, ttl, op_err, sizeof(op_err)) != 0) {
+				op_err[0] = '\0';
+				if (lumen_dns_record_op(false, prov, aid, asec, ext, root, rr, fqdn, "A",
+				                        cur_v4, ttl, op_err, sizeof(op_err)) != 0) {
+					v4_update_ok = false;
 					rule_ok = false;
-					snprintf(rule_err, sizeof(rule_err), "%s", op_err);
+					ddns_append_err(rule_err, sizeof(rule_err), "A %s: %s",
+					                fqdn, op_err[0] ? op_err : "update failed");
 				}
 			}
 			if (need_v6) {
-				if (lumen_dns_record_op(false, prov, aid, asec, ext, root, rr, fqdn, "AAAA", cur_v6, ttl, op_err, sizeof(op_err)) != 0) {
+				op_err[0] = '\0';
+				if (lumen_dns_record_op(false, prov, aid, asec, ext, root, rr, fqdn, "AAAA",
+				                        cur_v6, ttl, op_err, sizeof(op_err)) != 0) {
+					v6_update_ok = false;
 					rule_ok = false;
-					snprintf(rule_err, sizeof(rule_err), "%s", op_err);
+					ddns_append_err(rule_err, sizeof(rule_err), "AAAA %s: %s",
+					                fqdn, op_err[0] ? op_err : "update failed");
 				}
 			}
 		}
+		if (!rule_ok && !rule_err[0])
+			snprintf(rule_err, sizeof(rule_err), "sync failed");
+
+		char new_sv4[64] = "", new_sv6[64] = "";
+		char new_v4_doms[768] = "", new_v6_doms[768] = "";
+		if (v4_en) {
+			if (!v4_detect_ok) {
+				snprintf(new_sv4, sizeof(new_sv4), "%s", prev_sv4);
+				snprintf(new_v4_doms, sizeof(new_v4_doms), "%s", prev_sv4_doms);
+			} else if (!cur_v4[0]) {
+				new_sv4[0] = '\0';
+				new_v4_doms[0] = '\0';
+			} else if (v4_update_ok) {
+				snprintf(new_sv4, sizeof(new_sv4), "%s", cur_v4);
+				snprintf(new_v4_doms, sizeof(new_v4_doms), "%s", dom_csv);
+			} else {
+				snprintf(new_sv4, sizeof(new_sv4), "%s", prev_sv4);
+				snprintf(new_v4_doms, sizeof(new_v4_doms), "%s", prev_sv4_doms);
+			}
+		}
+		if (v6_en) {
+			if (!v6_detect_ok) {
+				snprintf(new_sv6, sizeof(new_sv6), "%s", prev_sv6);
+				snprintf(new_v6_doms, sizeof(new_v6_doms), "%s", prev_sv6_doms);
+			} else if (!cur_v6[0]) {
+				new_sv6[0] = '\0';
+				new_v6_doms[0] = '\0';
+			} else if (v6_update_ok) {
+				snprintf(new_sv6, sizeof(new_sv6), "%s", cur_v6);
+				snprintf(new_v6_doms, sizeof(new_v6_doms), "%s", dom_csv);
+			} else {
+				snprintf(new_sv6, sizeof(new_sv6), "%s", prev_sv6);
+				snprintf(new_v6_doms, sizeof(new_v6_doms), "%s", prev_sv6_doms);
+			}
+		}
+		char new_sdom[768];
+		snprintf(new_sdom, sizeof(new_sdom), "%s", rule_ok ? dom_csv : prev_sdom);
+		bool v4_ok = v4_en ? (v4_detect_ok && v4_update_ok) : true;
+		bool v6_ok = v6_en ? (v6_detect_ok && v6_update_ok) : true;
 
 		struct json_object *st = json_object_new_object();
 		json_object_object_add(st, "ok", json_object_new_boolean(rule_ok));
 		json_object_object_add(st, "domains", json_object_new_string(dom_csv));
 		json_object_object_add(st, "ipv4", json_object_new_string(cur_v4));
 		json_object_object_add(st, "ipv6", json_object_new_string(cur_v6));
+		json_object_object_add(st, "synced_domains", json_object_new_string(new_sdom));
+		json_object_object_add(st, "synced_ipv4", json_object_new_string(new_sv4));
+		json_object_object_add(st, "synced_ipv6", json_object_new_string(new_sv6));
+		json_object_object_add(st, "synced_v4_domains", json_object_new_string(new_v4_doms));
+		json_object_object_add(st, "synced_v6_domains", json_object_new_string(new_v6_doms));
+		json_object_object_add(st, "ipv4_ok", json_object_new_boolean(v4_ok));
+		json_object_object_add(st, "ipv6_ok", json_object_new_boolean(v6_ok));
 		json_object_object_add(st, "updated_at", json_object_new_int64((int64_t)time(NULL)));
 		json_object_object_add(st, "message", json_object_new_string(rule_ok ? "OK" : rule_err));
 		json_object_object_add(state, sid, st);
@@ -202,6 +343,13 @@ int lumen_cmd_ddns_sync(const char *only_id, bool force)
 		} else {
 			failed++;
 			snprintf(last_err, sizeof(last_err), "%s", rule_err);
+			struct json_object *eo = json_object_new_object();
+			json_object_object_add(eo, "id", json_object_new_string(sid));
+			json_object_object_add(eo, "domains", json_object_new_string(dom_csv));
+			json_object_object_add(eo, "message", json_object_new_string(rule_err));
+			json_object_object_add(eo, "ipv4_ok", json_object_new_boolean(v4_ok));
+			json_object_object_add(eo, "ipv6_ok", json_object_new_boolean(v6_ok));
+			json_object_array_add(out_errors, eo);
 			lumen_log("ERR", "DDNS [%s] failed: %s", sid, rule_err);
 		}
 	}
@@ -215,6 +363,7 @@ int lumen_cmd_ddns_sync(const char *only_id, bool force)
 	json_object_object_add(out, "updated", json_object_new_int(updated));
 	json_object_object_add(out, "skipped", json_object_new_int(skipped));
 	json_object_object_add(out, "failed", json_object_new_int(failed));
+	json_object_object_add(out, "errors", out_errors);
 	if (last_err[0])
 		json_object_object_add(out, "error", json_object_new_string(last_err));
 	puts(json_object_to_json_string_ext(out, JSON_C_TO_STRING_PLAIN));

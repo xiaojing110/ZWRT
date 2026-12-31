@@ -11,6 +11,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <unistd.h>
 #include <openssl/evp.h>
 
 extern int lumen_dns_cloudflare(bool is_del, const char *id, const char *ukey, const char *ext,
@@ -497,7 +498,273 @@ static int dns_dynadot(bool is_del, const char *id, const char *ukey,
 	return ok ? 0 : -1;
 }
 
-/* 15. Dynv6 API (HTTP update fast-path + REST v2) */
+/* 15. Dynv6 API (apex HTTP update fast-path + REST v2) */
+#define DYNV6_REQ_TIMEOUT    10
+#define DYNV6_TOTAL_TIMEOUT  30
+
+static bool dynv6_ambiguous_resp(const lumen_http_resp_t *r)
+{
+	if (!r)
+		return true;
+	if (r->status == 0)
+		return true;
+	return r->status == 500 || r->status == 502 ||
+	       r->status == 503 || r->status == 504;
+}
+
+static void dynv6_fmt_err(char *err, size_t err_sz, const char *stage,
+                          const lumen_http_resp_t *r)
+{
+	if (!err || !err_sz)
+		return;
+	if (r && r->status > 0) {
+		snprintf(err, err_sz, "Dynv6 %s HTTP %ld: %.160s",
+		         stage, r->status, http_err_str_r(r));
+		return;
+	}
+	const char *msg = (r && r->err[0]) ? r->err :
+	                  ((r && r->body && r->body[0]) ? r->body : "request failed");
+	snprintf(err, err_sz, "Dynv6 %s network error: %.160s", stage, msg);
+}
+
+/* /api/update is a GET but changes the zone. Only zone and record
+ * lookups may retry a transient HTTP response. */
+enum dynv6_retry {
+	DYNV6_NO_RETRY,
+	DYNV6_RETRY_TRANSPORT,
+	DYNV6_RETRY_READ
+};
+
+static int dynv6_request(lumen_http_req_t *req, lumen_http_resp_t *resp,
+                         time_t deadline, enum dynv6_retry retry)
+{
+	if (!req || !resp)
+		return -1;
+	int attempts = retry == DYNV6_NO_RETRY ? 1 : 2;
+	for (int i = 0; i < attempts; i++) {
+		time_t now = time(NULL);
+		int remain = deadline ? (int)(deadline - now) : DYNV6_REQ_TIMEOUT;
+		if (remain <= 0) {
+			memset(resp, 0, sizeof(*resp));
+			snprintf(resp->err, sizeof(resp->err), "total request budget exceeded");
+			return -1;
+		}
+		lumen_http_req_t r = *req;
+		int to = r.timeout_sec > 0 ? r.timeout_sec : DYNV6_REQ_TIMEOUT;
+		if (to > DYNV6_REQ_TIMEOUT)
+			to = DYNV6_REQ_TIMEOUT;
+		if (to > remain)
+			to = remain;
+		r.timeout_sec = to;
+
+		int rc = lumen_http_perform(&r, resp);
+		/* The HTTP client returns zero for every parsed status, including 5xx. */
+		bool retry_http = retry == DYNV6_RETRY_READ && dynv6_ambiguous_resp(resp);
+		if (i + 1 == attempts || (rc == 0 && resp->status > 0 && !retry_http))
+			return rc;
+
+		/* Keep the server's error if there isn't time for another request. */
+		bool out_of_time = deadline && time(NULL) + 1 >= deadline;
+		if (resp->status > 0 && out_of_time)
+			return rc;
+
+		lumen_http_resp_free(resp);
+		memset(resp, 0, sizeof(*resp));
+		if (out_of_time) {
+			snprintf(resp->err, sizeof(resp->err), "request timed out within sync budget");
+			return -1;
+		}
+		sleep(1);
+	}
+	return -1;
+}
+
+static int dynv6_list_records(int64_t zid, const char *const *hdrs, time_t deadline,
+                              struct json_object **out_arr, char *err, size_t err_sz)
+{
+	char rpq[128], url[384];
+	snprintf(rpq, sizeof(rpq), "/api/v2/zones/%lld/records", (long long)zid);
+	tls_ep(url, sizeof(url), "dynv6", "com", rpq);
+	lumen_http_req_t lreq = {
+		.method = "GET", .url = url, .headers = hdrs, .header_count = 2,
+		.timeout_sec = DYNV6_REQ_TIMEOUT
+	};
+	lumen_http_resp_t lresp;
+	int rc = dynv6_request(&lreq, &lresp, deadline, DYNV6_RETRY_READ);
+	if (rc != 0 || !lresp.ok || !lresp.json ||
+	    !json_object_is_type(lresp.json, json_type_array)) {
+		dynv6_fmt_err(err, err_sz, "list", &lresp);
+		lumen_http_resp_free(&lresp);
+		return -1;
+	}
+	*out_arr = json_object_get(lresp.json);
+	lumen_http_resp_free(&lresp);
+	return 0;
+}
+
+/* Return an existing record id matching (sub, rtype); prefer one whose value already matches. */
+static int64_t dynv6_find_record(struct json_object *arr, const char *sub,
+                                 const char *rtype, const char *want_val,
+                                 bool *value_match)
+{
+	int64_t first_id = 0;
+	*value_match = false;
+	if (!arr || !json_object_is_type(arr, json_type_array))
+		return 0;
+	for (size_t i = 0; i < json_object_array_length(arr); i++) {
+		struct json_object *it = json_object_array_get_idx(arr, i), *iv = NULL;
+		const char *inm = jstr_r(it, "name");
+		const char *itp = jstr_r(it, "type");
+		if (!itp || strcasecmp(itp, rtype) != 0 ||
+		    strcasecmp(inm ? inm : "", sub) != 0)
+			continue;
+		if (!json_object_object_get_ex(it, "id", &iv))
+			continue;
+		int64_t cur = json_object_get_int64(iv);
+		if (!first_id)
+			first_id = cur;
+		const char *data = jstr_r(it, "data");
+		if (want_val && data && strcmp(data, want_val) == 0) {
+			*value_match = true;
+			return cur;
+		}
+	}
+	return first_id;
+}
+
+static int dynv6_write_record(int64_t zid, const char *const *hdrs, const char *sub,
+                              const char *rtype, const char *val, int64_t rid,
+                              time_t deadline, char *err, size_t err_sz)
+{
+	struct json_object *b = json_object_new_object();
+	json_object_object_add(b, "name", json_object_new_string(sub));
+	json_object_object_add(b, "type", json_object_new_string(rtype));
+	json_object_object_add(b, "data", json_object_new_string(val));
+	const char *body = json_object_to_json_string_ext(b, JSON_C_TO_STRING_PLAIN);
+
+	int result = -1;
+	int64_t use_rid = rid;
+	bool retry_write_after_verify = false;
+
+	for (int attempt = 0; attempt < 2; attempt++) {
+		char rpq[192], url[384];
+		const char *method = "POST";
+		snprintf(rpq, sizeof(rpq), "/api/v2/zones/%lld/records", (long long)zid);
+		if (use_rid && strcmp(rtype, "TXT") != 0) {
+			method = "PATCH";
+			snprintf(rpq, sizeof(rpq), "/api/v2/zones/%lld/records/%lld",
+			         (long long)zid, (long long)use_rid);
+		}
+		tls_ep(url, sizeof(url), "dynv6", "com", rpq);
+		lumen_http_req_t mreq = {
+			.method = method, .url = url, .headers = hdrs, .header_count = 2,
+			.body = body, .timeout_sec = DYNV6_REQ_TIMEOUT
+		};
+		lumen_http_resp_t mresp;
+		int mrc = dynv6_request(&mreq, &mresp, deadline, DYNV6_NO_RETRY);
+		if (mrc == 0 && mresp.ok) {
+			lumen_http_resp_free(&mresp);
+			result = 0;
+			break;
+		}
+
+		if (attempt > 0 || !dynv6_ambiguous_resp(&mresp) || retry_write_after_verify) {
+			dynv6_fmt_err(err, err_sz, "write", &mresp);
+			lumen_http_resp_free(&mresp);
+			break;
+		}
+
+		/*
+		 * A timed-out write may still have committed on the server.  Query
+		 * records first so a blind retry can never create a duplicate A/AAAA
+		 * record.  If the value is already present treat the write as done.
+		 */
+		struct json_object *arr = NULL;
+		char verr[192] = "";
+		int vrc = dynv6_list_records(zid, hdrs, deadline, &arr, verr, sizeof(verr));
+		if (vrc != 0) {
+			dynv6_fmt_err(err, err_sz, "write", &mresp);
+			if (err && err_sz) {
+				size_t ul = strlen(err);
+				snprintf(err + ul, ul < err_sz ? err_sz - ul : 0,
+				         " (verify failed: %.120s)", verr);
+			}
+			lumen_http_resp_free(&mresp);
+			break;
+		}
+		bool matched = false;
+		int64_t found = dynv6_find_record(arr, sub, rtype, val, &matched);
+		json_object_put(arr);
+		lumen_http_resp_free(&mresp);
+		if (matched) {
+			result = 0;
+			break;
+		}
+		if (strcmp(rtype, "TXT") != 0) {
+			/* Existing record with another value -> update it; otherwise create. */
+			use_rid = found ? found : 0;
+		} else {
+			use_rid = 0;
+		}
+		retry_write_after_verify = true;
+	}
+
+	json_object_put(b);
+	return result;
+}
+
+/*
+ * Dynv6 /api/update only targets a zone apex.  Recognize the standard
+ * "<zone>.dynv6.net" apex without requiring zone-list permission; custom or
+ * sub-domain names go through the zone/REST lookup below.
+ */
+static bool dynv6_looks_like_apex(const char *norm)
+{
+	static const char suffix[] = ".dynv6.net";
+	size_t flen = strlen(norm);
+	size_t slen = sizeof(suffix) - 1;
+	if (flen <= slen || strcasecmp(norm + flen - slen, suffix) != 0)
+		return false;
+	for (size_t i = 0; i < flen - slen; i++) {
+		if (norm[i] == '.')
+			return false;
+	}
+	return flen > slen;
+}
+
+/*
+ * Returns 0 when the apex fast-path updated the record, 1 when an explicit
+ * HTTP error says to fall back to REST, and -1 on transport/timeout/5xx
+ * errors where falling through would stack another multi-request timeout.
+ */
+static int dynv6_fast_update(const char *norm, const char *tok, const char *rtype,
+                             const char *val, time_t deadline, char *err, size_t err_sz)
+{
+	char ez[256], etok[192], eval[128], pq[640], uurl[704];
+	lumen_url_encode(norm, ez, sizeof(ez));
+	lumen_url_encode(tok ? tok : "", etok, sizeof(etok));
+	lumen_url_encode(val, eval, sizeof(eval));
+	snprintf(pq, sizeof(pq), "/api/update?zone=%s&token=%s&%s=%s",
+	         ez, etok, strcmp(rtype, "AAAA") == 0 ? "ipv6" : "ipv4", eval);
+	tls_ep(uurl, sizeof(uurl), "dynv6", "com", pq);
+	lumen_http_req_t ureq = {
+		.method = "GET", .url = uurl, .timeout_sec = DYNV6_REQ_TIMEOUT
+	};
+	lumen_http_resp_t uresp;
+	int urc = dynv6_request(&ureq, &uresp, deadline, DYNV6_RETRY_TRANSPORT);
+	if (urc == 0 && uresp.ok) {
+		lumen_http_resp_free(&uresp);
+		return 0;
+	}
+	if (urc != 0 || dynv6_ambiguous_resp(&uresp)) {
+		dynv6_fmt_err(err, err_sz, "update", &uresp);
+		lumen_http_resp_free(&uresp);
+		return -1;
+	}
+	lumen_http_resp_free(&uresp);
+	return 1;
+}
+
 static int dns_dynv6(bool is_del, const char *id, const char *ukey,
                      const char *root, const char *rr, const char *fqdn, const char *rtype,
                      const char *val, char *err, size_t err_sz)
@@ -505,6 +772,7 @@ static int dns_dynv6(bool is_del, const char *id, const char *ukey,
 	(void)root;
 	(void)rr;
 	const char *tok = (ukey && ukey[0]) ? ukey : id;
+	time_t deadline = time(NULL) + DYNV6_TOTAL_TIMEOUT;
 
 	/* Normalize fqdn (strip trailing dot) so hosted zones like foo.dynv6.net match verbatim. */
 	char norm[256];
@@ -513,32 +781,30 @@ static int dns_dynv6(bool is_del, const char *id, const char *ukey,
 	while (flen > 0 && norm[flen - 1] == '.')
 		norm[--flen] = '\0';
 
-	if (!is_del && flen > 0 && (strcmp(rtype, "A") == 0 || strcmp(rtype, "AAAA") == 0)) {
-		char ez[256], etok[192], eval[128], pq[640], url[704];
-		lumen_url_encode(norm, ez, sizeof(ez));
-		lumen_url_encode(tok ? tok : "", etok, sizeof(etok));
-		lumen_url_encode(val, eval, sizeof(eval));
-		snprintf(pq, sizeof(pq), "/api/update?zone=%s&token=%s&%s=%s",
-			ez, etok, strcmp(rtype, "AAAA") == 0 ? "ipv6" : "ipv4", eval);
-		tls_ep(url, sizeof(url), "dynv6", "com", pq);
-		lumen_http_req_t ureq = { .method = "GET", .url = url, .timeout_sec = 20 };
-		lumen_http_resp_t uresp;
-		lumen_http_perform(&ureq, &uresp);
-		bool ok = uresp.ok;
-		lumen_http_resp_free(&uresp);
-		if (ok) return 0;
+	bool tried_update = false;
+	if (!is_del && flen > 0 &&
+	    (strcmp(rtype, "A") == 0 || strcmp(rtype, "AAAA") == 0) &&
+	    dynv6_looks_like_apex(norm)) {
+		tried_update = true;
+		int urc = dynv6_fast_update(norm, tok, rtype, val, deadline, err, err_sz);
+		if (urc == 0)
+			return 0;
+		if (urc < 0)
+			return -1;
 	}
 
 	char h_auth[256], url[384];
 	snprintf(h_auth, sizeof(h_auth), "%s%s: %s %s", "Author", "ization", "Bearer", tok ? tok : "");
 	const char *hdrs[2] = { "Content-Type: application/json", h_auth };
 	tls_ep(url, sizeof(url), "dynv6", "com", "/api/v2/zones");
-	lumen_http_req_t zreq = { .method = "GET", .url = url, .headers = hdrs, .header_count = 2, .timeout_sec = 20 };
+	lumen_http_req_t zreq = {
+		.method = "GET", .url = url, .headers = hdrs, .header_count = 2,
+		.timeout_sec = DYNV6_REQ_TIMEOUT
+	};
 	lumen_http_resp_t zresp;
-	lumen_http_perform(&zreq, &zresp);
-	if (!zresp.ok) {
-		snprintf(err, err_sz, "Dynv6 HTTP %ld: %.160s",
-			zresp.status, zresp.body ? zresp.body : zresp.err);
+	int zrc = dynv6_request(&zreq, &zresp, deadline, DYNV6_RETRY_READ);
+	if (zrc != 0 || !zresp.ok) {
+		dynv6_fmt_err(err, err_sz, "zones", &zresp);
 		lumen_http_resp_free(&zresp);
 		return -1;
 	}
@@ -578,89 +844,57 @@ static int dns_dynv6(bool is_del, const char *id, const char *ukey,
 		sub[slen] = '\0';
 	}
 
-	if (!is_del && sub[0] == '\0' && strcmp(rtype, "A") == 0) {
-		char zpq[64], zurl[320];
-		snprintf(zpq, sizeof(zpq), "/api/v2/zones/%lld", (long long)zid);
-		tls_ep(zurl, sizeof(zurl), "dynv6", "com", zpq);
-		struct json_object *zb = json_object_new_object();
-		json_object_object_add(zb, "ipv4address", json_object_new_string(val));
-		lumen_http_req_t zpreq = {
-			.method = "PATCH", .url = zurl, .headers = hdrs, .header_count = 2,
-			.body = json_object_to_json_string_ext(zb, JSON_C_TO_STRING_PLAIN),
-			.timeout_sec = 20
-		};
-		lumen_http_resp_t zpresp;
-		lumen_http_perform(&zpreq, &zpresp);
-		json_object_put(zb);
-		bool zok = zpresp.ok;
-		if (!zok)
-			snprintf(err, err_sz, "Dynv6 HTTP %ld: %.160s",
-				zpresp.status, zpresp.body ? zpresp.body : zpresp.err);
-		lumen_http_resp_free(&zpresp);
-		return zok ? 0 : -1;
+	/*
+	 * Call the fast-path only after confirming the name is a zone apex;
+	 * sub-domains must update their own record via REST and never overwrite
+	 * the apex record.
+	 */
+	if (!tried_update && !is_del && sub[0] == '\0' &&
+	    (strcmp(rtype, "A") == 0 || strcmp(rtype, "AAAA") == 0)) {
+		int urc = dynv6_fast_update(norm, tok, rtype, val, deadline, err, err_sz);
+		if (urc == 0)
+			return 0;
+		if (urc < 0)
+			return -1;
 	}
-	char rpq[128];
-	snprintf(rpq, sizeof(rpq), "/api/v2/zones/%lld/records", (long long)zid);
-	tls_ep(url, sizeof(url), "dynv6", "com", rpq);
-	lumen_http_req_t lreq = { .method = "GET", .url = url, .headers = hdrs, .header_count = 2, .timeout_sec = 20 };
-	lumen_http_resp_t lresp;
-	int lrc = lumen_http_perform(&lreq, &lresp);
-	int64_t rid = 0;
-	if (lrc != 0 || !lresp.ok || !lresp.json || !json_object_is_type(lresp.json, json_type_array)) {
-		if (err && err_sz)
-			snprintf(err, err_sz, "Dynv6 list HTTP %ld: %.160s",
-			         lresp.status, http_err_str_r(&lresp));
-		lumen_http_resp_free(&lresp);
+
+	struct json_object *arr = NULL;
+	if (dynv6_list_records(zid, hdrs, deadline, &arr, err, err_sz) != 0)
 		return -1;
-	}
-	{
-		for (size_t i = 0; i < json_object_array_length(lresp.json); i++) {
-			struct json_object *it = json_object_array_get_idx(lresp.json, i), *iv = NULL;
+
+	if (is_del) {
+		for (size_t i = 0; i < json_object_array_length(arr); i++) {
+			struct json_object *it = json_object_array_get_idx(arr, i), *iv = NULL;
 			const char *inm = jstr_r(it, "name");
 			const char *itp = jstr_r(it, "type");
-			if (!itp || strcasecmp(itp, rtype) != 0 || strcasecmp(inm ? inm : "", sub) != 0) continue;
-			if (json_object_object_get_ex(it, "id", &iv)) {
-				int64_t cur = json_object_get_int64(iv);
-				if (is_del) {
-					char dpq[192], durl[320];
-					snprintf(dpq, sizeof(dpq), "/api/v2/zones/%lld/records/%lld", (long long)zid, (long long)cur);
-					tls_ep(durl, sizeof(durl), "dynv6", "com", dpq);
-					lumen_http_req_t dreq = { .method = "DELETE", .url = durl, .headers = hdrs, .header_count = 2, .timeout_sec = 20 };
-					lumen_http_resp_t dresp;
-					lumen_http_perform(&dreq, &dresp);
-					lumen_http_resp_free(&dresp);
-				} else if (!rid) {
-					rid = cur;
-				}
-			}
+			if (!itp || strcasecmp(itp, rtype) != 0 ||
+			    strcasecmp(inm ? inm : "", sub) != 0)
+				continue;
+			if (!json_object_object_get_ex(it, "id", &iv))
+				continue;
+			int64_t cur = json_object_get_int64(iv);
+			char dpq[192], durl[384];
+			snprintf(dpq, sizeof(dpq), "/api/v2/zones/%lld/records/%lld",
+			         (long long)zid, (long long)cur);
+			tls_ep(durl, sizeof(durl), "dynv6", "com", dpq);
+			lumen_http_req_t dreq = {
+				.method = "DELETE", .url = durl, .headers = hdrs, .header_count = 2,
+				.timeout_sec = DYNV6_REQ_TIMEOUT
+			};
+			lumen_http_resp_t dresp;
+			dynv6_request(&dreq, &dresp, deadline, DYNV6_RETRY_TRANSPORT);
+			lumen_http_resp_free(&dresp);
 		}
+		json_object_put(arr);
+		return 0;
 	}
-	lumen_http_resp_free(&lresp);
-	if (is_del) return 0;
 
-	struct json_object *b = json_object_new_object();
-	json_object_object_add(b, "name", json_object_new_string(sub));
-	json_object_object_add(b, "type", json_object_new_string(rtype));
-	json_object_object_add(b, "data", json_object_new_string(val));
-	const char *method = "POST";
-	if (rid && strcmp(rtype, "TXT") != 0) {
-		method = "PATCH";
-		snprintf(rpq, sizeof(rpq), "/api/v2/zones/%lld/records/%lld", (long long)zid, (long long)rid);
-		tls_ep(url, sizeof(url), "dynv6", "com", rpq);
-	}
-	lumen_http_req_t mreq = {
-		.method = method, .url = url, .headers = hdrs, .header_count = 2,
-		.body = json_object_to_json_string_ext(b, JSON_C_TO_STRING_PLAIN),
-		.timeout_sec = 20
-	};
-	lumen_http_resp_t mresp;
-	lumen_http_perform(&mreq, &mresp);
-	json_object_put(b);
-	bool ok = mresp.ok;
-	if (!ok)
-		snprintf(err, err_sz, "Dynv6 HTTP %ld: %.160s", mresp.status, mresp.body ? mresp.body : mresp.err);
-	lumen_http_resp_free(&mresp);
-	return ok ? 0 : -1;
+	bool value_match = false;
+	int64_t rid = dynv6_find_record(arr, sub, rtype, val, &value_match);
+	json_object_put(arr);
+	if (value_match)
+		return 0;
+	return dynv6_write_record(zid, hdrs, sub, rtype, val, rid, deadline, err, err_sz);
 }
 
 /* 16. Name.com v4 API */

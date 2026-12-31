@@ -11,6 +11,7 @@ ETC_DIR="/etc/lumen"
 PID_FILE="/var/run/lumen/lumend.pid"
 LOG_FILE="/var/run/lumen/lumen.log"
 ACME_JOB_FILE="/var/run/lumen/acme_job.json"
+DDNS_JOB_FILE="/var/run/lumen/ddns_job.json"
 DDNS_LOCK_FILE="/var/run/lumen/ddns.lock"
 ACME_LOCK_FILE="/var/run/lumen/acme.lock"
 NFT_MAIN="/var/run/lumen/nftables.nft"
@@ -247,8 +248,8 @@ remove_cron() {
 
 close_extra_fds() {
 	local _entry _fd _tgt
-	if [ -d /proc/self/fd ]; then
-		for _entry in /proc/self/fd/*; do
+	if [ -d "/proc/$$/fd" ]; then
+		for _entry in /proc/$$/fd/*; do
 			_fd="${_entry##*/}"
 			case "$_fd" in
 				''|*[!0-9]*|0|1|2) continue ;;
@@ -267,9 +268,8 @@ close_extra_fds() {
 }
 
 detach_spawn() {
-	local _bin="$1"
-	shift
-	local _pidf="$RUNTIME_DIR/acme_worker.pid"
+	local _pidf="$1" _bin="$2"
+	shift 2
 	rm -f "$_pidf" 2>/dev/null || true
 	if command -v start-stop-daemon >/dev/null 2>&1; then
 		(
@@ -322,7 +322,7 @@ acme_issue_start() {
 	printf '{"id":"%s","kind":"issue","running":true,"done":false,"ok":false,"stage":"已启动后台 ACME 证书签发引擎...","updated_at":%s}\n' \
 		"$cid" "$now" > "${ACME_JOB_FILE}.tmp.$$" && mv -f "${ACME_JOB_FILE}.tmp.$$" "$ACME_JOB_FILE"
 
-	detach_spawn /usr/libexec/lumen/lumen-ctl acme-issue-worker "$cid" "$force"
+	detach_spawn "$RUNTIME_DIR/acme_worker.pid" /usr/libexec/lumen/lumen-ctl acme-issue-worker "$cid" "$force"
 	printf '{"ok":true,"started":true,"id":"%s"}\n' "$cid"
 }
 
@@ -363,7 +363,7 @@ acme_renew_start() {
 	printf '{"id":"","kind":"renew_all","running":true,"done":false,"ok":false,"stage":"正在按续签周期策略检查 ACME 证书有效期...","updated_at":%s}\n' \
 		"$now" > "${ACME_JOB_FILE}.tmp.$$" && mv -f "${ACME_JOB_FILE}.tmp.$$" "$ACME_JOB_FILE"
 
-	detach_spawn /usr/libexec/lumen/lumen-ctl acme-renew-worker "$@"
+	detach_spawn "$RUNTIME_DIR/acme_worker.pid" /usr/libexec/lumen/lumen-ctl acme-renew-worker "$@"
 	printf '{"ok":true,"started":true,"async":true,"kind":"renew_all"}\n'
 }
 
@@ -383,6 +383,108 @@ acme_job_status() {
 		fi
 	fi
 	cat "$ACME_JOB_FILE"
+	echo ""
+}
+
+# Called with the DDNS lock already held on fd 9.
+ddns_sync_locked() {
+	local only_id="${1:-}" force="${2:-1}" res now stage
+	if [ -n "$only_id" ]; then
+		if [ "$force" = "1" ] || [ "$force" = "true" ]; then
+			res="$("$LUMEND" ddns-sync "$only_id" --force 2>>"$LOG_FILE" || true)"
+		else
+			res="$("$LUMEND" ddns-sync "$only_id" 2>>"$LOG_FILE" || true)"
+		fi
+	else
+		if [ "$force" = "1" ] || [ "$force" = "true" ]; then
+			res="$("$LUMEND" ddns-sync --force 2>>"$LOG_FILE" || true)"
+		else
+			res="$("$LUMEND" ddns-sync 2>>"$LOG_FILE" || true)"
+		fi
+	fi
+	now="$(date +%s 2>/dev/null || echo 0)"
+	case "$res" in
+		'{'*'}')
+			stage="同步完成"
+			case "$res" in
+				*'"ok":false'*|*'"ok": false'*) stage="同步失败" ;;
+			esac
+			printf '%s,"id":"%s","kind":"ddns","running":false,"done":true,"stage":"%s","updated_at":%s}\n' \
+				"${res%\}}" "$only_id" "$stage" "$now" > "${DDNS_JOB_FILE}.tmp.$$" && \
+				mv -f "${DDNS_JOB_FILE}.tmp.$$" "$DDNS_JOB_FILE"
+			;;
+		*)
+			printf '{"id":"%s","kind":"ddns","running":false,"done":true,"ok":false,"updated":0,"skipped":0,"failed":1,"error":"DDNS worker failed","stage":"同步进程异常退出","updated_at":%s}\n' \
+				"$only_id" "$now" > "${DDNS_JOB_FILE}.tmp.$$" && \
+				mv -f "${DDNS_JOB_FILE}.tmp.$$" "$DDNS_JOB_FILE"
+			;;
+	esac
+	flock -u 9 2>/dev/null || true
+	exec 9>&- 2>/dev/null || true
+}
+
+ddns_sync_start() {
+	local only_id="${1:-}" force="${2:-1}"
+	case "$only_id" in
+		*[!A-Za-z0-9_-]*)
+			printf '{"ok":false,"error":"invalid ddns id"}\n'
+			return 0
+			;;
+	esac
+	case "$force" in
+		0|false|no) force=0 ;;
+		*) force=1 ;;
+	esac
+	# Reserve the job before publishing it. The background shell inherits
+	# this same open file description, so cron and other starts cannot
+	# acquire the lock between accepting the request and running lumend.
+	close_extra_fds
+	exec 9>"$DDNS_LOCK_FILE"
+	if ! flock -n 9 2>/dev/null; then
+		printf '{"ok":false,"already_running":true,"error":"已有动态域名同步任务正在后台运行，请稍候"}\n'
+		return 0
+	fi
+	local now
+	now="$(date +%s 2>/dev/null || echo 0)"
+	printf '{"id":"%s","kind":"ddns","running":true,"done":false,"ok":false,"stage":"正在后台同步动态域名...","updated_at":%s}\n' \
+		"$only_id" "$now" > "${DDNS_JOB_FILE}.tmp.$$" && \
+		mv -f "${DDNS_JOB_FILE}.tmp.$$" "$DDNS_JOB_FILE" || {
+			rm -f "${DDNS_JOB_FILE}.tmp.$$"
+			printf '{"ok":false,"error":"cannot save ddns job"}\n'
+			return 0
+		}
+	(
+		trap '' HUP
+		exec </dev/null >/dev/null 2>&1
+		ddns_sync_locked "$only_id" "$force"
+	) &
+	printf '%s\n' "$!" > "$RUNTIME_DIR/ddns_worker.pid"
+	# Close only our copy. An explicit unlock would release the child's lock.
+	exec 9>&-
+	printf '{"ok":true,"started":true,"async":true,"id":"%s"}\n' "$only_id"
+}
+
+ddns_job_status() {
+	if [ ! -s "$DDNS_JOB_FILE" ]; then
+		printf '{"ok":true,"running":false,"done":false,"id":"","stage":""}\n'
+		return 0
+	fi
+	if grep -q '"running":true' "$DDNS_JOB_FILE" 2>/dev/null; then
+		# Keep the startup grace for existing jobs, then recheck under
+		# the lock so a stale read cannot overwrite a worker's result.
+		local now mtime age
+		now="$(date +%s 2>/dev/null || echo 0)"
+		mtime="$(date -r "$DDNS_JOB_FILE" +%s 2>/dev/null || echo "$now")"
+		age=$((now - mtime))
+		exec 9>"$DDNS_LOCK_FILE"
+		if [ "$age" -gt 4 ] && flock -n 9 2>/dev/null && \
+		   grep -q '"running":true' "$DDNS_JOB_FILE" 2>/dev/null; then
+			printf '{"ok":false,"running":false,"done":true,"kind":"ddns","failed":1,"error":"DDNS worker exited unexpectedly","stage":"同步进程异常退出","updated_at":%s}\n' \
+				"$now" > "${DDNS_JOB_FILE}.tmp.$$" && \
+				mv -f "${DDNS_JOB_FILE}.tmp.$$" "$DDNS_JOB_FILE"
+		fi
+	fi
+	cat "$DDNS_JOB_FILE"
 	echo ""
 }
 
@@ -504,6 +606,21 @@ case "${1:-status}" in
 	ddns-sync)
 		shift
 		with_ddns_lock run_ddns_sync "$@"
+		;;
+	ddns-sync-start)
+		shift
+		ddns_sync_start "${1:-}" "${2:-1}"
+		;;
+	ddns-sync-worker)
+		shift
+		exec </dev/null >/dev/null 2>&1
+		close_extra_fds
+		exec 9>"$DDNS_LOCK_FILE"
+		flock -n 9 2>/dev/null || exit 0
+		ddns_sync_locked "${1:-}" "${2:-1}"
+		;;
+	ddns-job-status)
+		ddns_job_status
 		;;
 	acme-issue)
 		shift

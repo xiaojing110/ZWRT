@@ -613,6 +613,26 @@ const methods = {
 		}
 	},
 
+	ddns_sync_start: {
+		args: { id: '', force: true },
+		call: function(request) {
+			let rid = safe_trim(request.args?.id || '');
+			if (rid && !match(rid, /^[A-Za-z0-9_-]+$/))
+				return { ok: false, error: 'invalid ddns id' };
+			let force = request.args?.force;
+			let fflag = (force === false || force === 0 || force === '0' || force === 'false') ? '0' : '1';
+			invalidate_caches();
+			let cmd = CTL + ' ddns-sync-start ' + (rid ? shell_quote(rid) : "''") + ' ' + fflag + ' 2>/dev/null';
+			return run_ctl_json(cmd);
+		}
+	},
+
+	ddns_job_status: {
+		call: function() {
+			return run_ctl_json(CTL + ' ddns-job-status 2>/dev/null');
+		}
+	},
+
 	acme_issue: {
 		args: { id: '', force: true },
 		call: function(request) {
