@@ -76,6 +76,11 @@ static void nnp_fttr_fdb_evict_mac(struct nnp_kmod_priv *vpriv, const u8 *mac,
 				   u16 vid12);
 static int nnp_fttr_up_hw_sync_locked(struct nnp_kmod_priv *vpriv);
 static void nnp_fttr_sync_work_fn(struct work_struct *work);
+static bool nnp_l2_fdb_shadow_has_port_locked(const struct nnp_kmod_priv *vpriv,
+					      const u8 *dmac, u16 vid12,
+					      u8 hw_port);
+static void nnp_fttr_restore_l2_fdb_slots(struct nnp_kmod_priv *vpriv,
+					  const unsigned long *recheck);
 static void nnp_l2_fdb_flush_port_locked(struct nnp_kmod_priv *vpriv,
 					 u8 hw_port);
 
@@ -895,6 +900,11 @@ static int nnp_napi_poll_group(struct nnp_priv *priv,
 									}
 								}
 								if (unlikely(rx_dev == READ_ONCE(priv->pon_ndev) &&
+									     nnp_pon_should_drop_bcast_echo(priv, skb))) {
+									dev_kfree_skb_any(skb);
+									goto repost_rx_buf;
+								}
+								if (unlikely(rx_dev == READ_ONCE(priv->pon_ndev) &&
 									     priv->pon_has_vlan_rewrite)) {
 									if (nnp_pon_rx_vlan_fixup(priv, skb)) {
 										dev_kfree_skb_any(skb);
@@ -923,11 +933,6 @@ static int nnp_napi_poll_group(struct nnp_priv *priv,
 									   rx_info.is_fttr_roam_punt ||
 									   rx_info.is_bridge_hairpin) {
 									skb->mark = rx_info.skb_mark;
-								}
-								if (unlikely(rx_dev == READ_ONCE(priv->pon_ndev) &&
-									     nnp_pon_should_drop_bcast_echo(priv, skb))) {
-									dev_kfree_skb_any(skb);
-									goto repost_rx_buf;
 								}
 								if (unlikely(rx_info.is_wiretap_mirror ||
 									     m3 == NNP_WIRETAP_DEFAULT_TAG ||
@@ -1177,9 +1182,6 @@ static netdev_tx_t nnp_xmit_one_linear_skb(struct sk_buff *skb,
 		}
 	}
 
-	if (unlikely(np->is_pon_port))
-		nnp_pon_record_bcast_tx(priv, skb);
-
 	if (unlikely(np->companion_tpid != 0U)) {
 		if (np->companion_tpid == 0x0701U) {
 			if (skb->len < ETH_HLEN + 4U ||
@@ -1227,6 +1229,8 @@ static netdev_tx_t nnp_xmit_one_linear_skb(struct sk_buff *skb,
 		if (skb_put_padto(skb, ETH_ZLEN))
 			return NETDEV_TX_OK;
 	}
+	if (unlikely(np->is_pon_port))
+		nnp_pon_record_bcast_tx(priv, skb);
 	dma = dma_map_single(priv->dev, skb->data, skb->len, DMA_TO_DEVICE);
 	if (dma_mapping_error(priv->dev, dma)) {
 		dev_kfree_skb_any(skb);
@@ -6107,6 +6111,61 @@ static void nnp_fttr_fdb_evict_mac(struct nnp_kmod_priv *vpriv, const u8 *mac,
 		queue_work(vpriv->l2_fdb_wq, &vpriv->fttr_sync_work);
 }
 
+bool nnp_fttr_fdb_invalidate_mac_locked(struct nnp_kmod_priv *vpriv,
+					const u8 *mac, u16 vid12,
+					bool all_vids)
+{
+	u16 del_vids[8];
+	unsigned int del_cnt, i;
+	unsigned long flags;
+	bool deleted_any = false, did_req_vid = false, more;
+
+	if (!vpriv || !mac || !is_valid_ether_addr(mac))
+		return false;
+	vid12 &= 0x0fffU;
+
+	do {
+		del_cnt = 0U;
+		more = false;
+		spin_lock_irqsave(&vpriv->fttr_fdb_lock, flags);
+		for (i = 0U; i < NNP_FTTR_FDB_MAX; ++i) {
+			if (!vpriv->fttr_fdb[i].active ||
+			    !ether_addr_equal(vpriv->fttr_fdb[i].mac, mac))
+				continue;
+			if (!all_vids && vpriv->fttr_fdb[i].vid12 != vid12)
+				continue;
+			if (del_cnt >= ARRAY_SIZE(del_vids)) {
+				more = true;
+				break;
+			}
+			del_vids[del_cnt++] = vpriv->fttr_fdb[i].vid12;
+			vpriv->fttr_fdb[i].active = false;
+			vpriv->fttr_fdb[i].hw_installed = false;
+			vpriv->fttr_fdb[i].dirty = false;
+			vpriv->fttr_fdb[i].del_pending = false;
+		}
+		spin_unlock_irqrestore(&vpriv->fttr_fdb_lock, flags);
+
+		if (vpriv->v2_drv && vpriv->v2_drv->fw_loaded) {
+			for (i = 0U; i < del_cnt; ++i) {
+				if (nnp_drv_fttr_node_del(vpriv->v2_drv, mac,
+							  del_vids[i]) == 0)
+					deleted_any = true;
+				if (del_vids[i] != vid12)
+					(void)nnp_l2_fdb_evict_mac_locked(
+						vpriv, mac, del_vids[i]);
+				else
+					did_req_vid = true;
+			}
+		}
+	} while (more);
+
+	if (vpriv->v2_drv && vpriv->v2_drv->fw_loaded && !did_req_vid &&
+	    nnp_drv_fttr_node_del(vpriv->v2_drv, mac, vid12) == 0)
+		deleted_any = true;
+	return deleted_any;
+}
+
 static void nnp_fttr_flush_onu_async(struct nnp_kmod_priv *vpriv, u8 onu_id)
 {
 	unsigned long flags;
@@ -6133,8 +6192,10 @@ static void nnp_fttr_sync_work_fn(struct work_struct *work)
 {
 	struct nnp_kmod_priv *vpriv =
 		container_of(work, struct nnp_kmod_priv, fttr_sync_work);
+	DECLARE_BITMAP(recheck_slots, NNP_FTTR_FDB_MAX);
 	unsigned int i;
 
+	bitmap_zero(recheck_slots, NNP_FTTR_FDB_MAX);
 	mutex_lock(&vpriv->base.datapath_lock);
 	if (!vpriv->v2_drv || !vpriv->v2_drv->fw_loaded) {
 		mutex_unlock(&vpriv->base.datapath_lock);
@@ -6204,6 +6265,8 @@ static void nnp_fttr_sync_work_fn(struct work_struct *work)
 			spec.roam_gen4 = READ_ONCE(vpriv->fttr_roam_gen4);
 			rc = nnp_drv_fttr_node_upsert(vpriv->v2_drv, &spec);
 			if (rc == 0) {
+				bool installed_now = false;
+
 				spin_lock_irqsave(&vpriv->fttr_fdb_lock, flags);
 				if (vpriv->fttr_fdb[i].active &&
 				    !vpriv->fttr_fdb[i].del_pending &&
@@ -6212,13 +6275,20 @@ static void nnp_fttr_sync_work_fn(struct work_struct *work)
 				    vpriv->fttr_fdb[i].gem16 == gem16) {
 					vpriv->fttr_fdb[i].hw_installed = true;
 					vpriv->fttr_fdb[i].dirty = false;
+					installed_now = true;
 				}
 				spin_unlock_irqrestore(&vpriv->fttr_fdb_lock,
 						       flags);
+				if (installed_now &&
+				    !nnp_l2_fdb_shadow_has_port_locked(
+					    vpriv, mac, vid12,
+					    NNP_NNP_FTTR_UNI_PORT))
+					set_bit(i, recheck_slots);
 			}
 		}
 	}
 	mutex_unlock(&vpriv->base.datapath_lock);
+	nnp_fttr_restore_l2_fdb_slots(vpriv, recheck_slots);
 }
 
 static int nnp_fttr_up_hw_sync_locked(struct nnp_kmod_priv *vpriv)
@@ -6862,16 +6932,17 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 		nnp_wifi_notify_bridge_event(br_ifidx);
 }
 
-void nnp_l2_fdb_evict_mac_locked(struct nnp_kmod_priv *vpriv,
+bool nnp_l2_fdb_evict_mac_locked(struct nnp_kmod_priv *vpriv,
 				 const u8 *dmac, u16 vid12)
 {
 	struct nnp_l2_fdb_spec spec;
 	int match_idx = -1;
 	unsigned int i;
+	bool deleted;
 
 	if (!vpriv || !vpriv->v2_drv || !vpriv->v2_drv->fw_loaded ||
 	    !dmac || !is_valid_ether_addr(dmac))
-		return;
+		return false;
 	vid12 &= 0x0fffU;
 	for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
 		if (vpriv->l2_fdb_shadow[i].active &&
@@ -6882,13 +6953,14 @@ void nnp_l2_fdb_evict_mac_locked(struct nnp_kmod_priv *vpriv,
 		}
 	}
 	if (match_idx < 0 && vpriv->v2_drv->l2_fdb_installed == 0U)
-		return;
+		return false;
 	memset(&spec, 0, sizeof(spec));
 	memcpy(spec.dmac, dmac, 6U);
 	spec.vid12 = vid12;
-	(void)nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
+	deleted = (nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec) == 0);
 	if (match_idx >= 0)
 		nnp_l2_fdb_clear_slot_locked(vpriv, (unsigned int)match_idx);
+	return deleted;
 }
 
 /* Caller holds `vpriv->base.datapath_lock` */
@@ -7200,6 +7272,197 @@ static u16 nnp_bridge_normalize_vid_rcu(struct net_device *dev,
 			vid12 = 0U;
 	}
 	return vid12;
+}
+
+static bool nnp_l2_fdb_shadow_has_mac_locked(const struct nnp_kmod_priv *vpriv,
+					     const u8 *dmac, u16 vid12)
+{
+	unsigned int i;
+
+	vid12 &= 0x0fffU;
+	for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
+		if (vpriv->l2_fdb_shadow[i].active &&
+		    vpriv->l2_fdb_shadow[i].vid12 == vid12 &&
+		    ether_addr_equal(vpriv->l2_fdb_shadow[i].dmac, dmac))
+			return true;
+	}
+	return false;
+}
+
+static bool nnp_l2_fdb_shadow_has_port_locked(const struct nnp_kmod_priv *vpriv,
+					      const u8 *dmac, u16 vid12,
+					      u8 hw_port)
+{
+	unsigned int i;
+
+	vid12 &= 0x0fffU;
+	for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow); ++i) {
+		if (vpriv->l2_fdb_shadow[i].active &&
+		    vpriv->l2_fdb_shadow[i].vid12 == vid12 &&
+		    vpriv->l2_fdb_shadow[i].hw_port == hw_port &&
+		    ether_addr_equal(vpriv->l2_fdb_shadow[i].dmac, dmac))
+			return true;
+	}
+	return false;
+}
+
+struct nnp_fttr_l2_recheck_item {
+	u8  mac[ETH_ALEN];
+	u16 vid12;
+	u8  slot;
+	u8  state; /* bit0: confirmed on fttr0, bit1: local/moved elsewhere */
+};
+
+struct nnp_fttr_l2_recheck_ctx {
+	struct notifier_block nb;
+	struct net_device *br;
+	struct net_device *fdev;
+	struct nnp_fttr_l2_recheck_item *items;
+	unsigned int count;
+};
+
+static int nnp_fttr_l2_recheck_cb(struct notifier_block *nb,
+				  unsigned long event, void *ptr)
+{
+	struct nnp_fttr_l2_recheck_ctx *ctx =
+		container_of(nb, struct nnp_fttr_l2_recheck_ctx, nb);
+	struct switchdev_notifier_fdb_info *fdb_info = ptr;
+	struct net_device *dev = switchdev_notifier_info_to_dev(ptr);
+	unsigned int i;
+	u16 norm_vid;
+
+	if (event != SWITCHDEV_FDB_ADD_TO_DEVICE || !dev || !fdb_info ||
+	    !fdb_info->addr)
+		return NOTIFY_DONE;
+
+	norm_vid = nnp_bridge_normalize_vid_rcu(dev, ctx->br, fdb_info->vid);
+	for (i = 0U; i < ctx->count; ++i) {
+		if (ctx->items[i].vid12 != norm_vid ||
+		    !ether_addr_equal(ctx->items[i].mac, fdb_info->addr))
+			continue;
+		if (!fdb_info->is_local && dev == ctx->fdev)
+			ctx->items[i].state |= BIT(0);
+		else
+			ctx->items[i].state |= BIT(1);
+	}
+	return NOTIFY_DONE;
+}
+
+static void nnp_fttr_restore_l2_fdb_slots(struct nnp_kmod_priv *vpriv,
+					  const unsigned long *recheck)
+{
+	struct nnp_fttr_l2_recheck_ctx ctx;
+	struct nnp_fttr_l2_recheck_item *items;
+	struct net_device *br, *fdev;
+	unsigned long flags;
+	unsigned int cnt, idx = 0U, slot, i;
+	int br_ifidx, fdev_ifidx;
+	bool any_confirmed = false;
+
+	cnt = bitmap_weight(recheck, NNP_FTTR_FDB_MAX);
+	if (cnt == 0U)
+		return;
+
+	items = kcalloc(cnt, sizeof(*items), GFP_KERNEL);
+	if (!items)
+		return;
+
+	spin_lock_irqsave(&vpriv->fttr_fdb_lock, flags);
+	for_each_set_bit(slot, recheck, NNP_FTTR_FDB_MAX) {
+		if (idx >= cnt)
+			break;
+		if (!vpriv->fttr_fdb[slot].active ||
+		    vpriv->fttr_fdb[slot].del_pending ||
+		    !vpriv->fttr_fdb[slot].hw_installed)
+			continue;
+		memcpy(items[idx].mac, vpriv->fttr_fdb[slot].mac, ETH_ALEN);
+		items[idx].vid12 = vpriv->fttr_fdb[slot].vid12;
+		items[idx].slot = (u8)slot;
+		idx++;
+	}
+	spin_unlock_irqrestore(&vpriv->fttr_fdb_lock, flags);
+	if (idx == 0U) {
+		kfree(items);
+		return;
+	}
+
+	rtnl_lock();
+	br_ifidx = READ_ONCE(vpriv->l2_br_ifindex);
+	fdev = READ_ONCE(vpriv->base.companion_fttr_ndev);
+	br = (br_ifidx > 0) ? __dev_get_by_index(&init_net, br_ifidx) : NULL;
+	if (!br || !netif_is_bridge_master(br) || !fdev ||
+	    !netif_is_bridge_port(fdev) ||
+	    netdev_master_upper_dev_get(fdev) != br) {
+		rtnl_unlock();
+		kfree(items);
+		return;
+	}
+	fdev_ifidx = fdev->ifindex;
+
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.nb.notifier_call = nnp_fttr_l2_recheck_cb;
+	ctx.br = br;
+	ctx.fdev = fdev;
+	ctx.items = items;
+	ctx.count = idx;
+	(void)br_fdb_replay(br, &ctx.nb);
+
+	for (i = 0U; i < idx; ++i) {
+		if ((items[i].state & (BIT(0) | BIT(1))) == BIT(0)) {
+			any_confirmed = true;
+			break;
+		}
+	}
+	if (!any_confirmed) {
+		rtnl_unlock();
+		kfree(items);
+		return;
+	}
+
+	/* Lock order matches nnp_l2_fdb_resync_work_fn(): rtnl_lock -> datapath_lock */
+	mutex_lock(&vpriv->base.datapath_lock);
+	if (!READ_ONCE(vpriv->fttr_up_hw_active) ||
+	    READ_ONCE(vpriv->l2_br_ifindex) != br_ifidx ||
+	    READ_ONCE(vpriv->base.companion_fttr_ndev) != fdev) {
+		mutex_unlock(&vpriv->base.datapath_lock);
+		rtnl_unlock();
+		kfree(items);
+		return;
+	}
+	for (i = 0U; i < idx; ++i) {
+		struct nnp_l2_fdb_event ev;
+		u8 onu_id = 0U;
+		bool ok;
+
+		if ((items[i].state & (BIT(0) | BIT(1))) != BIT(0))
+			continue;
+		if (nnp_l2_fdb_shadow_has_mac_locked(vpriv, items[i].mac,
+						     items[i].vid12))
+			continue;
+		slot = items[i].slot;
+		spin_lock_irqsave(&vpriv->fttr_fdb_lock, flags);
+		ok = vpriv->fttr_fdb[slot].active &&
+		     !vpriv->fttr_fdb[slot].del_pending &&
+		     vpriv->fttr_fdb[slot].hw_installed &&
+		     vpriv->fttr_fdb[slot].vid12 == items[i].vid12 &&
+		     ether_addr_equal(vpriv->fttr_fdb[slot].mac, items[i].mac);
+		if (ok)
+			onu_id = vpriv->fttr_fdb[slot].onu_id;
+		spin_unlock_irqrestore(&vpriv->fttr_fdb_lock, flags);
+		if (!ok || !nnp_fttr_onu_allowed(vpriv, onu_id))
+			continue;
+		memset(&ev, 0, sizeof(ev));
+		ev.is_add = true;
+		ev.hw_port = NNP_NNP_FTTR_UNI_PORT;
+		memcpy(ev.dmac, items[i].mac, ETH_ALEN);
+		ev.vid12 = items[i].vid12;
+		ev.ifindex = fdev_ifidx;
+		ev.br_ifindex = br_ifidx;
+		nnp_l2_fdb_apply_one_locked(vpriv, &ev);
+	}
+	mutex_unlock(&vpriv->base.datapath_lock);
+	rtnl_unlock();
+	kfree(items);
 }
 
 static int nnp_switchdev_event(struct notifier_block *nb,
@@ -7594,7 +7857,7 @@ static u64 nnp_live_plcr_clk_hz(struct nnp_priv *priv)
 
 		/*
 		 * ZX279132 SE PLCR ticks on pon_core_clk / 2:
-		 *   pc_mux=3 -> pll_lsp/2 (1000 MHz) -> 500 MHz (stock)
+		 *   pc_mux=3 -> pll_lsp/2 (1000 MHz) -> 500 MHz (default)
 		 *   pc_mux=2 -> pll_2458m/2 (vco/2)  -> vco/4 (589.8..800 MHz OC)
 		 *   pc_mux=0 -> 1100 MHz             -> 550 MHz
 		 *   pc_mux=1 -> 125 MHz              -> 62.5 MHz

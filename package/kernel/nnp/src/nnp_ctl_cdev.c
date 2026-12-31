@@ -1843,7 +1843,6 @@ static long nnp_ctl_mesh_roam(struct nnp_ctl_state *ctl, void __user *argp)
 	struct nnp_kmod_priv *vpriv = ctl->vpriv;
 	struct nnp_priv *priv = &vpriv->base;
 	struct zte_npu_mesh_roam_req req;
-	struct nnp_l2_fdb_spec fdb_spec;
 	bool flush_all;
 	u16 wcid_hint12;
 	u32 flushed_fdb = 0U, flushed_flows = 0U, i;
@@ -1858,24 +1857,17 @@ static long nnp_ctl_mesh_roam(struct nnp_ctl_state *ctl, void __user *argp)
 	wcid_hint12 = flush_all ? 0U :
 		      nnp_wifi_lookup_wcid_by_mac(vpriv, req.sta_mac);
 
-	memset(&fdb_spec, 0, sizeof(fdb_spec));
-	ether_addr_copy(fdb_spec.dmac, req.sta_mac);
-	fdb_spec.vid12 = req.vid & 0x0fffU;
-
 	mutex_lock(&priv->datapath_lock);
-	if (!flush_all)
-		nnp_l2_fdb_evict_mac_locked(vpriv, req.sta_mac,
-					    req.vid & 0x0fffU);
+	if (!flush_all) {
+		if (nnp_l2_fdb_evict_mac_locked(vpriv, req.sta_mac,
+						req.vid & 0x0fffU))
+			flushed_fdb++;
+		if (nnp_fttr_fdb_invalidate_mac_locked(vpriv, req.sta_mac,
+						       req.vid & 0x0fffU,
+						       req.vid == 0U))
+			flushed_fdb++;
+	}
 	if (vpriv->v2_drv && vpriv->v2_drv->fw_loaded) {
-		struct nnp_driver *drv = vpriv->v2_drv;
-
-		if (!flush_all) {
-			if (nnp_drv_fttr_node_del(drv, req.sta_mac,
-						  req.vid & 0x0fffU) == 0)
-				flushed_fdb++;
-			if (nnp_drv_l2_fdb_del(drv, &fdb_spec) == 0)
-				flushed_fdb++;
-		}
 		flushed_flows = nnp_flow_offload_evict_roam_locked(
 			vpriv, req.sta_mac, wcid_hint12, flush_all);
 	}

@@ -266,6 +266,7 @@ struct zte_nnp_woe_dev {
 	u8   wired_pressure_lvl;
 	u64  plcr_updates;
 	u64  fdb_touches;
+	u64  fdb_touch_moved;
 	struct mtk_wed_device *primary_wed;
 	struct mtk_wed_device *hif2_wed;
 	u8   hif2_base_band;

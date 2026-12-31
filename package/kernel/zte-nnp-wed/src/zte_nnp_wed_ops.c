@@ -569,8 +569,14 @@ static int zte_nnp_wed_msg_update(struct mtk_wed_device *dev, int cmd_id,
 			return -EINVAL;
 		ret = zte_nnp_wed_flow_fdb_touch(req->wcid, req->mac,
 						 req->ndev);
-		if (!ret)
+		if (!ret) {
 			w->fdb_touches++;
+		} else if (ret == -EXDEV) {
+			w->fdb_touch_moved++;
+			ret = 0;
+		} else if (ret == -ENOENT || ret == -EPERM) {
+			ret = 0;
+		}
 		return ret;
 	}
 

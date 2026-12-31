@@ -2989,6 +2989,8 @@ static int nnp_parse_cls_rule_ctx(struct nnp_kmod_priv *vpriv,
 	if (!has_redirect || (pa->is_snat && pa->is_dnat) ||
 	    (pa->is_snat66 && pa->is_dnat66))
 		return -EOPNOTSUPP;
+	if (pa->out_port == NNP_NNP_FTTR_UNI_PORT)
+		return -EOPNOTSUPP;
 
 	if (pa->l2.rewrite_mac) {
 		u8 eth_bytes[12];

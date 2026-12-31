@@ -478,8 +478,6 @@ static int nnp_wifi_upsert_sdt12_peer_locked(struct nnp_kmod_priv *vpriv,
 	if (rc == 0) {
 		memcpy(pe->sdt12_key_rw8, rw_tmp, 8U);
 		pe->sdt12_installed = 1U;
-		/* Evict any stale wired `SDT 1` FDB entry if this STA roamed from wired LAN */
-		nnp_l2_fdb_evict_mac_locked(vpriv, dmac, pe->bss_vid12);
 	}
 	return rc;
 }
@@ -1229,6 +1227,7 @@ int nnp_wifi_sta_upsert(const struct nnp_wifi_sta_cfg *cfg)
 	u16 free_slot = NNP_WIFI_PEER_NONE, i;
 	u16 clear_plcr_meter = 0U, clear_plcr_meter2 = 0U;
 	bool keep_plcr = false, keep_sec = false;
+	bool clear_stale_fb = false, is_takeover = false;
 	u16 keep_plcr_meter = 0U, keep_sec_wcid = 0U, keep_mld_group = 0U;
 	u8 keep_sec_band = 0U, keep_sec_bss = 0U, keep_tid_steer = 0U;
 	int ret = 0;
@@ -1359,6 +1358,7 @@ int nnp_wifi_sta_upsert(const struct nnp_wifi_sta_cfg *cfg)
 		}
 		slot = free_slot;
 		memset(&st->peers[slot], 0, sizeof(st->peers[slot]));
+		is_takeover = true;
 	} else {
 		struct nnp_wifi_peer_entry *old = &st->peers[slot];
 		bool wcid_changed = (old->pri_wcid12 != cfg->wcid12);
@@ -1369,6 +1369,10 @@ int nnp_wifi_sta_upsert(const struct nnp_wifi_sta_cfg *cfg)
 		bool isolate_on = (!old->bridge_punt_cpu &&
 				   cfg->bridge_punt_cpu) ||
 				  (!old->ap_isolation && cfg->ap_isolation);
+
+		clear_stale_fb = (!old->is_mlo && !cfg->is_mlo && wcid_changed);
+		is_takeover = link_changed ||
+			      (!old->authorized && cfg->authorized);
 
 		if (wcid_changed) {
 			/*
@@ -1454,6 +1458,8 @@ int nnp_wifi_sta_upsert(const struct nnp_wifi_sta_cfg *cfg)
 	pe->bss_vid12 = cfg->bss_vid12 & 0x0fffU;
 	pe->chip_gen = cfg->chip_gen;
 	pe->authorized = cfg->authorized ? 1U : 0U;
+	if (clear_stale_fb)
+		pe->fb_flags = 0U;
 	pe->is_mlo = cfg->is_mlo ? 1U : 0U;
 	pe->ap_isolation = cfg->ap_isolation ? 1U : 0U;
 	pe->bridge_punt_cpu = cfg->bridge_punt_cpu ? 1U : 0U;
@@ -1507,6 +1513,15 @@ int nnp_wifi_sta_upsert(const struct nnp_wifi_sta_cfg *cfg)
 
 	ret = nnp_wifi_upsert_sdt12_peer_locked(vpriv, pe);
 	if (!ret) {
+		if (is_takeover && pe->authorized &&
+		    !pe->bridge_punt_cpu && !pe->ap_isolation) {
+			const u8 *dmac = pe->is_mlo ? pe->mld_mac : pe->sta_mac;
+
+			(void)nnp_l2_fdb_evict_mac_locked(vpriv, dmac,
+							  pe->bss_vid12);
+			(void)nnp_fttr_fdb_invalidate_mac_locked(
+				vpriv, dmac, pe->bss_vid12, false);
+		}
 		(void)nnp_wifi_write_sdt17_row_locked(vpriv, pe->pri_wcid12, pe,
 						      pe->pri_band2);
 		for (i = 0U; i < NNP_WIFI_MAX_MLO_LINKS; ++i) {

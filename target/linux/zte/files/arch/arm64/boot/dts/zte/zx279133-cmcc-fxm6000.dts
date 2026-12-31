@@ -3,79 +3,64 @@
  * Device Tree for China Mobile FXM6000 (Fanxing / CMCC FTTR Wi-Fi 6 master
  * gateway, ZX279133 + 256 MiB parallel Denali NAND)
  *
- * Verified board facts (OEM U-Boot V6F4.AA1.02 printenv / mtd list, OEM
- * backup bdinfo and DTB, and measurements on the running RAM image):
+ * Hardware configuration summary (verified on-target):
  *  - SoC:      ZTE ZXIC ZX279133 (dual Cortex-A53), ttyAMA0 @ 115200
  *  - RAM:      512 MiB DDR @ 0x80000000
  *  - Flash:    256 MiB parallel NAND on &nand (Denali, 128 KiB eraseblock,
- *              2 KiB page, 64 B OOB, 4-bit ECC / 512 B step, 30 B OOB free).
- *              OEM mtdparts layout preserved 1:1, but for the persistent
- *              zxboot-ubi scheme: boot / others / parameter tags / usercfg /
- *              middleware / wlan / GN25L95_datas stay read-only;
- *              kernel0 is reclaimed as ubiconcat0 (32 MiB @0x200000, stock
- *              zxboot skips UBI and boots kernel1), kernel1 is the pure-FIT
- *              slot (32 MiB @0x2200000), and phoneapp0/1 + osgi0/1 +
- *              plugin_data merge into ubiconcat1 (153.375 MiB @0x5c00000).
+ *              2 KiB page, 64 B OOB, 4-bit ECC / 512 B step, 30 B OOB free) or
+ *              256 MiB SPI-NAND on &spifc (selected by boot-mode strap).
+ *              In the persistent dual-concat UBI layout: boot / others /
+ *              parameter tags / usercfg / middleware / wlan / GN25L95_datas
+ *              stay read-only; the first 32 MiB slot @0x200000 is used as
+ *              ubiconcat0 (bootloader skips UBI magic and boots kernel1),
+ *              kernel1 is the pure-FIT slot (32 MiB @0x2200000), and the
+ *              trailing 153.375 MiB region @0x5c00000 forms ubiconcat1.
  *              The mtd-concat "ubi" master exposes 185.375 MiB shared dynamic
- *              rootfs + rootfs_data. The trailing 10 MiB after 0x0f600000 is
- *              outside the OEM table and stays unallocated.
+ *              rootfs + rootfs_data; the final 10 MiB after 0x0f600000 remains
+ *              unallocated.
  *                0x00000000..0x00200000  boot            2 MiB (RO)
- *                0x00200000..0x02200000  ubiconcat0       32 MiB (kernel0)
- *                0x02200000..0x04200000  kernel1          32 MiB (pure FIT)
+ *                0x00200000..0x02200000  ubiconcat0      32 MiB
+ *                0x02200000..0x04200000  kernel1         32 MiB (pure FIT)
  *                0x04200000..0x04800000  others          6 MiB (RO)
  *                0x04800000..0x04c00000  parameter tags  4 MiB (RO)
  *                0x04c00000..0x05400000  usercfg         8 MiB (RO)
  *                0x05400000..0x05800000  middleware      4 MiB (RO)
  *                0x05800000..0x05c00000  wlan            4 MiB (RO)
- *                0x05c00000..0x0f560000  ubiconcat1    153.375 MiB
- *                                         (phoneapp0/1, osgi0/1, plugin_data)
- *                0x0f560000..0x0f600000  GN25L95_datas 640 KiB (RO)
- *  - Boot:     OEM `zxboot`, bootargs carry "0x200000 0x0 0x83 0x83" and
- *              UpModeInfo=0x00000040 (kernel0 slot is the active OEM slot).
- *  - 2.5G lan1: Motorcomm YT8821C 2.5GBASE-T PHY (C45 PHY ID 0x4f51ea10,
- *              confirmed by OEM bdinfo user_outerphy_desc=<5 5>, OEM
- *              g_outerphy table and by bit-banging MDIO1 on the running RAM
- *              image: after pulsing gpio1.6 low, MDIO1 address 5 returns
- *              0x4f51 / 0xea10). It sits on MDIO1 (0x14f02000, pins
- *              p2-0/p2-1) at address 5, reset GPIO gpio1.6 (p1-7),
- *              active-low (OEM bdinfo zx279201-reset-gpio=<&gpio1 6 1>).
- *              Its MAC is the ZX279201 companion switch XMAC3 in 2500BASE-X
- *              mode, reached over SSP0 CS0 in spi-cpha + split-write mode
- *              with an XMAC0 10GBASE-R return conduit (OEM chip ID 201d).
+ *                0x05c00000..0x0f560000  ubiconcat1      153.375 MiB
+ *                0x0f560000..0x0f600000  GN25L95_datas   640 KiB (RO)
+ *  - 2.5G lan1: Motorcomm YT8821C 2.5GBASE-T PHY (C45 PHY ID 0x4f51ea10 on
+ *              MDIO1 @ 0x14f02000, pins p2-0/p2-1, address 5, reset GPIO
+ *              gpio1.6 / p1-7 active-low). Its MAC is the ZX279201 companion
+ *              switch XMAC3 in 2500BASE-X mode, reached over SSP0 CS0 in
+ *              spi-cpha + split-write mode with an XMAC0 10GBASE-R return
+ *              conduit.
  *  - 1G ports: 3x internal GE PHYs 0xb..0xd on MDIO0 -> lan2..lan4.
- *  - FTTR downlink: same ZX279201 companion mini-OLT + UX3326 BoB as the
- *              G7615V2 family (OEM olt_bob_type=0x0f). The BoB I2C bus is on
- *              pins p0-8/p0-9 (implemented as i2c-gpio so zte-fttrd binds
- *              exactly as on G7615V2); UX3326 reset is ZX279201 GPIO6
- *              active-low; fttr0 is exposed by zte,companion-miniolt +
- *              zte,companion-fttr on &nppt.
+ *  - FTTR downlink: ZX279201 companion mini-OLT + UX3326 BoB (same topology as
+ *              the G7615V2 family). The BoB I2C bus is on pins p0-8/p0-9
+ *              (i2c-gpio so zte-fttrd binds identically); UX3326 reset is
+ *              ZX279201 GPIO6 active-low; fttr0 is exposed by
+ *              zte,companion-miniolt + zte,companion-fttr on &nppt.
  *  - Wi-Fi:    MediaTek MT7916 Wi-Fi 6 DBDC on PCIe0/1 with a 32 MiB WOE
  *              window @ 0x93000000.
- *  - USB:      1x USB 3.0 (SuperSpeed) port. The OEM DTB brings up both
- *              ZX279133 xHCI controllers (usb3@15008000 and
- *              usb3@15010000, both status="okay"); enable both explicitly
- *              so the socket gets its USB 3.0 SuperSpeed root hubs and the
- *              usbport LED trigger keeps both port@1 sources.
- *  - LEDs:     12 individual active-low GPIO LEDs (NOT the G7615AV5 16-bit
- *              shift register) plus the 2.5G socket lamp on the YT8821C:
+ *  - USB:      1x USB 3.0 (SuperSpeed) port. Both ZX279133 xHCI controllers
+ *              (usb3@15008000 and usb3@15010000) are enabled explicitly so the
+ *              socket exposes both SuperSpeed root hubs and the usbport LED
+ *              trigger keeps both port@1 sources.
+ *  - LEDs:     12 individual active-low GPIO LEDs plus the 2.5G socket lamp on
+ *              the YT8821C:
  *              power=gpio1.4, pon=gpio3.15, los=gpio2.2, net=gpio1.12,
  *              wlan=gpio4.1, wps=gpio1.0 (p1-1, released from SSP0),
  *              usb=gpio2.6, phone=gpio1.5, fttr=gpio1.11,
- *              lan2..lan4=gpio4.3..gpio4.5 (OEM led_lan1..3, led-id 1..3 ->
- *              logical LAN2..LAN4; the physical RJ45 order 4..1 does not
- *              change the OEM GPIO-to-port mapping).
- *              LAN1 is NOT on gpio4.2 (OEM led_lan0): as on the RTL8221B
- *              boards (D849N-CU), the 2.5G socket lamp is wired to the
- *              PHY's LED0 pin and driven in hardware. OEM yt8821_phy.ko
- *              programs LED0_CFG (EXT 0xA00C) = 0x1E00 (link-up solid on
- *              either duplex + TX/RX activity blink); the `leds` child
- *              under &yt8821 makes the patched motorcomm driver do the same
- *              and exposes "...:green:lan1" for netdev-trigger offload.
- *  - Keys:     3 active-low GPIO keys per OEM DTB `keys` node: restore=
- *              gpio0.0 (p0-0), wps=gpio1.7 (p1-8), ledctl=gpio2.3 (p2-6).
- *              OEM services them through its private "zxic,gpio-keys"
- *              driver (verification only); ZWRT uses standard gpio-keys so
- *              procd's /etc/rc.button/reset and WPS hotplug work.
+ *              lan2..lan4=gpio4.3..gpio4.5.
+ *              LAN1 is NOT on gpio4.2: the 2.5G socket lamp is wired to the
+ *              YT8821C PHY LED0 pin and driven in hardware (LED0_CFG
+ *              EXT 0xA00C = 0x1E00: link-up solid on either duplex + TX/RX
+ *              activity blink); the `leds` child under &yt8821 configures this
+ *              via the motorcomm PHY driver and exposes "...:green:lan1" for
+ *              netdev-trigger offload.
+ *  - Keys:     3 active-low GPIO keys: restore=gpio0.0 (p0-0), wps=gpio1.7
+ *              (p1-8), ledctl=gpio2.3 (p2-6), wired through standard gpio-keys
+ *              for procd /etc/rc.button/reset and WPS hotplug.
  * Deliberately NOT described (unmeasured, do not guess GPIOs):
  *  - BOSA txp-gpios / pad-cfg, VoIP SLIC.
  */
@@ -98,10 +83,9 @@
 	};
 
 	/*
-	 * Front-panel LEDs: discrete active-low GPIOs per OEM DTB zxic,zx-leds,
-	 * except LAN1 which is the YT8821C PHY LED0 (leds child under &yt8821).
-	 * gpio4.2 (OEM led_lan0) drives nothing on this board and is left
-	 * unclaimed.
+	 * Front-panel LEDs: discrete active-low GPIOs, except LAN1 which is
+	 * driven by YT8821C PHY LED0 (leds child under &yt8821). gpio4.2 is
+	 * unconnected on this board and left unclaimed.
 	 */
 	leds {
 		compatible = "gpio-leds";
@@ -172,7 +156,7 @@
 			default-state = "off";
 		};
 
-		/* OEM led_lan1..3 (led-id 1..3) = logical LAN2..LAN4. */
+		/* Discrete GPIOs for logical LAN2..LAN4 LEDs. */
 		led-lan2 {
 			function = "lan2";
 			color = <LED_COLOR_ID_GREEN>;
@@ -195,7 +179,7 @@
 		};
 	};
 
-	/* Front-panel keys per OEM DTB `keys` node (idle-high, active-low). */
+	/* Front-panel GPIO keys (idle-high, active-low). */
 	keys {
 		compatible = "gpio-keys";
 
@@ -222,10 +206,9 @@
 	};
 
 	/*
-	 * Virtual 185.375 MiB UBI spanning the reclaimed kernel0 slot and
-	 * the merged phoneapp/osgi/plugin region (same zxboot-ubi scheme as
-	 * STAR SG350H / CMDC HX5-9saLite / Skyworth SK-D840N).
-	 * Boot-mode gated via zxic,boot-ctrl (0x10e10170 [1:0]):
+	 * Virtual 185.375 MiB UBI spanning ubiconcat0 and ubiconcat1 (same
+	 * dual-concat UBI layout as STAR SG350H / CMDC HX5-9saLite / Skyworth
+	 * SK-D840N). Boot-mode gated via zxic,boot-ctrl (0x10e10170 [1:0]):
 	 *  - 1 = Parallel Denali NAND (&nand)
 	 *  - 3 = SPI-NAND (&spifc)
 	 */
@@ -305,8 +288,8 @@
 
 	soc {
 		/*
-		 * OEM bdinfo values read from the default OEM DTB (vid
-		 * 0x01080440), kept vendor-neutral for optical BOSA detection.
+		 * Board identification metadata (vid 0x01080440), kept
+		 * vendor-neutral for optical BOSA auto-detection.
 		 */
 		bdinfo@0 {
 			compatible = "zxic,zx279133-board", "zxic,zx-board";
@@ -319,11 +302,10 @@
 
 /*
  * Single front-panel USB 3.0 (SuperSpeed) socket. Both ZX279133 xHCI
- * controllers are populated in the OEM DTB (usb3@15008000 / usb3@15010000
- * are both "okay"): controller 0 (&usb2, 0x15008000) and controller 1
- * (&usb3, 0x15010000, also enabled by zx279133-xgpon-onu.dtsi) are listed
- * here explicitly so the board keeps both SuperSpeed root hubs and the
- * usbport-trigger port sources (&usb2_port1 / &usb3_port1).
+ * controllers (&usb2 @ 0x15008000 and &usb3 @ 0x15010000, also enabled by
+ * zx279133-xgpon-onu.dtsi) are enabled explicitly so the board exposes both
+ * SuperSpeed root hubs and the usbport-trigger port sources (&usb2_port1 /
+ * &usb3_port1).
  */
 &usb2 {
 	status = "okay";
@@ -346,8 +328,8 @@
 };
 
 /*
- * OEM FTTR/I2C pin plan uses only four SSP0 lines (p1-0, p1-2..p1-4);
- * release p1-1 (gpio1.0) for the same strict pinmux safe layout as G7615V2.
+ * Four-line SSP0 pinmux (p1-0, p1-2..p1-4); release p1-1 (gpio1.0) for the
+ * WPS LED to match the G7615V2 pin plan.
  */
 &ssp0_pins {
 	pins = "p1-0", "p1-2", "p1-3", "p1-4";
@@ -482,10 +464,10 @@
 };
 
 /*
- * Parallel Denali NAND: persistent zxboot-ubi layout. boot, others, parameter
- * tags, usercfg, middleware, wlan and GN25L95_datas stay read-only so factory
- * MAC/SN, optical/Wi-Fi calibration and OEM metadata are never touched. The
- * inherited bbt-use-ram keeps the on-flash BBT out of NAND.
+ * Parallel Denali NAND: persistent dual-concat UBI layout. boot, others,
+ * parameter tags, usercfg, middleware, wlan and GN25L95_datas stay read-only
+ * so factory MAC/SN, optical/Wi-Fi calibration and board metadata are never
+ * modified. The inherited bbt-use-ram keeps the on-flash BBT out of NAND.
  */
 &nand {
 	zte,boot-mode-mask = <0x3>;
@@ -509,9 +491,9 @@
 			};
 
 			/*
-			 * Reclaimed OEM kernel0 (32 MiB). Stock zxboot scans
-			 * kernel0 for 0x99999999 magic, skips UBI ("UBI#"),
-			 * and boots kernel1 @ 0x02200000.
+			 * Reclaimed first 32 MiB slot. The bootloader scans
+			 * offset 0x200000 for its FIT container header, skips
+			 * UBI ("UBI#"), and boots kernel1 @ 0x02200000.
 			 */
 			ubiconcat0: partition@200000 {
 				label = "ubiconcat0";
@@ -523,7 +505,7 @@
 				reg = <0x02200000 0x02000000>;
 			};
 
-			/* UpModeInfo/BootImageNum and ZXICVID (0x01080481). */
+			/* Dual-bank boot selector metadata and board VID (0x01080481). */
 			partition@4200000 {
 				label = "others";
 				reg = <0x04200000 0x00600000>;
@@ -574,11 +556,11 @@
 };
 
 /*
- * SPI-NAND hardware variant (0x10e10170 [1:0] == 3, e.g. V6F4.AA1.03 with
- * FORESEE F35SQB002G on SPIFC 10d0f000): same persistent zxboot-ubi layout
- * as the parallel variant above. Keep pinctrl-names as "active" rather than
- * "default" because spifc_pins share pins with parallel NAND; zx_sfc_probe()
- * selects "active" only after the boot-mode strap confirms SPI-NAND.
+ * SPI-NAND hardware variant (0x10e10170 [1:0] == 3, e.g. FORESEE F35SQB002G on
+ * SPIFC 10d0f000): same persistent dual-concat UBI layout as the parallel
+ * variant above. Keep pinctrl-names as "active" rather than "default" because
+ * spifc_pins share pins with parallel NAND; zx_sfc_probe() selects "active"
+ * only after the boot-mode strap confirms SPI-NAND.
  */
 &spifc {
 	pinctrl-names = "active";

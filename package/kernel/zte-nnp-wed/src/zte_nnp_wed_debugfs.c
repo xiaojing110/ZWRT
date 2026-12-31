@@ -71,8 +71,8 @@ static int zte_wed_status_show(struct seq_file *m, void *v)
 		   w->ser_l1_resets, w->ser_l05_resets);
 	seq_printf(m, "ser_quar_chunk_releases=%llu ser_quar_timeout_releases=%llu\n",
 		   w->ser_quar_chunk_releases, w->ser_quar_timeout_releases);
-	seq_printf(m, "plcr_upd=%llu fdb_touch=%llu wired_press=%u\n",
-		   w->plcr_updates, w->fdb_touches,
+	seq_printf(m, "plcr_upd=%llu fdb_touch=%llu fdb_touch_moved=%llu wired_press=%u\n",
+		   w->plcr_updates, w->fdb_touches, w->fdb_touch_moved,
 		   READ_ONCE(w->wired_pressure_lvl));
 	seq_printf(m, "rx_reo_trap_ok=%llu rx_reo_trap_0x63=%llu rx_reo_bar_drops=%llu rx_reo_flag9=%llu rx_bad_pa=%llu\n",
 		   w->rx_reo_trap_ok, w->rx_reo_trap_0x63, w->rx_reo_bar_drops,
