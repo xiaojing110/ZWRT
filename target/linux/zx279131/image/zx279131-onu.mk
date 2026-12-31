@@ -13,6 +13,8 @@
 ZX279131_ONU_COMMON_PACKAGES := \
 	kmod-zx279131-pon \
 	zx279131-pon-tools \
+	zx279131-tc-offload \
+	tc-full \
 	luci-app-zx279131-pon \
 	luci-i18n-zx279131-pon-zh-cn \
 	kmod-gpio-button-hotplug \

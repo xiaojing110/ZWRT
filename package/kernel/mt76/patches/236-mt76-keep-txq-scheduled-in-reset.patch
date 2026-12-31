@@ -22,7 +22,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 ---
 --- a/tx.c
 +++ b/tx.c
-@@ -596,7 +596,15 @@ mt76_txq_schedule_list(struct mt76_phy *
+@@ -687,8 +687,16 @@ mt76_txq_schedule_list(struct mt76_phy *
  			continue;
  
  		phy = mt76_dev_phy(dev, wcid->phy_idx);
@@ -39,3 +39,4 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
 +			continue;
  
  		q = phy->q_tx[qid];
+ 

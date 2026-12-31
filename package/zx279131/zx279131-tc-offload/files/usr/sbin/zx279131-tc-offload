@@ -1,0 +1,306 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Manage ZX279131 PP/SW TC flower hardware offload rules.
+#
+# The zx279131-eth driver accepts only exact IPv4 TCP/UDP matches, exact
+# source/destination Ethernet MACs, and a redirect action.  This helper wraps
+# the required ethtool/qdisc setup and keeps the tc invocation in one place.
+
+set -eu
+
+PROG="zx279131-tc-offload"
+TC="${TC:-tc}"
+ETHTOOL="${ETHTOOL:-ethtool}"
+DEBUG_STATUS="${DEBUG_STATUS:-/sys/kernel/debug/zx279131_pp_offload/status}"
+
+die() {
+	echo "$PROG: $*" >&2
+	exit 1
+}
+
+usage() {
+	cat >&2 <<'USAGE'
+Usage:
+  zx279131-tc-offload status [in_dev ...]
+  zx279131-tc-offload add <in_dev> <out_dev> <tcp|udp> <src_ip> <dst_ip> <sport> <dport>
+            [pref N] [src-mac MAC] [dst-mac MAC]
+  zx279131-tc-offload del <in_dev> <N>
+  zx279131-tc-offload flush <in_dev>
+  zx279131-tc-offload list <in_dev>
+
+Examples:
+  zx279131-tc-offload add lan1 pon0 tcp 192.168.1.10 203.0.113.5 12345 443
+  zx279131-tc-offload add lan1 lan2 udp 192.168.1.10 192.168.1.20 5353 5353 src-mac 02:00:00:00:00:02 dst-mac 02:00:00:00:00:01
+  zx279131-tc-offload list lan1
+  zx279131-tc-offload del lan1 100
+
+Use a free ingress pref (decimal 1..65535, default 100). Add never replaces
+existing filters. The explicit del and flush commands remove all filters at
+the given pref or on the entire ingress, respectively.
+
+If src-mac is omitted, the neighbor entry for src_ip is used.  If dst-mac is
+omitted, the bridge master MAC (or the ingress port MAC when not bridged) is
+used.  The current driver supports exact IPv4 TCP/UDP five-tuple redirect on
+the 4GE ports only; VLAN/PPPoE/IPv6/NAT are not supported yet.
+USAGE
+	[ "${1:-}" = "0" ] && exit 0
+	exit 1
+}
+
+is_ipv4() {
+	awk -v ip="$1" 'BEGIN {
+		n = split(ip, a, ".");
+		if (n != 4) exit 1;
+		for (i = 1; i <= 4; i++) {
+			if (a[i] !~ /^[0-9]+$/ || a[i] < 0 || a[i] > 255) exit 1;
+		}
+		exit 0;
+	}'
+}
+
+set_pref() {
+	case "$1" in
+	''|*[!0-9]*) die "invalid filter pref: $1" ;;
+	esac
+	# tc treats a leading zero as octal, even for a delete.
+	PREF="$(printf '%s\n' "$1" | sed 's/^0*//')"
+	[ -n "$PREF" ] && [ "$PREF" -le 65535 ] || die "invalid filter pref: $1"
+}
+
+is_port() {
+	case "${1:-}" in
+	''|*[!0-9]*) return 1 ;;
+	esac
+	[ "$1" -ge 0 ] && [ "$1" -le 65535 ]
+}
+
+is_mac() {
+	awk -v m="$1" 'BEGIN {
+		n = split(m, a, ":");
+		if (n != 6) exit 1;
+		for (i = 1; i <= 6; i++) {
+			if (a[i] !~ /^[0-9a-fA-F][0-9a-fA-F]$/) exit 1;
+		}
+		exit 0;
+	}'
+}
+
+dev_exists() {
+	case "$1" in
+	''|.|..|*/*) return 1 ;;
+	esac
+	[ -d "/sys/class/net/$1" ]
+}
+
+ifname_address() {
+	cat "/sys/class/net/$1/address"
+}
+
+device_master() {
+	[ -e "/sys/class/net/$1/master" ] || return 1
+	basename "$(readlink "/sys/class/net/$1/master")"
+}
+
+neighbor_mac() {
+	ipaddr="$1"
+	dev="$2"
+	master=""
+	master="$(device_master "$dev" 2>/dev/null || true)"
+
+	for candidate in "$master" "$dev" ""; do
+		mac="$(ip neigh show "$ipaddr" 2>/dev/null | awk -v wanted="$candidate" '
+			{
+				line_dev = "";
+				lladdr = "";
+				for (i = 1; i <= NF; i++) {
+					if ($i == "dev" && i + 1 <= NF)
+						line_dev = $(i + 1);
+					if ($i == "lladdr" && i + 1 <= NF)
+						lladdr = $(i + 1);
+				}
+				if (lladdr != "" && (wanted == "" || line_dev == wanted)) {
+					print lladdr;
+					exit;
+				}
+			}')"
+		[ -n "$mac" ] && { echo "$mac"; return 0; }
+	done
+	return 1
+}
+
+ensure_offload() {
+	dev="$1"
+	feat="$($ETHTOOL -k "$dev" 2>/dev/null | awk '$1 == "hw-tc-offload:" { print $2; exit }')"
+	[ "$feat" = "on" ] && return 0
+	$ETHTOOL -K "$dev" hw-tc-offload on >/dev/null 2>&1 || \
+		die "$dev does not support hw-tc-offload (or ethtool failed)"
+}
+
+ensure_clsact() {
+	dev="$1"
+	if ! $TC qdisc show dev "$dev" 2>/dev/null | grep -q 'clsact'; then
+		$TC qdisc add dev "$dev" clsact || \
+			die "failed to add clsact qdisc on $dev"
+	fi
+}
+
+show_dev_status() {
+	d="$1"
+	dev_exists "$d" || die "no such netdev: $d"
+	echo "== $d =="
+	$ETHTOOL -k "$d" 2>/dev/null | \
+		awk '$1 == "hw-tc-offload:" { print "  hw-tc-offload: " $2; exit }'
+	$TC qdisc show dev "$d" 2>/dev/null | sed 's/^/  qdisc: /'
+	$TC -s filter show dev "$d" ingress 2>/dev/null | \
+		sed 's/^/  /' || true
+}
+
+show_status() {
+	if [ $# -eq 0 ]; then
+		for p in /sys/class/net/*; do
+			d="${p##*/}"
+			[ "$d" = "lo" ] && continue
+			show_dev_status "$d"
+		done
+	else
+		for d in "$@"; do
+			show_dev_status "$d"
+		done
+	fi
+	if [ -r "$DEBUG_STATUS" ]; then
+		echo "== PP offload ($DEBUG_STATUS) =="
+		cat "$DEBUG_STATUS"
+	else
+		echo "== PP offload: $DEBUG_STATUS not available (debugfs not mounted?) =="
+	fi
+}
+
+add_rule() {
+	[ $# -ge 7 ] || usage
+	IN="$1"; OUT="$2"; PROTO="$3"; SRC_IP="$4"; DST_IP="$5"
+	SPORT="$6"; DPORT="$7"
+	shift 7
+
+	PREF=100
+	SRC_MAC=""
+	DST_MAC=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		pref)
+			shift; [ $# -gt 0 ] || die "pref needs a value"
+			PREF="$1"
+			;;
+		src-mac)
+			shift; [ $# -gt 0 ] || die "src-mac needs a value"
+			SRC_MAC="$1"
+			;;
+		dst-mac)
+			shift; [ $# -gt 0 ] || die "dst-mac needs a value"
+			DST_MAC="$1"
+			;;
+		*)
+			die "unknown add argument: $1"
+			;;
+		esac
+		shift
+	done
+
+	dev_exists "$IN" || die "no such ingress netdev: $IN"
+	dev_exists "$OUT" || die "no such output netdev: $OUT"
+	case "$PROTO" in
+	tcp|udp) ;;
+	*) die "protocol must be tcp or udp (got: $PROTO)" ;;
+	esac
+	is_ipv4 "$SRC_IP" || die "invalid IPv4 src_ip: $SRC_IP"
+	is_ipv4 "$DST_IP" || die "invalid IPv4 dst_ip: $DST_IP"
+	is_port "$SPORT" || die "invalid TCP/UDP sport: $SPORT"
+	is_port "$DPORT" || die "invalid TCP/UDP dport: $DPORT"
+	set_pref "$PREF"
+
+	if [ -z "$SRC_MAC" ]; then
+		SRC_MAC="$(neighbor_mac "$SRC_IP" "$IN" || true)"
+		[ -n "$SRC_MAC" ] || \
+			die "no neighbor entry for $SRC_IP on $IN; pass src-mac explicitly"
+	fi
+	if [ -z "$DST_MAC" ]; then
+		DST_MAC="$(device_master "$IN" 2>/dev/null || true)"
+		if [ -n "$DST_MAC" ]; then
+			DST_MAC="$(ifname_address "$DST_MAC")"
+		else
+			DST_MAC="$(ifname_address "$IN")"
+		fi
+	fi
+	is_mac "$SRC_MAC" || die "invalid src-mac: $SRC_MAC"
+	is_mac "$DST_MAC" || die "invalid dst-mac: $DST_MAC"
+
+	ensure_offload "$IN"
+	ensure_clsact "$IN"
+
+	# A pref can contain multiple filters. Never delete them to make room.
+	out="$($TC filter show dev "$IN" ingress pref "$PREF")" || \
+		die "cannot check ingress pref $PREF on $IN"
+	[ -z "$out" ] || die "ingress pref $PREF on $IN is in use; choose a free pref"
+
+	# An explicit handle makes concurrent adds exclusive and lets us query
+	# this rule alone, even if another filter appears at the same pref.
+	$TC filter add dev "$IN" ingress protocol ip pref "$PREF" handle 1 flower skip_sw \
+		src_mac "$SRC_MAC" dst_mac "$DST_MAC" ip_proto "$PROTO" \
+		src_ip "$SRC_IP" dst_ip "$DST_IP" \
+		src_port "$SPORT" dst_port "$DPORT" \
+		action mirred egress redirect dev "$OUT"
+
+	out="$($TC filter get dev "$IN" ingress protocol ip pref "$PREF" handle 1 flower)" || \
+		die "tc accepted pref $PREF on $IN but could not read it back"
+	# Only an exact in_hw flag on the filter confirms hardware offload.
+	printf '%s\n' "$out" | awk '
+		$1 == "action" || $1 == "not_in_hw" { exit }
+		$1 == "in_hw" { found = 1 }
+		END { exit !found }
+	' || die "tc accepted pref $PREF on $IN but did not report in_hw"
+	echo "installed pref $PREF on $IN -> $OUT"
+	echo "$out" | sed 's/^/  /'
+	if [ -r "$DEBUG_STATUS" ]; then
+		echo "PP offload status:"
+		cat "$DEBUG_STATUS" | sed 's/^/  /'
+	fi
+}
+
+del_rule() {
+	[ $# -eq 2 ] || usage
+	IN="$1"
+	dev_exists "$IN" || die "no such netdev: $IN"
+	set_pref "$2"
+	$TC filter del dev "$IN" ingress pref "$PREF"
+	echo "deleted pref $PREF on $IN"
+}
+
+flush_rules() {
+	[ $# -eq 1 ] || usage
+	IN="$1"
+	dev_exists "$IN" || die "no such netdev: $IN"
+	$TC filter del dev "$IN" ingress
+	echo "flushed ingress filters on $IN"
+}
+
+list_rules() {
+	[ $# -eq 1 ] || usage
+	IN="$1"
+	dev_exists "$IN" || die "no such netdev: $IN"
+	$TC -s filter show dev "$IN" ingress
+	if [ -r "$DEBUG_STATUS" ]; then
+		cat "$DEBUG_STATUS"
+	fi
+}
+
+[ $# -ge 1 ] || usage
+cmd="$1"; shift
+case "$cmd" in
+status) show_status "$@" ;;
+add) add_rule "$@" ;;
+del) del_rule "$@" ;;
+flush) flush_rules "$@" ;;
+list) list_rules "$@" ;;
+-h|--help|help) usage 0 ;;
+*) die "unknown command: $cmd (try --help)" ;;
+esac

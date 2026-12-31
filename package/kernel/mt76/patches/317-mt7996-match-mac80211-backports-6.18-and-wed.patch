@@ -1,0 +1,1230 @@
+Subject: [PATCH] wifi: mt76: mt7996: match mac80211 backports 6.18 and WED
+
+The mt76 snapshot d51a5f8f assumes the newer OpenWrt mac80211 and
+WED APIs. Backports 6.18.67 lacks several callbacks, feature bits
+and beacon offsets. Our WED accepts four ppe_check arguments and
+patch 240 already removed the common flow_prio implementation.
+
+Keep the compatibility switch private to mt7996. Build out the
+unavailable AP TTLM, SCS/MSCS, EPCS, broadcast TWT, per-link
+profile countdown, critical update and AP removal offloads along
+with their advertisements and timer lifetimes. Retain station
+TTLM, individual TWT, MLO link handling, MBSSID, the per-link
+CSA/color countdown, and WED registration and forward path.
+
+Use the sleeping interface iterator for beacon uploads and match
+the default cfg80211_classify8021d mapping for the SDO table.
+Use a host TX descriptor when the selected user priority differs
+from that default, including an admission downgrade or a QoS map.
+The switch and this patch can go when both APIs are updated.
+
+--- a/mt7996/Makefile
++++ b/mt7996/Makefile
+@@ -1,6 +1,8 @@
+ # SPDX-License-Identifier: BSD-3-Clause-Clear
+ 
+ ccflags-y += -DCONFIG_MT76_LEDS
++# The packaged mac80211 lacks the newer AP beacon and QoS interfaces.
++ccflags-y += -DMT7996_BACKPORTS_6_18
+ obj-$(CONFIG_MT7996E) += mt7996e.o
+ 
+ mt7996e-y := pci.o init.o dma.o eeprom.o main.o mcu.o mac.o \
+--- a/mt7996/debugfs.c
++++ b/mt7996/debugfs.c
+@@ -1132,7 +1132,9 @@
+ {
+ 	struct mt7996_dev *dev = dev_get_drvdata(s->private);
+ 	struct mt7996_twt_flow *iter;
++#ifndef MT7996_BACKPORTS_6_18
+ 	int i, j;
++#endif
+ 
+ 	mutex_lock(&dev->mt76.mutex);
+ 
+@@ -1149,6 +1151,7 @@
+ 			   iter->exp, iter->mantissa,
+ 			   iter->duration, iter->tsf);
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ 	seq_puts(s, "\nbroadcast: entry | bss | id | flags | exp | mantissa");
+ 	seq_puts(s, " | duration | start_tsf | tids | members\n");
+ 	for (i = 0; i < ARRAY_SIZE(dev->twt.btwt); i++) {
+@@ -1179,6 +1182,7 @@
+ 		}
+ 		seq_putc(s, '\n');
+ 	}
++#endif
+ 
+ 	mutex_unlock(&dev->mt76.mutex);
+ 
+@@ -1536,6 +1540,7 @@
+ 	.llseek = default_llseek,
+ };
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ static int mt7996_link_sta_epcs_show(struct seq_file *s, void *data)
+ {
+ 	static const char * const ac_name[] = { "BK", "BE", "VI", "VO" };
+@@ -1596,14 +1601,17 @@
+ }
+ 
+ DEFINE_SHOW_ATTRIBUTE(mt7996_link_sta_epcs);
++#endif
+ 
+ void mt7996_link_sta_add_debugfs(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 				 struct ieee80211_link_sta *link_sta,
+ 				 struct dentry *dir)
+ {
+ 	debugfs_create_file("fixed_rate", 0600, dir, link_sta, &fops_fixed_rate);
++#ifndef MT7996_BACKPORTS_6_18
+ 	debugfs_create_file("epcs", 0400, dir, link_sta,
+ 			    &mt7996_link_sta_epcs_fops);
+-}
+-
+ #endif
++}
++
++#endif
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -91,12 +91,16 @@
+ 		.extended_capabilities_len = sizeof(if_types_ext_capa_ap),
+ 		.eml_capabilities = IEEE80211_EML_CAP_EMLSR_SUPP,
+ 		.mld_capa_and_ops =
++#ifndef MT7996_BACKPORTS_6_18
+ 			FIELD_PREP_CONST(IEEE80211_MLD_CAP_OP_TID_TO_LINK_MAP_NEG_SUPP,
+ 					 IEEE80211_MLD_CAP_OP_TID_TO_LINK_MAP_NEG_SUPP_SAME) |
++#endif
+ 			FIELD_PREP_CONST(IEEE80211_MLD_CAP_OP_MAX_SIMUL_LINKS,
+ 					 MT7996_MAX_RADIOS - 1),
++#ifndef MT7996_BACKPORTS_6_18
+ 		.ext_mld_capa_and_ops =
+ 			IEEE80211_EHT_ML_EXT_MLD_CAPA_EMLSR_ENA_ON_ONE_LINK,
++#endif
+ 	}, {
+ 		.iftype = NL80211_IFTYPE_STATION,
+ 		.extended_capabilities = if_types_ext_capa_ap,
+@@ -537,6 +541,7 @@
+ 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_MU_MIMO_AIR_SNIFFER);
+ 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_SET_SCAN_DWELL);
+ 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_PUNCT);
++#ifndef MT7996_BACKPORTS_6_18
+ 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_SCS);
+ 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_MSCS);
+ 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE);
+@@ -552,6 +557,7 @@
+ 				      NL80211_EXT_FEATURE_STA_PROF_CNTDWN);
+ 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_AP_BCAST_TWT);
+ 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_AP_EPCS);
++#endif
+ 
+ 	if (mt7996_eeprom_has_background_radar(dev) &&
+ 	    (!mdev->dev->of_node ||
+@@ -568,11 +574,15 @@
+ 	ieee80211_hw_set(hw, CHANCTX_STA_CSA);
+ 	ieee80211_hw_set(hw, CONNECTION_MONITOR);
+ 	ieee80211_hw_set(hw, SINGLE_SCAN_ON_ALL_BANDS);
++#ifndef MT7996_BACKPORTS_6_18
+ 	ieee80211_hw_set(hw, DEFERRED_AIRTIME_REPORT);
+ 	ieee80211_hw_set(hw, AP_REMOVAL_BEACON_HOLD);
++#endif
+ 
+ 	hw->max_tx_fragments = 4;
++#ifndef MT7996_BACKPORTS_6_18
+ 	hw->beacon_lead = MT7996_PRE_TBTT_US;
++#endif
+ 	wiphy->txq_memory_limit = 32 << 20; /* 32 MiB */
+ 
+ 	/* init led callbacks */
+@@ -1315,8 +1325,10 @@
+ 	cancel_work_sync(&dev->reset_work);
+ 	mt7996_dma_rx_napi_disable(dev);
+ 	mt7996_mcu_exit(dev);
++#ifndef MT7996_BACKPORTS_6_18
+ 	cancel_work_sync(&dev->reconf_work);
+ 	cancel_work_sync(&dev->attlm_work);
++#endif
+ 	hrtimer_cancel(&dev->cntdwn_timer);
+ 	cancel_work_sync(&dev->cntdwn_work);
+ 	cancel_work_sync(&dev->rdd_resume_work);
+@@ -1545,8 +1557,12 @@
+ 	switch (iftype) {
+ 	case NL80211_IFTYPE_AP:
+ 		he_cap_elem->mac_cap_info[0] |= IEEE80211_HE_MAC_CAP0_TWT_RES;
++#ifdef MT7996_BACKPORTS_6_18
++		he_cap_elem->mac_cap_info[2] |= IEEE80211_HE_MAC_CAP2_BSR;
++#else
+ 		he_cap_elem->mac_cap_info[2] |= IEEE80211_HE_MAC_CAP2_BSR |
+ 						IEEE80211_HE_MAC_CAP2_BCAST_TWT;
++#endif
+ 		he_cap_elem->mac_cap_info[4] |= IEEE80211_HE_MAC_CAP4_BQR;
+ 		he_cap_elem->mac_cap_info[5] |=
+ 			IEEE80211_HE_MAC_CAP5_OM_CTRL_UL_MU_DATA_DIS_RX;
+@@ -1651,7 +1667,9 @@
+ 
+ 	eht_cap_elem->mac_cap_info[0] =
+ 		IEEE80211_EHT_MAC_CAP0_OM_CONTROL |
++#ifndef MT7996_BACKPORTS_6_18
+ 		IEEE80211_EHT_MAC_CAP0_SCS_TRAFFIC_DESC |
++#endif
+ 		u8_encode_bits(IEEE80211_EHT_MAC_CAP0_MAX_MPDU_LEN_11454,
+ 			       IEEE80211_EHT_MAC_CAP0_MAX_MPDU_LEN_MASK);
+ 
+@@ -1744,10 +1762,12 @@
+ 	if (iftype != NL80211_IFTYPE_AP)
+ 		return;
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ 	eht_cap_elem->mac_cap_info[0] |=
+ 		IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS;
+ 	eht_cap_elem->mac_cap_info[1] |=
+ 		IEEE80211_EHT_MAC_CAP1_UNSOL_EPCS_PRIO_ACCESS;
++#endif
+ 
+ 	eht_cap_elem->phy_cap_info[3] |=
+ 		IEEE80211_EHT_PHY_CAP3_TRIG_SU_BF_FDBK |
+@@ -1841,8 +1861,10 @@
+ 	init_waitqueue_head(&dev->reset_wait);
+ 	INIT_WORK(&dev->reset_work, mt7996_mac_reset_work);
+ 	INIT_WORK(&dev->dump_work, mt7996_mac_dump_work);
++#ifndef MT7996_BACKPORTS_6_18
+ 	INIT_WORK(&dev->reconf_work, mt7996_mcu_mld_reconf_work);
+ 	INIT_WORK(&dev->attlm_work, mt7996_mcu_mld_attlm_work);
++#endif
+ 	INIT_WORK(&dev->cntdwn_work, mt7996_mcu_beacon_cntdwn_work);
+ 	INIT_WORK(&dev->rdd_resume_work, mt7996_mcu_rdd_resume_work);
+ 	hrtimer_setup(&dev->cntdwn_timer, mt7996_mcu_beacon_cntdwn_timer,
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -309,7 +309,7 @@
+ 	if (!msta || !msta->vif)
+ 		return;
+ 
+-	/* the flow offload ops use the default link */
++	/* Require the same live default link as the forward path. */
+ 	msta_link = mt7996_sta_link(msta, msta->deflink_id);
+ 	if (!msta_link)
+ 		return;
+@@ -327,8 +327,7 @@
+ 
+ 	mtk_wed_device_ppe_check(&dev->mt76.mmio.wed, skb,
+ 				 FIELD_GET(MT_DMA_PPE_CPU_REASON, info),
+-				 FIELD_GET(MT_DMA_PPE_ENTRY, info),
+-				 msta_link->wcid.idx);
++				 FIELD_GET(MT_DMA_PPE_ENTRY, info));
+ }
+ 
+ static bool mt7996_mac_rx_no_flow_learn(__le16 fc, u8 qos_ctl)
+@@ -1187,6 +1186,22 @@
+ 	return mlink && mlink->wcid == wcid;
+ }
+ 
++#ifdef MT7996_BACKPORTS_6_18
++/* The 6.18 TX control block has no EXPLICIT_UP bit. SDO only knows
++ * the default DSCP table, not the QoS map or admission downgrade.
++ */
++static bool mt7996_tx_explicit_up(struct sk_buff *skb)
++{
++	if (skb_vlan_tag_present(skb))
++		return true;
++
++	if (skb->protocol != htons(ETH_P_IP) && skb->protocol != htons(ETH_P_IPV6))
++		return skb->priority != 0;
++
++	return cfg80211_classify8021d(skb, NULL) != skb->priority;
++}
++#endif
++
+ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
+ 			  enum mt76_txq_id qid, struct mt76_wcid *wcid,
+ 			  struct ieee80211_sta *sta,
+@@ -1311,8 +1326,12 @@
+ 	wcid = tx_wcid;
+ 
+ 	/* mt76_tx_status_skb_add() clears info->control.flags */
++#ifdef MT7996_BACKPORTS_6_18
++	host_txd = !is_8023 || mt7996_tx_explicit_up(tx_info->skb);
++#else
+ 	host_txd = !is_8023 ||
+ 		   (info->control.flags & IEEE80211_TX_CTRL_EXPLICIT_UP);
++#endif
+ 	/* SDO does not take the TID of a VLAN tagged frame from its DSCP */
+ 	if (is_8023)
+ 		host_txd |= eth_type_vlan(((struct ethhdr *)hdr)->h_proto);
+@@ -2409,8 +2428,10 @@
+ 		if (data->upload)
+ 			mt7996_mcu_add_beacon(dev->mt76.hw, vif, link_conf,
+ 					      link_conf->enable_beacon);
++#ifndef MT7996_BACKPORTS_6_18
+ 		else
+ 			mt7996_mcu_crit_update_clear(dev, link);
++#endif
+ 	}
+ }
+ 
+@@ -2420,9 +2441,11 @@
+ 		.phy = phy,
+ 	};
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ 	ieee80211_iterate_active_interfaces(phy->mt76->hw,
+ 					    IEEE80211_IFACE_ITER_RESUME_ALL,
+ 					    mt7996_update_vif_beacon, &data);
++#endif
+ 	data.upload = true;
+ 	ieee80211_iterate_active_interfaces(phy->mt76->hw,
+ 					    IEEE80211_IFACE_ITER_RESUME_ALL,
+@@ -2708,8 +2731,10 @@
+ 	}
+ 	msta->epcs_resync = false;
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ 	/* mac80211 programs the streams again after the restart */
+ 	mt7996_sta_scs_free(dev, msta);
++#endif
+ }
+ 
+ void mt7996_mac_sta_ps_update(struct mt7996_dev *dev, struct mt7996_sta *msta)
+@@ -2788,16 +2813,20 @@
+ 	struct mt7996_dev *dev = data;
+ 	int i;
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ 	/* a restart that fails calls no remove_interface for the interface */
+ 	hrtimer_cancel(&priv->reconf_timer);
+ 	hrtimer_cancel(&priv->reconf_start_timer);
+ 	hrtimer_cancel(&priv->attlm_end_timer);
+ 	hrtimer_cancel(&priv->attlm_cntdwn_timer);
+ 	mt7996_mcu_mld_attlm_cntdwn_reset(dev, priv, U16_MAX);
++#endif
+ 	for (i = 0; i < ARRAY_SIZE(priv->link_info); i++)
+ 		mt76_cntdwn_reset(&priv->link_info[i].cntdwn);
++#ifndef MT7996_BACKPORTS_6_18
+ 	/* the reloaded firmware has no mapping, and the restart can fail */
+ 	mt7996_mcu_mld_adv_ttlm_end(dev, vif, GFP_ATOMIC);
++#endif
+ 
+ 	rcu_read_lock();
+ 	for (i = 0; i < ARRAY_SIZE(mvif->link); i++) {
+@@ -2936,6 +2965,7 @@
+ 	ieee80211_restart_hw(mt76_hw(dev));
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ /* an L1 recovery frees the beacon templates and the AP Removal Timer counts
+  * of the firmware, as a beacon disable does
+  */
+@@ -2949,6 +2979,7 @@
+ 	for_each_set_bit(link_id, &valid_links, IEEE80211_MLD_MAX_NUM_LINKS)
+ 		mt7996_mcu_beacon_reconf_stop(dev, vif, link_id, false);
+ }
++#endif
+ 
+ static void
+ mt7996_mac_reset_napi_enable(struct mt7996_dev *dev)
+@@ -3149,10 +3180,12 @@
+ 
+ 	mt76_put_kept_links(&dev->mt76);
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ 	ieee80211_iterate_active_interfaces_atomic(hw,
+ 						   IEEE80211_IFACE_ITER_RESUME_ALL,
+ 						   mt7996_mac_reset_reconf_iter,
+ 						   dev);
++#endif
+ 
+ 	mt7996_for_each_phy(dev, phy)
+ 		if (mt7996_mac_reset_channel_restore(phy))
+@@ -4308,6 +4341,7 @@
+ 	dev->twt.n_agrt--;
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ static struct mt7996_btwt *
+ mt7996_mac_btwt_find(struct mt7996_dev *dev, struct mt7996_vif_link *link,
+ 		     u8 id)
+@@ -4551,3 +4585,4 @@
+ out:
+ 	mutex_unlock(&dev->mt76.mutex);
+ }
++#endif
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -596,9 +596,11 @@
+ 	link->bmc_sta_added = false;
+ 	link->csa_bcn_uploaded = false;
+ 	link->bcn_cntdwn = false;
++#ifndef MT7996_BACKPORTS_6_18
+ 	if (!mlink->offchannel)
+ 		mt7996_mcu_mld_attlm_cntdwn_reset(dev, mvif,
+ 						  BIT(link_conf->link_id));
++#endif
+ 	link->bcn_enabled = false;
+ 	link->crit_update_id = 0;
+ 	link->crit_update_time = 0;
+@@ -822,9 +824,11 @@
+ 	} else {
+ 		mt76_cntdwn_clear(&mvif->link_info[link_id].cntdwn);
+ 		mt7996_vif_quiet_link_clear(phy->dev, vif, link_id);
++#ifndef MT7996_BACKPORTS_6_18
+ 		if (vif->type == NL80211_IFTYPE_AP)
+ 			mt7996_mcu_beacon_reconf_stop(phy->dev, vif, link_id,
+ 						      true);
++#endif
+ 
+ 		if (vif->type == NL80211_IFTYPE_AP && ieee80211_vif_is_mld(vif)) {
+ 			mt7996_mcu_mld_reconf_stop_link(phy->dev, vif,
+@@ -961,6 +965,7 @@
+ 	vif->offload_flags |= IEEE80211_OFFLOAD_ENCAP_4ADDR;
+ 	mvif->mt76.deflink_id = IEEE80211_LINK_UNSPECIFIED;
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ 	/* a hardware restart adds the interface again without a remove */
+ 	if (mvif->reconf_dev) {
+ 		mt7996_mcu_beacon_reconf_reset(dev, vif);
+@@ -980,6 +985,7 @@
+ 
+ 	/* the firmware of a hardware restart lost the mapping */
+ 	mt7996_mcu_mld_adv_ttlm_reset(dev, vif);
++#endif
+ 
+ out:
+ 	mutex_unlock(&dev->mt76.mutex);
+@@ -1022,11 +1028,13 @@
+ 	struct mt7996_radio_data rdata = {};
+ 	int i;
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ 	hrtimer_cancel(&mvif->reconf_timer);
+ 	hrtimer_cancel(&mvif->reconf_start_timer);
+ 	hrtimer_cancel(&mvif->attlm_end_timer);
+ 	hrtimer_cancel(&mvif->attlm_cntdwn_timer);
+ 	mt7996_mcu_mld_attlm_cntdwn_reset(dev, mvif, U16_MAX);
++#endif
+ 
+ 	mutex_lock(&dev->mt76.mutex);
+ 	mt7996_vif_links_destroy(dev, vif, mvif->mt76.valid_links, NULL);
+@@ -1586,7 +1594,9 @@
+ mt7996_link_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			 struct ieee80211_bss_conf *info, u64 changed)
+ {
++#ifndef MT7996_BACKPORTS_6_18
+ 	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
++#endif
+ 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+ 	struct mt7996_vif_link *link;
+ 	struct mt7996_phy *phy;
+@@ -1669,6 +1679,7 @@
+ 		mt7996_mcu_set_txpower_sku(phy);
+ 	}
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ 	if (changed & BSS_CHANGED_TX_BLOCKED) {
+ 		if (info->tx_blocked)
+ 			mvif->tx_blocked_links |= BIT(info->link_id);
+@@ -1677,6 +1688,7 @@
+ 
+ 		mt7996_vif_quiet_update(dev, vif);
+ 	}
++#endif
+ 
+ out:
+ 	mutex_unlock(&dev->mt76.mutex);
+@@ -2024,6 +2036,7 @@
+ 	return 0;
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ #define MT7996_EPCS_AIFSN_MIN	2
+ 
+ static void
+@@ -2174,6 +2187,7 @@
+ 	mt7996_mcu_set_epcs(dev, msta_link->wcid.idx, slot, true,
+ 			    &dev->epcs_slot[slot].set);
+ }
++#endif
+ 
+ void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
+ 				struct ieee80211_sta *sta,
+@@ -2186,11 +2200,13 @@
+ 	if (!msta_link)
+ 		return;
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ 	/* mac80211 disables EPCS first, and the firmware keeps the priority
+ 	 * of a wcid that leaves with it
+ 	 */
+ 	if (WARN_ON_ONCE(msta_link->epcs))
+ 		mt7996_sta_epcs_disable(dev, msta, msta_link);
++#endif
+ 
+ 	if (flush) {
+ 		rcu_assign_pointer(msta->link[link_id], NULL);
+@@ -2374,6 +2390,7 @@
+ 	return err;
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ static struct mt7996_scs_stream *
+ mt7996_sta_scs_find(struct mt7996_sta *msta, u8 id)
+ {
+@@ -2548,6 +2565,7 @@
+ 		mt7996_scs_stream_free(dev, stream);
+ 	}
+ }
++#endif
+ 
+ static int
+ mt7996_mac_sta_link_connect(struct mt7996_dev *dev,
+@@ -2997,7 +3015,9 @@
+ 		break;
+ 	case MT76_STA_EVENT_AUTHORIZE:
+ 		msta->conn_state = CONN_STATE_PORT_SECURE;
++#ifndef MT7996_BACKPORTS_6_18
+ 		mt7996_sta_scs_sync(dev, sta);
++#endif
+ 		break;
+ 	case MT76_STA_EVENT_DISASSOC:
+ 		msta->conn_state = CONN_STATE_DISCONNECT;
+@@ -3339,8 +3359,10 @@
+ 	}
+ 
+ out:
++#ifndef MT7996_BACKPORTS_6_18
+ 	mt7996_sta_scs_sync(dev, sta);
+ 	mt7996_sta_epcs_sync(dev, (struct mt7996_sta *)sta->drv_priv);
++#endif
+ 	mutex_unlock(&dev->mt76.mutex);
+ 
+ 	return ret;
+@@ -3369,7 +3391,9 @@
+ 	mt7996_mac_sta_rec_teardown(dev, vif, sta);
+ 	for (i = 0; i < ARRAY_SIZE(msta->link); i++)
+ 		mt7996_mac_sta_remove_link(dev, sta, i, true);
++#ifndef MT7996_BACKPORTS_6_18
+ 	mt7996_sta_scs_free(dev, msta);
++#endif
+ 	mutex_unlock(&dev->mt76.mutex);
+ }
+ 
+@@ -3437,7 +3461,9 @@
+ 
+ 		mutex_lock(&dev->mt76.mutex);
+ 		msta->conn_state = CONN_STATE_CONNECT;
++#ifndef MT7996_BACKPORTS_6_18
+ 		mt7996_sta_scs_sync(dev, sta);
++#endif
+ 		mutex_unlock(&dev->mt76.mutex);
+ 
+ 		return 0;
+@@ -3859,6 +3885,7 @@
+ 	return ret;
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ static u64
+ mt7996_get_link_tsf(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 		    unsigned int link_id)
+@@ -3875,6 +3902,7 @@
+ 
+ 	return ret;
+ }
++#endif
+ 
+ static void
+ mt7996_tsf_load(struct mt7996_dev *dev, u8 band, u16 n, u64 val, u32 mode)
+@@ -4215,6 +4243,7 @@
+ 	return 0;
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ static void mt7996_sta_set_airtime_weight(struct ieee80211_hw *hw,
+ 					  struct ieee80211_vif *vif,
+ 					  struct ieee80211_sta *sta, u16 weight)
+@@ -4246,6 +4275,7 @@
+ 
+ 	mutex_unlock(&dev->mt76.mutex);
+ }
++#endif
+ 
+ static void mt7996_sta_set_4addr(struct ieee80211_hw *hw,
+ 				 struct ieee80211_vif *vif,
+@@ -4286,6 +4316,7 @@
+ 	mutex_unlock(&dev->mt76.mutex);
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ static u16 mt7996_sta_scs_update(struct mt7996_dev *dev,
+ 				 struct ieee80211_sta *sta,
+ 				 const struct cfg80211_scs_desc *desc)
+@@ -4396,6 +4427,7 @@
+ 
+ 	return 0;
+ }
++#endif
+ 
+ static void mt7996_sta_set_decap_offload(struct ieee80211_hw *hw,
+ 					 struct ieee80211_vif *vif,
+@@ -4766,6 +4798,7 @@
+ 	return &dev->mt76.mmio.wed;
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ struct mt7996_flow_wcid {
+ 	struct mtk_wed_device *wed;
+ 	u16 idx;
+@@ -4900,6 +4933,7 @@
+ 
+ 	return ret;
+ }
++#endif
+ 
+ static int
+ mt7996_net_fill_forward_path(struct ieee80211_hw *hw,
+@@ -5012,6 +5046,7 @@
+ 		mt76_abort_roc(phy);
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ static bool
+ mt7996_can_start_ap_removal(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			    u16 links)
+@@ -5036,6 +5071,7 @@
+ 
+ 	return true;
+ }
++#endif
+ 
+ static int
+ mt7996_change_vif_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -5055,7 +5091,9 @@
+ 
+ 	mutex_lock(&dev->mt76.mutex);
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ 	mt7996_mcu_beacon_reconf_gone(dev, vif, old_links & ~new_links);
++#endif
+ 
+ 	if (!old_links) {
+ 		int idx;
+@@ -5110,8 +5148,10 @@
+ 		ieee80211_queue_delayed_work(hw, &phy->mt76->mac_work,
+ 					     MT7996_WATCHDOG_TIME);
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ 	if (reconfig_type == IEEE80211_RECONFIG_TYPE_RESTART)
+ 		queue_work(system_highpri_wq, &dev->reconf_work);
++#endif
+ }
+ 
+ static int
+@@ -5129,6 +5169,7 @@
+ 	return ret;
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ static int
+ mt7996_adv_ttlm_request(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			struct cfg80211_adv_ttlm_params *params)
+@@ -5231,6 +5272,7 @@
+ 
+ 	return ret;
+ }
++#endif
+ 
+ const struct ieee80211_ops mt7996_ops = {
+ 	.add_chanctx = mt76_add_chanctx,
+@@ -5271,7 +5313,6 @@
+ 	.get_et_stats = mt7996_get_et_stats,
+ 	.get_et_strings = mt7996_get_et_strings,
+ 	.get_tsf = mt7996_get_tsf,
+-	.get_link_tsf = mt7996_get_link_tsf,
+ 	.set_tsf = mt7996_set_tsf,
+ 	.offset_tsf = mt7996_offset_tsf,
+ 	.get_survey = mt76_get_survey,
+@@ -5282,34 +5323,37 @@
+ 	.sta_statistics = mt7996_sta_statistics,
+ 	.link_sta_statistics = mt7996_link_sta_statistics,
+ 	.sta_set_4addr = mt7996_sta_set_4addr,
+-	.sta_set_scs = mt7996_sta_set_scs,
+ 	.sta_set_decap_offload = mt7996_sta_set_decap_offload,
+-	.sta_set_airtime_weight = mt7996_sta_set_airtime_weight,
+ 	.add_twt_setup = mt7996_mac_add_twt_setup,
+ 	.twt_teardown_request = mt7996_twt_teardown_request,
+-	.add_btwt = mt7996_mac_add_btwt,
+-	.del_btwt = mt7996_mac_del_btwt,
+-	.btwt_sta_add = mt7996_mac_btwt_sta_add,
+-	.btwt_sta_remove = mt7996_mac_btwt_sta_remove,
+ #ifdef CONFIG_MAC80211_DEBUGFS
+ 	.sta_add_debugfs = mt7996_sta_add_debugfs,
+ 	.link_sta_add_debugfs = mt7996_link_sta_add_debugfs,
+ #endif
+ 	.set_radar_background = mt7996_set_radar_background,
+ 	.net_fill_forward_path = mt7996_net_fill_forward_path,
+-	.flow_offload_flush = mt7996_flow_offload_flush,
+-	.flow_offload_stats = mt7996_flow_offload_stats,
+ #if defined(CONFIG_NET_MEDIATEK_SOC_WED) || defined(CONFIG_MT7996_NPU)
+ 	.net_setup_tc = mt7996_net_setup_tc,
+ #endif
+-	.can_start_ap_removal = mt7996_can_start_ap_removal,
+ 	.change_vif_links = mt7996_change_vif_links,
+ 	.change_sta_links = mt7996_mac_sta_change_links,
+ 	.reconfig_complete = mt7996_reconfig_complete,
+ 	.set_eml_op_mode = mt7996_set_eml_op_mode,
++	.can_neg_ttlm = mt76_can_neg_ttlm,
++#ifndef MT7996_BACKPORTS_6_18
++	.get_link_tsf = mt7996_get_link_tsf,
++	.sta_set_scs = mt7996_sta_set_scs,
++	.sta_set_airtime_weight = mt7996_sta_set_airtime_weight,
++	.add_btwt = mt7996_mac_add_btwt,
++	.del_btwt = mt7996_mac_del_btwt,
++	.btwt_sta_add = mt7996_mac_btwt_sta_add,
++	.btwt_sta_remove = mt7996_mac_btwt_sta_remove,
++	.flow_offload_flush = mt7996_flow_offload_flush,
++	.flow_offload_stats = mt7996_flow_offload_stats,
++	.can_start_ap_removal = mt7996_can_start_ap_removal,
+ 	.adv_ttlm_request = mt7996_adv_ttlm_request,
+ 	.adv_ttlm_cancel = mt7996_adv_ttlm_cancel,
+ 	.set_sta_ttlm = mt7996_set_sta_ttlm,
+-	.can_neg_ttlm = mt76_can_neg_ttlm,
+ 	.sta_set_epcs = mt7996_sta_set_epcs,
++#endif
+ };
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -483,6 +483,36 @@
+ 				 sizeof(req), false);
+ }
+ 
++/* Match the default RFC 8325 mapping of cfg80211_classify8021d()
++ * in backports 6.18. The firmware table is indexed by 6-bit DSCP.
++ */
++static u8 mt7996_dscp_to_up(u8 dscp)
++{
++	switch (dscp) {
++	case 10:
++	case 12:
++	case 14:
++	case 16:
++		return 0;
++	case 18:
++	case 20:
++	case 22:
++		return 3;
++	case 24:
++	case 26:
++	case 28:
++	case 30:
++		return 4;
++	case 44:
++	case 46:
++		return 6;
++	case 48:
++		return 7;
++	default:
++		return dscp >> 3;
++	}
++}
++
+ int mt7996_mcu_set_qos_map(struct mt7996_dev *dev, struct mt76_vif_link *mlink)
+ {
+ 	struct {
+@@ -509,7 +539,7 @@
+ 
+ 	/* SDO takes the TID of an 802.3 frame from this table */
+ 	for (i = 0; i < ARRAY_SIZE(req.data.up); i++)
+-		req.data.up[i] = cfg80211_dscp_to_up(i, NULL);
++		req.data.up[i] = mt7996_dscp_to_up(i);
+ 
+ 	if (mt7996_has_wa(dev))
+ 		return mt76_mcu_send_msg(&dev->mt76, MCU_WA_EXT_CMD(SET_QOS_MAP),
+@@ -1352,6 +1382,7 @@
+ 	}
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ struct mt7996_crit_update_data {
+ 	struct mt7996_dev *dev;
+ 	u8 bss_idx;
+@@ -1529,6 +1560,7 @@
+ 
+ 	return HRTIMER_NORESTART;
+ }
++#endif
+ 
+ /* the links on which the firmware pauses the MLD stations with reason 10 */
+ static u16
+@@ -1545,6 +1577,7 @@
+ 	return links;
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ static void mt7996_mcu_mld_attlm_stop_end(struct mt7996_vif *mvif)
+ {
+ 	u16 hold = mvif->attlm_stop_links & mvif->attlm_cntdwn_links;
+@@ -2252,6 +2285,7 @@
+ 		len -= tlv_len;
+ 	}
+ }
++#endif
+ 
+ static void
+ mt7996_mcu_uni_rx_unsolicited_event(struct mt7996_dev *dev, struct sk_buff *skb)
+@@ -2277,12 +2311,14 @@
+ 	case MCU_UNI_EVENT_PS_SYNC:
+ 		mt7996_mcu_rx_ps_sync(dev, skb);
+ 		break;
++#ifndef MT7996_BACKPORTS_6_18
+ 	case MCU_UNI_EVENT_BSS_INFO:
+ 		mt7996_mcu_rx_bss_event(dev, skb);
+ 		break;
+ 	case MCU_UNI_EVENT_MLD:
+ 		mt7996_mcu_rx_mld_event(dev, skb);
+ 		break;
++#endif
+ 	case MCU_UNI_EVENT_THERMAL:
+ 		mt7996_mcu_rx_thermal_notify(dev, skb);
+ 		break;
+@@ -2731,6 +2767,7 @@
+ 						&data);
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ struct mt7996_mbssid_nontx_data {
+ 	struct ieee80211_bss_conf *tx_conf;
+ 	bool found;
+@@ -2769,6 +2806,7 @@
+ 
+ 	return data.found;
+ }
++#endif
+ 
+ int mt7996_mcu_add_bss_info(struct mt7996_phy *phy, struct ieee80211_vif *vif,
+ 			    struct ieee80211_bss_conf *link_conf,
+@@ -4482,6 +4520,7 @@
+ 				 sizeof(req), true);
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ /* The firmware reads the Service Start Time LinkID as the band of the
+  * link whose wcid takes the SCS record, and counts the Service Start Time
+  * in the TSF of the link of the record. A stream on another link than the
+@@ -4577,6 +4616,7 @@
+ 	return mt76_mcu_send_msg(&dev->mt76, MCU_WMWA_UNI_CMD(MURU), &req,
+ 				 sizeof(req), true);
+ }
++#endif
+ 
+ int mt7996_mcu_sta_init_vow(struct mt7996_dev *dev, struct mt76_vif_link *mvif,
+ 			    struct mt76_wcid *wcid, u16 weight)
+@@ -4629,6 +4669,7 @@
+ 				     true);
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ static u64 mt7996_tsf_to_boottime(u64 tsf, u64 ref_tsf, u64 ref_boottime)
+ {
+ 	return ref_boottime + (s64)(tsf - ref_tsf) * NSEC_PER_USEC;
+@@ -4944,6 +4985,7 @@
+ 	mvif->attlm_mbss_restart = 0;
+ 	spin_unlock_bh(&dev->mt76.lock);
+ }
++#endif
+ 
+ int mt7996_mcu_mld_link_oper(struct mt7996_dev *dev,
+ 			     struct ieee80211_bss_conf *link_conf,
+@@ -5775,36 +5817,42 @@
+ 	return true;
+ }
+ 
++static void
++mt7996_mcu_beacon_cntdwn_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
++{
++	struct ieee80211_hw *hw = priv;
++	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
++	unsigned long valid_links = vif->valid_links ?: BIT(0);
++	unsigned int link_id;
++
++	for_each_set_bit(link_id, &valid_links,
++			 IEEE80211_MLD_MAX_NUM_LINKS) {
++		struct mt76_cntdwn *cd = &mvif->link_info[link_id].cntdwn;
++		struct ieee80211_bss_conf *link_conf;
++
++		if (!cd->wait)
++			continue;
++
++		cd->wait = false;
++		link_conf = link_conf_dereference_protected(vif,
++							    link_id);
++		if (link_conf)
++			mt7996_mcu_add_beacon(hw, vif, link_conf,
++					      link_conf->enable_beacon);
++	}
++}
++
+ void mt7996_mcu_beacon_cntdwn_work(struct work_struct *work)
+ {
+ 	struct mt7996_dev *dev = container_of(work, struct mt7996_dev,
+ 					      cntdwn_work);
+ 	struct ieee80211_hw *hw = mt76_hw(dev);
+-	struct ieee80211_vif *vif;
+ 
+ 	wiphy_lock(hw->wiphy);
+ 	mutex_lock(&dev->mt76.mutex);
+-	for_each_active_interface(vif, hw) {
+-		struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+-		unsigned long valid_links = vif->valid_links ?: BIT(0);
+-		unsigned int link_id;
+-
+-		for_each_set_bit(link_id, &valid_links,
+-				 IEEE80211_MLD_MAX_NUM_LINKS) {
+-			struct mt76_cntdwn *cd = &mvif->link_info[link_id].cntdwn;
+-			struct ieee80211_bss_conf *link_conf;
+-
+-			if (!cd->wait)
+-				continue;
+-
+-			cd->wait = false;
+-			link_conf = link_conf_dereference_protected(vif,
+-								    link_id);
+-			if (link_conf)
+-				mt7996_mcu_add_beacon(hw, vif, link_conf,
+-						      link_conf->enable_beacon);
+-		}
+-	}
++	/* The MCU upload sleeps. Use the non-atomic iterator as in mt7915. */
++	ieee80211_iterate_active_interfaces(hw, IEEE80211_IFACE_ITER_NORMAL,
++					    mt7996_mcu_beacon_cntdwn_iter, hw);
+ 	mutex_unlock(&dev->mt76.mutex);
+ 	wiphy_unlock(hw->wiphy);
+ }
+@@ -5819,6 +5867,7 @@
+ 	return HRTIMER_NORESTART;
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ /* the firmware counts the Expected Duration field down once the mapping is
+  * established, which is when the Mapping Switch Time field leaves the element
+  */
+@@ -5841,6 +5890,7 @@
+ 
+ 	return NULL;
+ }
++#endif
+ 
+ static void
+ mt7996_mcu_beacon_mbss_walk(struct sk_buff *skb,
+@@ -5914,6 +5964,7 @@
+ 				    mbss);
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ struct mt7996_bcn_crit_update {
+ 	u8 n;
+ 	struct {
+@@ -7637,6 +7688,7 @@
+ 				      sizeof(*cut) + cut->datalen);
+ 	}
+ }
++#endif
+ 
+ static void
+ mt7996_mcu_beacon_cont(struct mt7996_dev *dev,
+@@ -7677,23 +7729,30 @@
+ mt7996_mcu_beacon_upload(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			 struct ieee80211_bss_conf *link_conf,
+ 			 struct mt7996_vif_link *link,
++#ifdef MT7996_BACKPORTS_6_18
++			 bool enabled)
++#else
+ 			 struct mt7996_bcn_crit_update *cu, bool enabled,
+ 			 u16 strip_links)
++#endif
+ {
+ 	struct mt76_phy *mphy = mt76_vif_link_phy(&link->mt76);
+ 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+ 	struct mt76_vif_link *mlink = &link->mt76;
+-	struct mt7996_mcu_partner_csa pcsa = {};
+-	struct mt7996_mcu_ml_reconf reconf = {};
+ 	struct ieee80211_mutable_offsets offs;
+ 	struct ieee80211_tx_info *info;
+-	struct sk_buff *again = NULL;
+ 	struct sk_buff *skb, *rskb;
+ 	struct tlv *tlv;
+ 	struct bss_bcn_content_tlv *bcn;
+-	bool cntdwn = false, ambiguous;
+ 	int len, extra_len = 0, ret, cnt;
+-	u64 upload_tsf = 0, now = ktime_get_boottime_ns();
++	bool cntdwn = false;
++	u64 now = ktime_get_boottime_ns();
++#ifndef MT7996_BACKPORTS_6_18
++	struct mt7996_mcu_partner_csa pcsa = {};
++	struct mt7996_mcu_ml_reconf reconf = {};
++	struct sk_buff *again = NULL;
++	bool ambiguous;
++	u64 upload_tsf = 0;
+ 	unsigned int reconf_len;
+ 	u16 started = 0;
+ 	u32 phase, bi_us;
+@@ -7701,6 +7760,7 @@
+ 	memset(cu, 0, sizeof(*cu));
+ 	cu->n = 1;
+ 	cu->bss[0].link = link;
++#endif
+ 
+ 	/* a later CSA needs a new template, also after a failed upload */
+ 	if (!link_conf->csa_active)
+@@ -7732,8 +7792,10 @@
+ 			return -EINVAL;
+ 		}
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ 		if (strip_links)
+ 			mt7996_mcu_beacon_reconf_strip(skb, &offs, strip_links);
++#endif
+ 
+ 		extra_len = skb->len;
+ 	}
+@@ -7760,6 +7822,7 @@
+ 		mt7996_mcu_beacon_mbss(rskb, skb, bcn, &offs);
+ 	mt7996_mcu_beacon_cntdwn(rskb, skb, &offs, link_conf->csa_active, cnt);
+ 	cntdwn = !!offs.cntdwn_counter_offs[0];
++#ifndef MT7996_BACKPORTS_6_18
+ 	mt7996_mcu_beacon_crit_update(dev, skb, vif, link_conf, &offs, cu);
+ 	mt7996_mcu_beacon_partner_csa(dev, rskb, skb,
+ 				      (u8 *)bcn + sizeof(*bcn) + MT_TXD_SIZE,
+@@ -7824,7 +7887,19 @@
+ 		if (again)
+ 			skb_trim(again, reconf_len);
+ 	}
++#endif
+ out:
++#ifdef MT7996_BACKPORTS_6_18
++	dev_kfree_skb(skb);
++	ret = mt76_mcu_skb_send_msg(&dev->mt76, rskb,
++				    MCU_WMWA_UNI_CMD(BSS_INFO_UPDATE) |
++				    MT7996_MCU_CMD_BCN_TEMPLATE, true);
++	if (ret)
++		dev_warn_ratelimited(dev->mt76.dev,
++				     "beacon upload of link %u (bss_idx %u) failed: %d\n",
++				     link->msta_link.wcid.link_id,
++				     link->mt76.idx, ret);
++#else
+ 	/* stored offsets move with the TIM length of the next template */
+ 	if (enabled)
+ 		mt7996_mcu_beacon_attlm_nontx(dev, link_conf, skb, &offs,
+@@ -7856,6 +7931,7 @@
+ 	dev_kfree_skb(again);
+ 	if (!enabled)
+ 		mt7996_mcu_beacon_crit_update_stop(dev, link_conf, link);
++#endif
+ 	link->csa_bcn_uploaded = !ret && enabled && link_conf->csa_active;
+ 	if (!ret)
+ 		link->bcn_cntdwn = cntdwn;
+@@ -7863,6 +7939,9 @@
+ 		link->bcn_enabled = enabled;
+ 		mt7996_mcu_beacon_inband_discov(dev, link_conf, link);
+ 	}
++#ifdef MT7996_BACKPORTS_6_18
++	return ret;
++#else
+ 	if (ret && started &&
+ 	    mt7996_mcu_beacon_reconf_retry(dev, vif, link_conf->link_id,
+ 					   started))
+@@ -7883,8 +7962,10 @@
+ 	 */
+ 	return mt7996_mcu_beacon_upload(hw, vif, link_conf, link, cu, enabled,
+ 					strip_links);
+-}
+-
++#endif
++}
++
++#ifndef MT7996_BACKPORTS_6_18
+ static int
+ __mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			struct ieee80211_bss_conf *link_conf,
+@@ -7958,15 +8039,18 @@
+ 	mt7996_mcu_mld_attlm_cntdwn_arm(mvif);
+ 	spin_unlock_bh(&dev->mt76.lock);
+ }
++#endif
+ 
+ int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			  struct ieee80211_bss_conf *link_conf, bool enabled)
+ {
+-	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+ 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+ 	struct mt7996_vif_link *link = mt7996_vif_conf_link(dev, vif, link_conf);
++#ifndef MT7996_BACKPORTS_6_18
++	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+ 	u16 stopped, attlm_stopped;
+ 	struct mt76_phy *mphy;
++#endif
+ 
+ 	if (link_conf->nontransmitted)
+ 		return 0;
+@@ -7974,6 +8058,9 @@
+ 	if (!link)
+ 		return -EINVAL;
+ 
++#ifdef MT7996_BACKPORTS_6_18
++	return mt7996_mcu_beacon_upload(hw, vif, link_conf, link, enabled);
++#else
+ 	if (enabled)
+ 		mt7996_mcu_beacon_cntdwn_record(hw, vif, link_conf);
+ 
+@@ -7992,6 +8079,7 @@
+ 		return 0;
+ 
+ 	return __mt7996_mcu_add_beacon(hw, vif, link_conf, link, true, stopped);
++#endif
+ }
+ 
+ struct mt7996_inband_iter_data {
+@@ -10158,6 +10246,7 @@
+ 				 &req, sizeof(req), true);
+ }
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ int mt7996_mcu_btwt_update(struct mt7996_dev *dev, struct mt7996_btwt *btwt,
+ 			   int cmd, u8 dl_tids, u8 ul_tids)
+ {
+@@ -10280,6 +10369,7 @@
+ 	return mt7996_mcu_epcs_ctrl(dev, UNI_EPCS_CTRL_GET_STA, wcid, 0,
+ 				    false, NULL, sta);
+ }
++#endif
+ 
+ int mt7996_mcu_set_bssid_mapping_addr(struct mt76_dev *dev, u8 band_idx)
+ {
+--- a/mt7996/mmio.c
++++ b/mt7996/mmio.c
+@@ -645,7 +645,6 @@
+ 	wed->wlan.release_rx_buf = mt76_wed_release_rx_buf;
+ 	wed->wlan.offload_enable = mt76_wed_offload_enable;
+ 	wed->wlan.offload_disable = mt76_wed_offload_disable;
+-	wed->wlan.flow_prio = mt76_wed_flow_prio;
+ 	if (!hif2) {
+ 		wed->wlan.reset = mt7996_mmio_wed_reset;
+ 		wed->wlan.reset_complete = mt76_wed_reset_complete;
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -377,6 +377,7 @@
+ 	u8 qos_char[MT7996_SCS_QOS_CHAR_LEN];
+ };
+ 
++#ifndef MT7996_BACKPORTS_6_18
+ static inline u8
+ mt7996_qos_char_tid(const struct ieee80211_qos_char_elem *qc)
+ {
+@@ -399,6 +400,7 @@
+ 
+ 	return offset;
+ }
++#endif
+ 
+ enum mt7996_sta_flags {
+ 	MT7996_STA_FLAG_DISCONNECT_QUEUED,
+@@ -1090,8 +1092,10 @@
+ 			       struct mt7996_vif_link *link,
+ 			       struct mt7996_twt_flow *flow,
+ 			       int cmd);
++#ifndef MT7996_BACKPORTS_6_18
+ int mt7996_mcu_btwt_update(struct mt7996_dev *dev, struct mt7996_btwt *btwt,
+ 			   int cmd, u8 dl_tids, u8 ul_tids);
++#endif
+ int mt7996_mcu_add_dev_info(struct mt7996_phy *phy, struct ieee80211_vif *vif,
+ 			    struct ieee80211_bss_conf *link_conf,
+ 			    struct mt76_vif_link *mlink, bool enable);
+@@ -1144,6 +1148,7 @@
+ 				struct cfg80211_he_bss_color *he_bss_color);
+ int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			  struct ieee80211_bss_conf *link_conf, bool enabled);
++#ifndef MT7996_BACKPORTS_6_18
+ void mt7996_mcu_crit_update_clear(struct mt7996_dev *dev,
+ 				  struct mt7996_vif_link *link);
+ void mt7996_mcu_beacon_reconf_stop(struct mt7996_dev *dev,
+@@ -1154,6 +1159,7 @@
+ void mt7996_mcu_beacon_reconf_gone(struct mt7996_dev *dev,
+ 				   struct ieee80211_vif *vif, u16 links);
+ bool mt7996_mcu_mld_reconf_countable(const struct ieee80211_bss_conf *link_conf);
++#endif
+ int mt7996_mcu_beacon_inband_discov(struct mt7996_dev *dev,
+ 				    struct ieee80211_bss_conf *link_conf,
+ 				    struct mt7996_vif_link *link);
+@@ -1172,6 +1178,7 @@
+ 				   void *data, u16 version);
+ int mt7996_mcu_set_fixed_field(struct mt7996_dev *dev, struct mt7996_sta *msta,
+ 			       void *data, u8 link_id, u32 field);
++#ifndef MT7996_BACKPORTS_6_18
+ int mt7996_mcu_set_scs(struct mt7996_dev *dev,
+ 		       struct mt7996_sta_link *msta_link,
+ 		       const struct mt7996_scs_stream *stream, bool del);
+@@ -1179,6 +1186,7 @@
+ 			bool enable, const struct mt7996_epcs_set *set);
+ int mt7996_mcu_get_epcs(struct mt7996_dev *dev, u16 wcid,
+ 			struct mt7996_mcu_epcs_sta *sta);
++#endif
+ int mt7996_mcu_set_eeprom(struct mt7996_dev *dev);
+ int mt7996_mcu_get_eeprom(struct mt7996_dev *dev, u32 offset, u8 *buf, u32 buf_len,
+ 			  enum mt7996_eeprom_mode mode);
+@@ -1239,19 +1247,24 @@
+ int mt7996_mcu_mld_reconf_stop_link(struct mt7996_dev *dev,
+ 				    struct ieee80211_vif *vif,
+ 				    u16 removed_links);
++#ifndef MT7996_BACKPORTS_6_18
+ void mt7996_mcu_mld_reconf_work(struct work_struct *work);
+ void mt7996_mcu_mld_attlm_work(struct work_struct *work);
++#endif
+ void mt7996_mcu_beacon_cntdwn_work(struct work_struct *work);
+ enum hrtimer_restart mt7996_mcu_beacon_cntdwn_timer(struct hrtimer *timer);
++#ifndef MT7996_BACKPORTS_6_18
+ enum hrtimer_restart mt7996_mcu_mld_attlm_end(struct hrtimer *timer);
+ enum hrtimer_restart mt7996_mcu_mld_attlm_cntdwn_end(struct hrtimer *timer);
+ void mt7996_mcu_mld_attlm_cntdwn_reset(struct mt7996_dev *dev,
+ 				       struct mt7996_vif *mvif, u16 links);
+ enum hrtimer_restart mt7996_mcu_mld_reconf_tbtt(struct hrtimer *timer);
+ enum hrtimer_restart mt7996_mcu_mld_reconf_window(struct hrtimer *timer);
++#endif
+ int mt7996_mcu_mld_link_oper(struct mt7996_dev *dev,
+ 			     struct ieee80211_bss_conf *link_conf,
+ 			     struct mt7996_vif_link *link, bool add);
++#ifndef MT7996_BACKPORTS_6_18
+ int mt7996_mcu_mld_adv_ttlm(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+ 			    struct cfg80211_adv_ttlm_params *params);
+ void mt7996_mcu_mld_adv_ttlm_cancel(struct mt7996_dev *dev,
+@@ -1260,6 +1273,7 @@
+ 				   struct ieee80211_vif *vif);
+ void mt7996_mcu_mld_adv_ttlm_end(struct mt7996_dev *dev,
+ 				 struct ieee80211_vif *vif, gfp_t gfp);
++#endif
+ 
+ static inline bool mt7996_has_hwrro(struct mt7996_dev *dev)
+ {
+@@ -1370,7 +1384,9 @@
+ void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
+ 				struct ieee80211_sta *sta,
+ 				unsigned int link_id, bool flush);
++#ifndef MT7996_BACKPORTS_6_18
+ void mt7996_sta_scs_free(struct mt7996_dev *dev, struct mt7996_sta *msta);
++#endif
+ u16 mt7996_mac_sta_links(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+ 			 struct ieee80211_sta *sta);
+ void mt7996_sta_tx_links_release(struct mt7996_dev *dev,
+@@ -1379,6 +1395,7 @@
+ void mt7996_mac_add_twt_setup(struct ieee80211_hw *hw,
+ 			      struct ieee80211_sta *sta,
+ 			      struct ieee80211_twt_setup *twt);
++#ifndef MT7996_BACKPORTS_6_18
+ int mt7996_mac_add_btwt(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			struct ieee80211_bss_conf *link_conf,
+ 			struct ieee80211_btwt_sched *sched);
+@@ -1390,6 +1407,7 @@
+ void mt7996_mac_btwt_sta_remove(struct ieee80211_hw *hw,
+ 				struct ieee80211_vif *vif,
+ 				struct ieee80211_link_sta *link_sta, u8 id);
++#endif
+ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
+ 			  enum mt76_txq_id qid, struct mt76_wcid *wcid,
+ 			  struct ieee80211_sta *sta,
