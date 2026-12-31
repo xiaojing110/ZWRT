@@ -1,0 +1,86 @@
+Subject: [PATCH] block: use UTF-8 filenames by default on NTFS3 and VFAT
+
+The direct kernel mount succeeds before /sbin/mount.ntfs gets a chance
+to set iocharset. With Latin-1 kernel defaults even the names returned
+by readdir no longer match files created on another machine.
+
+Select UTF-8 on direct mounts unless the user chose a charset or a VFAT
+name conversion option. Leave other filesystems, helper arguments and
+the on-disk names alone.
+
+--- a/block.c
++++ b/block.c
+@@ -947,6 +947,63 @@
+ 
+ static const char * const ntfs_fs[] = { "ntfs3", "ntfs-3g", "antfs", "ntfs" };
+ 
++/* Check complete option names, including boolean forms such as utf8=0. */
++static bool has_mount_option(const char *opts, const char *name)
++{
++	size_t len = strlen(name);
++
++	while (*opts) {
++		if (!strncmp(opts, name, len) &&
++		    (!opts[len] || opts[len] == '=' || opts[len] == ','))
++			return true;
++
++		opts = strchr(opts, ',');
++		if (!opts)
++			break;
++		opts++;
++	}
++
++	return false;
++}
++
++/* Only change the kernel driver being tried. The same m may be reused
++ * for another NTFS driver or an external helper after ENODEV. */
++static int mount_volume(const char *source, const char *target, const char *fs,
++                        const struct mount *m)
++{
++	const char *opts = (m && m->options) ? m->options : "";
++	unsigned long flags = m ? m->flags : 0;
++	const char *charset = NULL;
++	int ret, saved_errno;
++	char *data;
++
++	if (!strcmp(fs, "ntfs3") && !has_mount_option(opts, "iocharset"))
++		charset = "iocharset=utf8";
++	else if (!strcmp(fs, "vfat") && !has_mount_option(opts, "iocharset") &&
++	         !has_mount_option(opts, "utf8") && !has_mount_option(opts, "uni_xlate"))
++		charset = "utf8";
++
++	if (!charset || !*opts)
++		return mount(source, target, fs, flags, charset ? charset : opts);
++
++	ret = asprintf(&data, "%s,%s", opts, charset);
++	if (ret < 0)
++		return -1;
++
++	/* Linux takes at most one page of mount data, including the NUL. */
++	if (ret >= getpagesize()) {
++		free(data);
++		errno = E2BIG;
++		return -1;
++	}
++
++	ret = mount(source, target, fs, flags, data);
++	saved_errno = errno;
++	free(data);
++	errno = saved_errno;
++	return ret;
++}
++
+ static int handle_mount(const char *source, const char *target,
+                         const char *fstype, struct mount *m)
+ {
+@@ -968,8 +1025,7 @@
+ 	for (i = 0; i < count; i++) {
+ 		const char *fs = filesystems[i];
+ 
+-		err = mount(source, target, fs, m ? m->flags : 0,
+-			    (m && m->options) ? m->options : "");
++		err = mount_volume(source, target, fs, m);
+ 		if (!err || errno != ENODEV)
+ 			break;
+ 	}

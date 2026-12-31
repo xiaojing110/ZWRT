@@ -1,0 +1,45 @@
+From c7552cb3cf21b9791210eb84e4fc12583f839b96 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 28 Sep 2026 20:31:55 +0100
+Subject: [PATCH] block: fix mount option string overflow
+
+The buffer for the option string handed to a mount helper is sized for
+the options and one comma per set flag, but the final sprintf() also
+writes a terminating NUL, which lands one byte past the allocation.
+Where no options are configured that last write does fit, and clearing
+the byte at mount_opts_len - 1 then hits the NUL and leaves a trailing
+comma in the string.
+
+Account for the comma that follows m->options and terminate the string
+where the last comma was written.
+
+Fixes: f027c681e91a ("block: fall back to external mount helper")
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+(cherry picked from commit ccf7160875b7b8ed697c5e1064ad3e89a6051f60)
+---
+ block.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/block.c b/block.c
+index 64fe92b..98d13e2 100644
+--- a/block.c
++++ b/block.c
+@@ -980,7 +980,7 @@ static int handle_mount(const char *source, const char *target,
+ 		if (m) {
+ 			/* Convert mount flags back into string representation,
+ 			   first calculate needed length of string buffer... */
+-			mount_opts_len = 1 + (m->options ? strlen(m->options) : 0);
++			mount_opts_len = 1 + (m->options ? strlen(m->options) + 1 : 0);
+ 
+ 			for (i = 0; i < ARRAY_SIZE(mount_flags); i++)
+ 				if ((mount_flags[i].flag > 0) &&
+@@ -1005,7 +1005,8 @@ static int handle_mount(const char *source, const char *target,
+ 				    (m->flags & (uint32_t)mount_flags[i].flag))
+ 					ptr += sprintf(ptr, "%s,", mount_flags[i].name);
+ 
+-			mount_opts[mount_opts_len - 1] = 0;
++			if (ptr > mount_opts)
++				*(ptr - 1) = 0;
+ 		}
+ 
+ 		/* ... and now finally invoke the external mount program */

@@ -1,6 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # Host tests of zte-pon-tools: sh tests/run_tests.sh [CC]
+# On Linux, test_epon_reset includes the daemon and needs libubus and libubox.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -51,6 +52,15 @@ if [ -r "$npu_uapi_hdr" ]; then
 			break
 		fi
 	done
+	if [ ! -s "$tmp/include/linux/zte_flow_audit.h" ]; then
+		# A fresh tree does not have any kernel headers staged yet.
+		awk '/^--- / { on = 0 }
+			on && /^\+/ { print substr($0, 2) }
+			/^\+\+\+ b\/include\/uapi\/linux\/zte_flow_audit\.h/ { on = 1 }' \
+			"$here"/../../../../target/linux/zte/patches-*/317-netfilter-flowtable-sqm-learn.patch \
+			> "$tmp/include/linux/zte_flow_audit.h"
+		test -s "$tmp/include/linux/zte_flow_audit.h"
+	fi
 fi
 
 host_os="$(uname -s)"
@@ -100,7 +110,7 @@ if [ "$host_os" = "Linux" ]; then
 		-I"$tmp/include" -I"$src" -o "$tmp/test_epon_reset" \
 		"$here/test_epon_reset.c" "$src/uci_cfg.c" "$src/omci_mib.c" \
 		"$src/omci_flow.c" "$src/epon_oam.c" "$src/pon_peers.c" \
-		"$src/fttr_event.c" -lm
+		"$src/fttr_event.c" -lubus -lubox -lm
 	"$tmp/test_epon_reset"
 else
 	repo_root="$(cd "$here/../../../.." && pwd)"
@@ -120,14 +130,22 @@ else
 			-I"$tmp/include" -I"$src" -o "$tmp/test_mgmt_vlan.aarch64" \
 			"$here/test_mgmt_vlan.c" "$src/uci_cfg.c" "$src/omci_mib.c" \
 			"$src/omci_flow.c" -lm
+		for target_usr in "$repo_root"/staging_dir/target-aarch64*_musl/usr; do
+			[ -f "$target_usr/include/libubus.h" ] && break
+		done
+		if [ ! -f "$target_usr/include/libubus.h" ]; then
+			echo "FAIL: stage libubus and libubox for the aarch64 host-test build" >&2
+			exit 1
+		fi
 		STAGING_DIR="$repo_root/staging_dir" "$cross_cc" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g \
 			-Wl,--wrap=ioctl \
 			-DZTE_PON_FTTR_STATE_PATH="\"$tmp/zte-pon-fttr.state\"" \
 			-DZTE_HOTPLUG_DIR="\"$tmp/hotplug.d\"" \
-			-I"$tmp/include" -I"$src" -o "$tmp/test_epon_reset.aarch64" \
+			-I"$tmp/include" -I"$src" -I"$target_usr/include" -L"$target_usr/lib" \
+			-o "$tmp/test_epon_reset.aarch64" \
 			"$here/test_epon_reset.c" "$src/uci_cfg.c" "$src/omci_mib.c" \
 			"$src/omci_flow.c" "$src/epon_oam.c" "$src/pon_peers.c" \
-			"$src/fttr_event.c" -lm
+			"$src/fttr_event.c" -lubus -lubox -lm
 		echo "PASS: cross-compile Linux-only tests (test_olt_reboot, test_mgmt_vlan, test_epon_reset)"
 	else
 		echo "SKIP: Linux-only tests (adjtimex / -Wl,--wrap=ioctl) on $host_os"

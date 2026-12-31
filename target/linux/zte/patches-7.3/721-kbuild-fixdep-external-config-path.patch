@@ -1,0 +1,19 @@
+Subject: [PATCH] kbuild: resolve fixdep config markers in the kernel object tree
+
+External modules are built from the module output directory. Relative
+include/config paths there miss the kernel's marker files, so changing a
+Kconfig symbol can leave objects compiled against an old structure layout.
+For example, toggling CONFIG_MACSEC changes the offset of net_device.lock
+on arm64 while the external driver's .o can remain unchanged.
+
+Use the same objtree as scripts/Makefile.build uses for auto.conf. It is
+"." for the in-tree build and the kernel build directory for external
+modules, including builds with separate output directories.
+
+--- a/scripts/basic/fixdep.c
++++ b/scripts/basic/fixdep.c
+@@ -174,3 +174,3 @@ static void use_config(const char *m, int slen)
+ 	/* Print out a dependency path from a symbol name. */
+-	printf("    $(wildcard include/config/%.*s) \\\n", slen, m);
++	printf("    $(wildcard $(objtree)/include/config/%.*s) \\\n", slen, m);
+ }

@@ -54,9 +54,9 @@
  * Flash layout follows the plain "kernel + shared UBI" scheme used by
  * F7005MV3/G7615 in ZWRT. The FIT starts at the physical start of the
  * OEM kernel1 slot (0x1700000) so the vendor chainloader can still boot it:
- *   0x0000000..0x0170000  u-boot/others/tags/wlan/usercfg/middle  (RO)
- *   0x0170000..0x0270000  kernel  16 MiB  bare FIT
- *   0x0270000..0x10000000 ubi    217 MiB linux,ubi (rootfs + rootfs_data)
+ *   0x00000000..0x01700000  u-boot/others/tags/wlan/usercfg/middle  (RO)
+ *   0x01700000..0x02700000  kernel  16 MiB  bare FIT
+ *   0x02700000..0x10000000  ubi    217 MiB linux,ubi (rootfs + rootfs_data)
  */
 /dts-v1/;
 

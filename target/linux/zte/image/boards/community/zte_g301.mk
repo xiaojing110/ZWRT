@@ -18,7 +18,10 @@ define Device/zte_g301
 	kmod-zte-nnp-wed \
 	zte-nnp-wed-diag \
 	wpad-openssl \
-	zte-wlan-caldata
+	zte-wlan-caldata \
+	kmod-zte-zx279132-fpga \
+	zte-fttrd \
+	luci-app-zte-fttr
   IMAGES := sysupgrade.bin
   SUPPORTED_DEVICES := zte,g301 zte,zxhn-g301
 endef

@@ -37,8 +37,11 @@ var OAF_DB_STAGE_PATH = '/tmp/sqm-npu-oaf.db.upload';
  * /luci-static/resources/zte-sqm-icons is a symlink to that tmpfs dir.
  * The repo/firmware carry zero icon assets; without an icon pack every
  * chip renders as plain text. Sprite/apps.json URLs are cache-busted
- * with the oaf.db CRC/size so replacing oaf.db refreshes immediately. */
-var APP_ICON_MAP = {};
+ * with the oaf.db CRC/size so replacing oaf.db refreshes immediately.
+ * Icon nodes only carry stable CSS classes; the sprite URL, sprite size
+ * and each icon's background-position live in one generated <style> block. */
+var APP_ICON_CLASSES = Object.create(null);
+var APP_ICON_STYLE_EL = null;
 var APP_ICON_SPRITE = '';
 var APP_ICON_COLS = 24;
 var APP_ICON_VER = '';
@@ -48,9 +51,55 @@ var APP_ICON_REQ_SEQ = 0;
 var APP_ICON_FAIL_VER = '';
 var APP_ICON_RETRY_AT = 0;
 
+function appIconHash(str) {
+	var h = 2166136261;
+	for (var i = 0; i < str.length; i++) {
+		h ^= str.charCodeAt(i);
+		h = Math.imul(h, 16777619);
+	}
+	return (h >>> 0).toString(36);
+}
+
+function appIconClassFor(appId, used) {
+	var key = String(appId);
+	var slug = key.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+	if (!slug)
+		slug = 'app';
+	if (slug.length > 32)
+		slug = slug.slice(0, 32);
+	var cls = 'zsqm-appico-' + slug;
+	if (used[cls])
+		cls += '-' + appIconHash(key);
+	var n = 2;
+	while (used[cls])
+		cls = 'zsqm-appico-' + slug + '-' + appIconHash(key) + '-' + (n++);
+	used[cls] = true;
+	return cls;
+}
+
+function syncIconStyleSheet() {
+	if (!APP_ICON_STYLE_EL)
+		return;
+	var keys = Object.keys(APP_ICON_CLASSES);
+	if (!APP_ICON_SPRITE || !keys.length) {
+		APP_ICON_STYLE_EL.textContent = '';
+		return;
+	}
+	var rules = [
+		'.zsqm-appico { background-image:url(\'' + APP_ICON_SPRITE + '\'); background-size:' + (APP_ICON_COLS * 16) + 'px auto; }'
+	];
+	keys.forEach(function(key) {
+		var icon = APP_ICON_CLASSES[key];
+		if (!icon)
+			return;
+		rules.push('.' + icon.cls + ' { background-position:-' + (icon.col * 16) + 'px -' + (icon.row * 16) + 'px; }');
+	});
+	APP_ICON_STYLE_EL.textContent = rules.join('\n');
+}
+
 function resetIconPack() {
 	APP_ICON_REQ_SEQ++;
-	APP_ICON_MAP = {};
+	APP_ICON_CLASSES = Object.create(null);
 	APP_ICON_SPRITE = '';
 	APP_ICON_COLS = 24;
 	APP_ICON_VER = '';
@@ -58,6 +107,7 @@ function resetIconPack() {
 	APP_ICON_LOADING_VER = '';
 	APP_ICON_FAIL_VER = '';
 	APP_ICON_RETRY_AT = 0;
+	syncIconStyleSheet();
 }
 
 function loadIconPack(cfg, onReady) {
@@ -69,12 +119,15 @@ function loadIconPack(cfg, onReady) {
 	var ver = String(Number(cfg.oaf_db_crc) || 0) + '_' +
 		String(Number(cfg.oaf_db_size) || 0) + '_' +
 		String(Number(cfg.oaf_db_icon_bytes) || 0);
-	if (ver === APP_ICON_VER && APP_ICON_SPRITE)
+	if (ver === APP_ICON_VER && APP_ICON_SPRITE) {
+		syncIconStyleSheet();
 		return;
+	}
 	if (APP_ICON_VER && ver !== APP_ICON_VER) {
-		APP_ICON_MAP = {};
+		APP_ICON_CLASSES = Object.create(null);
 		APP_ICON_SPRITE = '';
 		APP_ICON_VER = '';
+		syncIconStyleSheet();
 	}
 	if (APP_ICON_LOADING && APP_ICON_LOADING_VER === ver)
 		return;
@@ -96,18 +149,37 @@ function loadIconPack(cfg, onReady) {
 			if (j && j.apps && typeof j.apps === 'object' && !Array.isArray(j.apps) &&
 			    !/['"()\\\r\n]/.test(spriteUrl)) {
 				var cols = Math.floor(Number(j.cols));
-				APP_ICON_MAP = j.apps;
-				APP_ICON_COLS = (isFinite(cols) && cols >= 1 && cols <= 256) ? cols : 24;
+				var iconCols = (isFinite(cols) && cols >= 1 && cols <= 256) ? cols : 24;
+				var classes = Object.create(null);
+				var used = Object.create(null);
+				Object.keys(j.apps).forEach(function(key) {
+					var pos = j.apps[key];
+					if (!Array.isArray(pos) || pos.length < 2)
+						return;
+					var col = Number(pos[0]);
+					var row = Number(pos[1]);
+					if (!isFinite(col) || !isFinite(row) || col < 0 || row < 0)
+						return;
+					classes[key] = {
+						cls: appIconClassFor(key, used),
+						col: col,
+						row: row
+					};
+				});
+				APP_ICON_CLASSES = classes;
+				APP_ICON_COLS = iconCols;
 				APP_ICON_SPRITE = spriteUrl;
 				APP_ICON_VER = ver;
 				APP_ICON_FAIL_VER = '';
 				APP_ICON_RETRY_AT = 0;
+				syncIconStyleSheet();
 				if (typeof onReady === 'function')
 					onReady();
 			} else {
-				APP_ICON_MAP = {};
+				APP_ICON_CLASSES = Object.create(null);
 				APP_ICON_SPRITE = '';
 				APP_ICON_VER = '';
+				syncIconStyleSheet();
 				APP_ICON_FAIL_VER = ver;
 				APP_ICON_RETRY_AT = Date.now() + 15000;
 			}
@@ -115,9 +187,10 @@ function loadIconPack(cfg, onReady) {
 		.catch(function() {
 			if (reqSeq !== APP_ICON_REQ_SEQ)
 				return;
-			APP_ICON_MAP = {};
+			APP_ICON_CLASSES = Object.create(null);
 			APP_ICON_SPRITE = '';
 			APP_ICON_VER = '';
+			syncIconStyleSheet();
 			APP_ICON_FAIL_VER = ver;
 			APP_ICON_RETRY_AT = Date.now() + 15000;
 		})
@@ -133,21 +206,12 @@ function appIconEl(appId) {
 	if (!appId || !APP_ICON_SPRITE)
 		return null;
 	var key = String(appId);
-	if (!Object.prototype.hasOwnProperty.call(APP_ICON_MAP, key))
+	if (!Object.prototype.hasOwnProperty.call(APP_ICON_CLASSES, key))
 		return null;
-	var pos = APP_ICON_MAP[key];
-	if (!Array.isArray(pos) || pos.length < 2)
+	var icon = APP_ICON_CLASSES[key];
+	if (!icon || !icon.cls)
 		return null;
-	var col = Number(pos[0]);
-	var row = Number(pos[1]);
-	if (!isFinite(col) || !isFinite(row) || col < 0 || row < 0)
-		return null;
-	return E('span', {
-		'class': 'zsqm-appico',
-		'style': 'background-image:url(\'' + APP_ICON_SPRITE + '\');' +
-			'background-size:' + (APP_ICON_COLS * 16) + 'px auto;' +
-			'background-position:-' + (col * 16) + 'px -' + (row * 16) + 'px;'
-	});
+	return E('span', { 'class': 'zsqm-appico ' + icon.cls });
 }
 
 var callUciCommit = rpc.declare({
@@ -5435,6 +5499,9 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 		});
 
 		var styleEl = E('style', {}, STYLESHEET);
+		var iconStyleEl = E('style', { 'class': 'zsqm-appico-style' });
+		APP_ICON_STYLE_EL = iconStyleEl;
+		syncIconStyleSheet();
 		self.dashRoot = E('div', { 'class': 'zsqm-wrap' + (self.isReadOnly() ? ' is-readonly' : '') });
 		self.refreshActiveView();
 
@@ -5939,7 +6006,7 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 			}, [mapNode]);
 			if (typeof requestAnimationFrame === 'function')
 				requestAnimationFrame(function() { self.syncMapVisibility(); });
-			return E('div', {}, [styleEl, self.dashRoot, self.mapWrap]);
+			return E('div', {}, [styleEl, iconStyleEl, self.dashRoot, self.mapWrap]);
 		});
 	},
 

@@ -45,6 +45,7 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 #include "zx279132-xgpon-onu.dtsi"
+#include "zx279132-fttr-olt.dtsi"
 
 / {
 	model = "ZTE ZXHN G301";
@@ -400,4 +401,9 @@
 		function = "gpio";
 		pins = "p4-8", "p4-9", "p4-10", "p4-11";
 	};
+};
+
+/* G301: no board-specific FPGA_RST_N claimed */
+&fpga_olt {
+	/delete-property/ reset-gpios;
 };

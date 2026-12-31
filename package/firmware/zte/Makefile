@@ -12,7 +12,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=nnp-firmware
 PKG_VERSION:=3.4.0
-PKG_RELEASE:=4
+PKG_RELEASE:=5
 PKG_LICENSE:=LicenseRef-ZWRT-NNP-Firmware
 PKG_LICENSE_FILES:=LICENSE.nnp-firmware
 
@@ -46,16 +46,23 @@ endef
 NNP_DIST_DIR:=$(CURDIR)/files/nnp
 PKG_FILE_DEPENDS:=$(NNP_DIST_DIR) $(CURDIR)/LICENSE.nnp-firmware
 
+# The source lists can include probes that are not distributed. Generate
+# chip-local lists from the installed runtime pair and check the release
+# manifest before packaging. Leave the source distribution untouched.
+define InstallNNPChip
+	$(INSTALL_DIR) $(1)/lib/firmware/nnp/$(2)
+	$(INSTALL_DATA) $(NNP_DIST_DIR)/$(2)/nnp.bin $(NNP_DIST_DIR)/$(2)/nnp-eth.bin $(1)/lib/firmware/nnp/$(2)/
+	( cd $(1)/lib/firmware/nnp/$(2) && \
+		$(MKHASH) -n sha256 nnp.bin nnp-eth.bin | sed 's/ /  /' | LC_ALL=C sort > SHA256SUMS && \
+		sed -n 's!  $(2)/!  !p' ../SHA256SUMS | LC_ALL=C sort | cmp - SHA256SUMS )
+endef
+
 define Package/nnp-firmware/install
-	$(INSTALL_DIR) $(1)/lib/firmware/nnp/zx279133 $(1)/lib/firmware/nnp/zx279132
+	$(INSTALL_DIR) $(1)/lib/firmware/nnp
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/LICENSE.nnp-firmware $(1)/lib/firmware/nnp/
 	$(INSTALL_DATA) $(NNP_DIST_DIR)/SHA256SUMS $(1)/lib/firmware/nnp/
-	$(INSTALL_DATA) $(NNP_DIST_DIR)/zx279133/nnp.bin $(1)/lib/firmware/nnp/zx279133/
-	$(INSTALL_DATA) $(NNP_DIST_DIR)/zx279133/nnp-eth.bin $(1)/lib/firmware/nnp/zx279133/
-	$(INSTALL_DATA) $(NNP_DIST_DIR)/zx279133/SHA256SUMS $(1)/lib/firmware/nnp/zx279133/
-	$(INSTALL_DATA) $(NNP_DIST_DIR)/zx279132/nnp.bin $(1)/lib/firmware/nnp/zx279132/
-	$(INSTALL_DATA) $(NNP_DIST_DIR)/zx279132/nnp-eth.bin $(1)/lib/firmware/nnp/zx279132/
-	$(INSTALL_DATA) $(NNP_DIST_DIR)/zx279132/SHA256SUMS $(1)/lib/firmware/nnp/zx279132/
+	$(call InstallNNPChip,$(1),zx279133)
+	$(call InstallNNPChip,$(1),zx279132)
 endef
 
 $(eval $(call BuildPackage,nnp-firmware))

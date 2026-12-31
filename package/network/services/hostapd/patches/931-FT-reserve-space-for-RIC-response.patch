@@ -1,0 +1,31 @@
+From 9031a4208e8a9c9bcae74db90f5362c9e304c14c Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <j@w1.fi>
+Date: Wed, 30 Dec 2026 00:42:41 +0200
+Subject: [PATCH] FT: Reserve room for RIC Response in (Re)Association Response
+ frame
+
+Backport of hostap 9031a4208e8a9c9bcae74db90f5362c9e304c14c for
+CVE-2026-162676. Leave the existing allowance for other response
+elements intact and account for FT resource responses separately.
+
+Signed-off-by: Jouni Malinen <j@w1.fi>
+[context adjusted for the 2025-08-26 snapshot]
+---
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -5303,6 +5303,15 @@ static u16 send_assoc_resp(struct hostapd_data *hapd, struct sta_info *sta,
+ 	}
+ #endif /* CONFIG_IEEE80211BE */
+ 
++#ifdef CONFIG_IEEE80211R_AP
++	/* Each RDIE and TSPEC in the RIC Response is for a request element that
++	 * is at least as long, so the RIC Response cannot be longer than the
++	 * elements in the request. */
++	if (sta && sta->auth_alg == WLAN_AUTH_FT &&
++	    status_code == WLAN_STATUS_SUCCESS)
++		buflen += ies_len;
++#endif /* CONFIG_IEEE80211R_AP */
++
+ 	buf = os_zalloc(buflen);
+ 	if (!buf) {
+ 		res = WLAN_STATUS_UNSPECIFIED_FAILURE;
