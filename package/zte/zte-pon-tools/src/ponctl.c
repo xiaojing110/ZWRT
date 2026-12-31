@@ -903,11 +903,67 @@ static int cmd_l2br(const char *dev_path, bool as_json)
 	return 0;
 }
 
+static bool format_kernel_datapath_json(struct zte_strbuf *sb,
+					const struct zte_pon_diag_snap *snap,
+					bool ready)
+{
+	uint32_t i, cnt = snap->flow_count;
+	bool have_rows = false;
+
+	if (snap->version != ZTE_PON_DIAG_SNAP_VERSION || cnt > ZTE_PON_MAX_FLOWS)
+		return false;
+#ifdef ZTE_PON_DIAG_F_DATAPATH
+	have_rows = (snap->flags & ZTE_PON_DIAG_F_DATAPATH) != 0;
+	if (have_rows)
+		ready = (snap->flags & ZTE_PON_DIAG_F_SERVICE_READY) != 0;
+#endif
+	if (cnt && !have_rows) {
+		/* Older NNP drivers returned a count with a zero-filled array.
+		 * Keep accepting v1 drivers that populated the actual rows. */
+		static const struct zte_pon_diag_flow empty;
+
+		for (i = 0; i < cnt; i++)
+			if (!memcmp(&snap->flows[i], &empty, sizeof(empty)))
+				return false;
+	}
+
+	sb_appendf(sb, "{\"service_ready\":%s,\"source\":\"kernel\",\"count\":%u,\"candidates\":[",
+		   ready ? "true" : "false",
+		   (unsigned int)cnt);
+	for (i = 0; i < cnt; i++) {
+		const struct zte_pon_diag_flow *f = &snap->flows[i];
+		uint16_t compat_vid = (f->uni_vid >= 1U && f->uni_vid <= 4094U) ? f->uni_vid :
+				      ((f->ani_vid >= 1U && f->ani_vid <= 4094U) ? f->ani_vid : 4096U);
+
+		if (i > 0)
+			sb_puts(sb, ",");
+		sb_appendf(sb, "{\"alloc_id\":%u,\"gem_id\":%u,\"tcont\":",
+			   (unsigned int)f->alloc_id, (unsigned int)f->gem_id);
+		if (f->tcont_idx == 0xffU)
+			sb_puts(sb, "null");
+		else
+			sb_appendf(sb, "%u", (unsigned int)f->tcont_idx);
+		sb_appendf(sb,
+			   ",\"vlan_id\":%u,"
+			   "\"uni_vid\":%u,\"ani_vid\":%u,\"vlan_act\":%u,\"vlan_act_str\":",
+			   (unsigned int)compat_vid,
+			   (unsigned int)f->uni_vid,
+			   (unsigned int)f->ani_vid,
+			   (unsigned int)f->vlan_act);
+		sb_put_json_str(sb, l2br_vlan_act_str(f->vlan_act));
+		/* The v1 diagnostic flow does not include a P-bit mask. */
+		sb_appendf(sb, ",\"pbit_mask\":null,\"multicast\":%s,\"aes_enable\":%s}",
+			   f->multicast ? "true" : "false",
+			   f->aes_enable ? "true" : "false");
+	}
+	sb_puts(sb, "]}");
+	return !sb->oom && sb->buf != NULL;
+}
+
 static bool query_kernel_datapath_json(const char *dev_path, struct zte_strbuf *sb)
 {
 	struct zte_pon_info info;
 	struct zte_pon_diag_snap snap;
-	uint32_t i, cnt;
 	int fd;
 
 	fd = open_pon_rdonly(dev_path, &info);
@@ -919,38 +975,7 @@ static bool query_kernel_datapath_json(const char *dev_path, struct zte_strbuf *
 		return false;
 	}
 	close(fd);
-
-	cnt = snap.flow_count;
-	if (cnt > ZTE_PON_MAX_FLOWS)
-		cnt = ZTE_PON_MAX_FLOWS;
-
-	sb_appendf(sb, "{\"service_ready\":%s,\"source\":\"kernel\",\"count\":%u,\"candidates\":[",
-		   info.service_ready ? "true" : "false",
-		   (unsigned int)cnt);
-	for (i = 0; i < cnt; i++) {
-		const struct zte_pon_diag_flow *f = &snap.flows[i];
-		uint16_t compat_vid = (f->uni_vid >= 1U && f->uni_vid <= 4094U) ? f->uni_vid :
-				      ((f->ani_vid >= 1U && f->ani_vid <= 4094U) ? f->ani_vid : 4096U);
-
-		if (i > 0)
-			sb_puts(sb, ",");
-		sb_appendf(sb,
-			   "{\"alloc_id\":%u,\"gem_id\":%u,\"tcont\":%u,\"vlan_id\":%u,"
-			   "\"uni_vid\":%u,\"ani_vid\":%u,\"vlan_act\":%u,\"vlan_act_str\":",
-			   (unsigned int)f->alloc_id,
-			   (unsigned int)f->gem_id,
-			   (unsigned int)f->tcont_idx,
-			   (unsigned int)compat_vid,
-			   (unsigned int)f->uni_vid,
-			   (unsigned int)f->ani_vid,
-			   (unsigned int)f->vlan_act);
-		sb_put_json_str(sb, l2br_vlan_act_str(f->vlan_act));
-		sb_appendf(sb, ",\"pbit_mask\":255,\"multicast\":%s,\"aes_enable\":%s}",
-			   f->multicast ? "true" : "false",
-			   f->aes_enable ? "true" : "false");
-	}
-	sb_puts(sb, "]}");
-	return !sb->oom && sb->buf != NULL;
+	return format_kernel_datapath_json(sb, &snap, info.service_ready);
 }
 
 static int cmd_status_json(const char *dev_path, const char *pon_cfg_path,
@@ -1899,11 +1924,12 @@ static void append_epon_oam_json(struct zte_strbuf *sb,
 	sb_put_json_str(sb, oam->summary);
 }
 
-/* Mask bit of the LOID password in the MEs that have one, else 0 */
-static uint16_t omci_loid_pw_bit(uint16_t class_id)
+/* Mask of attributes whose values should be omitted from shared captures. */
+static uint16_t omci_private_attr_mask(uint16_t class_id)
 {
 	switch (class_id) {
 	case 256U:	return 0x0020U;	/* ONU-G attribute 11 */
+	case 65326U:	return 0x8000U;	/* Opaque FTTR vendor data, attribute 1 */
 	case 65529U:
 	case 65530U:	return 0x2000U;	/* CTC, attribute 3 */
 	default:	return 0U;
@@ -1916,8 +1942,8 @@ static uint16_t pdu_be16(const uint8_t *p)
 }
 
 /*
- * Where the attribute values start in a captured frame that carries the LOID
- * password, len for any other frame. Everything from there on has to go, the
+ * Where the attribute values start in a captured frame that carries private
+ * data, len for any other frame. Everything from there on has to go, the
  * MIC too: with the rest of the frame known, a short password can be found
  * from it.
  */
@@ -1931,20 +1957,22 @@ static size_t pdu_secret_off(const uint8_t *p, size_t len)
 	    p[12] == 0x88U && p[13] == 0x09U && p[17] == 0xfeU &&
 	    p[21] == 0x05U && p[22] == 0x02U && p[25] == 0x01U)
 		return 50U;
-	if (len < 14U)
+	/* A partial Set can contain a value after just ten bytes. */
+	if (len <= 10U)
 		return len;
 
 	ak = (p[2] & 0x20U) != 0U;
 	ext = p[3] == 0x0bU;
 	switch (p[2] & 0x1fU) {
 	case 14U:	/* MIB upload next: the ME is in the contents */
-		if (!ak)
+		if (!ak || len < 14U)
 			return len;
 		if (!ext)
-			return pdu_be16(&p[12]) & omci_loid_pw_bit(pdu_be16(&p[8])) ?
-			       14U : len;
+			return (pdu_be16(&p[12]) &
+				omci_private_attr_mask(pdu_be16(&p[8]))) ? 14U : len;
 		for (size_t o = 10U; o + 8U < len; o += 8U + pdu_be16(&p[o]))
-			if (pdu_be16(&p[o + 6U]) & omci_loid_pw_bit(pdu_be16(&p[o + 2U])))
+			if (pdu_be16(&p[o + 6U]) &
+			    omci_private_attr_mask(pdu_be16(&p[o + 2U])))
 				return o + 8U;
 		return len;
 	case 9U:	/* Get response */
@@ -1963,7 +1991,9 @@ static size_t pdu_secret_off(const uint8_t *p, size_t len)
 	default:
 		return len;
 	}
-	return val_at < len && (pdu_be16(&p[mask_at]) & omci_loid_pw_bit(pdu_be16(&p[4]))) ?
+	if (val_at >= len)
+		return len;
+	return (pdu_be16(&p[mask_at]) & omci_private_attr_mask(pdu_be16(&p[4]))) ?
 	       val_at : len;
 }
 
@@ -3267,7 +3297,7 @@ static void print_usage(void)
 		"  init | reinit [mode]     Initialize or force-reinit PON MAC/SerDes\n"
 		"  laser <on|off> | stop    Enable or shut down BOSA TX laser\n"
 		"  omci-dump [--json|-j] [--redact]  Dump last 32 OMCI / EPON 0x8809 OAM PDUs from /dev/zte-pon\n"
-		"                           (--redact leaves out LOID passwords, for sharing)\n"
+		"                           (--redact hides LOID passwords and ME 65326 attribute 1)\n"
 		"  diag-snap [out.bin]      Dump opaque binary hardware diagnostic snapshot\n"
 		"  ddm [--raw] | i2c        Read BOSA optical DDM telemetry (--raw forces uncalibrated read)\n"
 		"  factory [--refresh]      Read parameter tags TAGH0201 factory identity\n"
@@ -3395,15 +3425,17 @@ int main(int argc, char **argv)
 		return cmd_calibrate_bin(arg1, arg2 ? atoi(arg2) : -1, reinit_flag);
 	if (!strcmp(sub, "datapath") || !strcmp(sub, "gemport")) {
 		struct zte_strbuf dp;
+		bool ok;
 
 		sb_init(&dp, 512);
-		if (query_pond_ipc(sock_path, "DATAPATH\n", &dp) ||
-		    query_kernel_datapath_json(dev_path, &dp))
+		ok = query_pond_ipc(sock_path, "DATAPATH\n", &dp) ||
+		     query_kernel_datapath_json(dev_path, &dp);
+		if (ok)
 			printf("%s\n", dp.buf);
 		else
-			printf("{\"service_ready\":false,\"count\":0,\"candidates\":[]}\n");
+			printf("{\"error\":\"datapath_unavailable\",\"service_ready\":null,\"count\":null,\"candidates\":[]}\n");
 		sb_free(&dp);
-		return 0;
+		return ok ? 0 : 1;
 	}
 	if (!strcmp(sub, "mib") || !strcmp(sub, "mib-dump")) {
 		struct zte_strbuf mb;

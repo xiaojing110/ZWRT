@@ -163,13 +163,6 @@ static bool fsm_parse_uci_line(const char *line, char *t1, size_t s1,
 	return t1[0] != '\0';
 }
 
-static bool fsm_opt_true(const char *s)
-{
-	return s && (strcmp(s, "1") == 0 || strcasecmp(s, "true") == 0 ||
-		     strcasecmp(s, "yes") == 0 || strcasecmp(s, "on") == 0 ||
-		     strcasecmp(s, "enabled") == 0);
-}
-
 static bool fsm_opt_false(const char *s)
 {
 	return s && (strcmp(s, "0") == 0 || strcasecmp(s, "false") == 0 ||
@@ -327,7 +320,7 @@ static bool check_lan_fttr_slave(const char *root_prefix)
 			continue;
 		}
 		if (in_lan && strcmp(t1, "option") == 0 &&
-		    strcmp(t2, "fttr_slave") == 0 && fsm_opt_true(rest)) {
+		    strcmp(t2, "fttr_slave") == 0 && zmesh_uci_opt_true(rest)) {
 			fclose(fp);
 			return true;
 		}
@@ -372,7 +365,7 @@ check_active_wan_default_route(const char *root_prefix, const char *bridge)
 	return false;
 }
 
-static bool is_factory_ssid_prefix(const char *ssid)
+static bool factory_ssid_matches(const char *ssid, bool allow_suffix)
 {
 	static const char *const k_pfx[] = {
 		"ZWRT", "OpenWrt", "ImmortalWrt", "QWRT", "LEDE", "ZMesh", "Xiaomi", "Redmi"
@@ -380,16 +373,21 @@ static bool is_factory_ssid_prefix(const char *ssid)
 	size_t i;
 
 	if (!ssid || !ssid[0])
-		return true;
+		return allow_suffix;
 	for (i = 0U; i < sizeof(k_pfx) / sizeof(k_pfx[0]); ++i) {
 		size_t plen = strlen(k_pfx[i]);
 		if (strncasecmp(ssid, k_pfx[i], plen) == 0) {
 			char next = ssid[plen];
-			if (next == '\0' || next == '-' || next == '_' || next == ' ')
+			if (next == '\0' || (allow_suffix && (next == '-' || next == '_' || next == ' ')))
 				return true;
 		}
 	}
 	return false;
+}
+
+bool zmesh_onboard_default_ssid(const char *ssid)
+{
+	return factory_ssid_matches(ssid, false);
 }
 
 /*
@@ -436,7 +434,7 @@ has_custom_openwrt_wireless(const char *root_prefix, char *reason, size_t rsz)
 			}
 			if (cur_dev >= 0 && strcmp(t1, "option") == 0 &&
 			    strcmp(t2, "disabled") == 0) {
-				devs[cur_dev].disabled = fsm_opt_true(rest);
+				devs[cur_dev].disabled = zmesh_uci_opt_true(rest);
 			}
 		}
 	}
@@ -473,14 +471,14 @@ has_custom_openwrt_wireless(const char *root_prefix, char *reason, size_t rsz)
 								       "normal mode: custom wireless key");
 							return true;
 						}
-						if (ssid[0] != '\0' && !is_factory_ssid_prefix(ssid)) {
+						if (ssid[0] != '\0' && !factory_ssid_matches(ssid, true)) {
 							fclose(fp);
 							(void)snprintf(reason, rsz,
 								       "normal mode: custom wireless ssid");
 							return true;
 						}
 					} else if (key[0] != '\0' && ssid[0] != '\0' &&
-						   !is_factory_ssid_prefix(ssid)) {
+						   !factory_ssid_matches(ssid, true)) {
 						/* User configured custom SSID+Key then disabled Wi-Fi */
 						fclose(fp);
 						(void)snprintf(reason, rsz,
@@ -498,7 +496,7 @@ has_custom_openwrt_wireless(const char *root_prefix, char *reason, size_t rsz)
 			if (!in_iface || strcmp(t1, "option") != 0)
 				continue;
 			if (strcmp(t2, "disabled") == 0)
-				if_disabled = fsm_opt_true(rest);
+				if_disabled = zmesh_uci_opt_true(rest);
 			else if (strcmp(t2, "device") == 0)
 				(void)snprintf(dev_ref, sizeof(dev_ref), "%.23s", rest);
 			else if (strcmp(t2, "ssid") == 0)
@@ -634,14 +632,14 @@ has_custom_openwrt_network(const char *root_prefix, char *reason, size_t rsz)
 		else if (strcmp(t2, "gateway") == 0)
 			(void)snprintf(gateway, sizeof(gateway), "%.47s", rest);
 		else if (strcmp(t2, "fttr_slave") == 0)
-			fttr_slave = fsm_opt_true(rest);
+			fttr_slave = zmesh_uci_opt_true(rest);
 		else if ((strcmp(t2, "auto") == 0 || strcmp(t2, "defaultroute") == 0) &&
 			 fsm_opt_false(rest))
 			off = true;
-		else if (strcmp(t2, "disabled") == 0 && fsm_opt_true(rest))
+		else if (strcmp(t2, "disabled") == 0 && zmesh_uci_opt_true(rest))
 			off = true;
 		else if ((strcmp(t2, "zte_pon_mgmt") == 0 || strcmp(t2, "zte_fttr_mgmt") == 0) &&
-			 fsm_opt_true(rest))
+			 zmesh_uci_opt_true(rest))
 			mgmt = true;
 	}
 	fclose(fp);
@@ -696,12 +694,12 @@ has_custom_services_or_rules(const char *root_prefix, char *reason, size_t rsz)
 	}
 	for (size_t i = 0U; i < sizeof(k_proxy_cfgs) / sizeof(k_proxy_cfgs[0]); ++i) {
 		if (fsm_read_uci_opt(root_prefix, k_proxy_cfgs[i], "enabled",
-				     val, sizeof(val)) && fsm_opt_true(val)) {
+				     val, sizeof(val)) && zmesh_uci_opt_true(val)) {
 			(void)snprintf(reason, rsz, "normal mode: active vpn/proxy config");
 			return true;
 		}
 		if (fsm_read_uci_opt(root_prefix, k_proxy_cfgs[i], "enable",
-				     val, sizeof(val)) && fsm_opt_true(val)) {
+				     val, sizeof(val)) && zmesh_uci_opt_true(val)) {
 			(void)snprintf(reason, rsz, "normal mode: active vpn/proxy config");
 			return true;
 		}
@@ -822,7 +820,7 @@ evaluate_miwifi_state(const char *root_prefix,
 		(void)snprintf(out->reason, sizeof(out->reason), "miwifi bound zmesh_agent");
 		return;
 	}
-	if (fsm_opt_true(initted) || fsm_opt_true(configured) || netmode[0] != '\0') {
+	if (zmesh_uci_opt_true(initted) || zmesh_uci_opt_true(configured) || netmode[0] != '\0') {
 		out->state = ZMESH_ONBOARD_STANDALONE_LOCKED;
 		out->adopt_allowed = false;
 		(void)snprintf(out->reason, sizeof(out->reason),
@@ -901,13 +899,13 @@ void zmesh_onboard_evaluate(const char *root_prefix,
 
 	/* 3. Explicit user_disabled / agent_disabled yields when pair window is closed */
 	if (fsm_read_mesh_opt(root_prefix, "user_disabled", en, sizeof(en)) &&
-	    strcmp(en, "1") == 0) {
+	    zmesh_uci_opt_true(en)) {
 		out->state = ZMESH_ONBOARD_YIELDED_CONTROLLER;
 		(void)snprintf(out->reason, sizeof(out->reason), "local zmesh user_disabled=1");
 		return;
 	}
 	if (fsm_read_mesh_opt(root_prefix, "agent_disabled", en, sizeof(en)) &&
-	    strcmp(en, "1") == 0) {
+	    zmesh_uci_opt_true(en)) {
 		out->state = ZMESH_ONBOARD_YIELDED_CONTROLLER;
 		(void)snprintf(out->reason, sizeof(out->reason), "local zmesh agent_disabled=1");
 		return;

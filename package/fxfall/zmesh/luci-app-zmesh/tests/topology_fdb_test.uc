@@ -5,10 +5,9 @@
  * Usage:
  *   ucode -L <ucode_lib>/* luci-app-zmesh/tests/topology_fdb_test.uc <path/to/luci.zmesh>
  */
-import { readfile, writefile, unlink } from 'fs';
+import { readfile } from 'fs';
 
 const SRC = ARGV[0] || 'luci-app-zmesh/root/usr/share/rpcd/ucode/luci.zmesh';
-const TMP = '/tmp/zmesh_topo_fdb_harness_' + time() + '.uc';
 
 let code = readfile(SRC);
 if (!code) {
@@ -18,6 +17,7 @@ if (!code) {
 
 code = replace(code, "import { cursor } from 'uci';", 'const cursor = () => global.__uci;');
 code = replace(code, "import { connect } from 'ubus';", 'const connect = () => global.__ubus;');
+code = replace(code, 'popen(', 'global.__pipe(');
 code = replace(code, 'function read_dhcp_arp_maps() {', 'function read_dhcp_arp_maps() {\n\treturn global.__net_maps;');
 code = replace(code, 'function read_bridge_fdb(bridge) {', 'function read_bridge_fdb(bridge) {\n\treturn global.__fdb_map;');
 code = replace(code, 'function read_local_wireless(', 'function read_local_wireless_orig(');
@@ -32,8 +32,17 @@ code = replace(code, 'function build_topology_nodes(',
 code = replace(code, "return { 'luci.zmesh': methods };",
 	"global.__topo = build_topology_nodes;\nreturn { 'luci.zmesh': methods };");
 
-writefile(TMP, code);
-global.__ubus = { call: () => null, list: () => [] };
+global.__pipe = (cmd) => {
+	const m = match(cmd, /^iw dev (\S+) station dump/);
+	if (!m)
+		return null;
+	global.__dumps++;
+	return { read: () => global.__stations[m[1]] || '', close: () => true };
+};
+global.__ubus = {
+	call: (obj, op) => obj == 'zte.fttr' && op == 'status' ? global.__fttr : null,
+	list: () => []
+};
 global.__uci = {
 	load: () => true,
 	foreach: () => {},
@@ -41,13 +50,7 @@ global.__uci = {
 };
 
 let ok = true;
-try {
-	loadfile(TMP)();
-} catch (e) {
-	unlink(TMP);
-	die(e);
-}
-unlink(TMP);
+loadstring(code)();
 
 const CTRL = '02:00:00:00:00:01';
 const NODE_A = '02:00:00:00:00:aa';
@@ -69,12 +72,15 @@ function run_topo(fdb, net_maps, raw_nodes, opts) {
 	opts = opts || {};
 	global.__fdb_map = fdb;
 	global.__net_maps = net_maps;
+	global.__stations = opts.stations || {};
+	global.__dumps = 0;
+	global.__fttr = opts.onu ? { onus: [ opts.onu ] } : null;
 	global.__wifi_info = { driver: 'nl80211', radios: [], wifi_clients: opts.wifi_clients || [] };
 	global.__port_info = { ports: [], speed_by_if: { lan1: 1000, lan2: 1000, wan: 1000 } };
 	const res = global.__topo(
 		global.__uci,
 		{ bridge: 'br-lan', role: opts.role || 'controller' },
-		{ local_al_mac: CTRL, role: opts.role || 'controller' },
+		{ al_mac: CTRL, role: opts.role || 'controller' },
 		raw_nodes,
 		'disabled',
 		[],
@@ -84,7 +90,7 @@ function run_topo(fdb, net_maps, raw_nodes, opts) {
 	const by_mac = {};
 	for (let i = 0; i < length(list); i++) {
 		const key = (i == 0) ? 'ctrl' : list[i].al_mac;
-		by_mac[key] = list[i].clients || [];
+		by_mac[key] = opts.nodes ? list[i] : (list[i].clients || []);
 	}
 	return by_mac;
 }
@@ -208,6 +214,59 @@ function run_topo(fdb, net_maps, raw_nodes, opts) {
 	);
 	check(length(m.ctrl) == 1 && m.ctrl[0].mac == CLI2,
 	      '7. agent_mode excludes uplink_port clients from local Pass 2');
+}
+
+/* Multiple mesh peers share the same bridge port. */
+{
+	const a = { al_mac: NODE_A, backhaul_port: 'mesh0', online: true };
+	const b = { ...a, al_mac: NODE_B, backhaul_type: '80211s' };
+	const station = (mac, signal, tx, rx, state) =>
+		'Station ' + mac + ' (on mesh0)\n signal: ' + signal + ' dBm\n tx bitrate: ' + tx +
+		' MBit/s\n rx bitrate: ' + rx + ' MBit/s\n' + (state ? ' mesh plink: ' + state + '\n' : '');
+	const sa = station(NODE_A, -55, 144.4, 72.7, 'ESTAB');
+	const sb = station(uc(NODE_B), -67, 866.7, 400, 'ESTAB');
+	const peers = (agents, dump, onu, fdb) => run_topo(fdb || {},
+		{ ip_by_mac: {}, host_by_mac: {}, arp_alive: {} }, agents,
+		{ nodes: true, stations: { mesh0: dump }, onu });
+	const empty = (n) => n.link_rssi_dbm == null && !n.link_tx_mbps && !n.link_rx_mbps;
+	for (let dump in [ sa + sb, sb + sa ]) {
+		const m = peers([ a, b ], dump);
+		check(m[NODE_A].link_rssi_dbm == -55 && m[NODE_A].link_tx_mbps == 144 &&
+		      m[NODE_A].link_rx_mbps == 73, 'inferred mesh matches A');
+		check(m[NODE_B].link_rssi_dbm == -67 && m[NODE_B].link_tx_mbps == 867 &&
+		      m[NODE_B].link_rx_mbps == 400, 'explicit mesh matches B');
+		check(global.__dumps == 1, 'one station snapshot per shared port');
+	}
+	check(empty(peers([ a ], sb)[NODE_A]), 'unrelated sole station');
+	check(empty(peers([ a ], '')[NODE_A]), 'empty station dump');
+	check(empty(peers([ a ], station(NODE_A, -78, 90, 40, 'LISTEN'))[NODE_A]), 'inactive peer');
+	const rates = peers([ { ...a, link_rssi_dbm: -42, link_tx_mbps: 70 } ], sa)[NODE_A];
+	check(rates.link_rssi_dbm == -42 && rates.link_tx_mbps == 70 && rates.link_rx_mbps == 73,
+	      'reported link values take precedence');
+	const br = { ...a, br_mac: NODE_A_BR };
+	const sbr = station(NODE_A_BR, -52, 60, 32, null);
+	check(peers([ br ], sbr)[NODE_A].link_rssi_dbm == -52, 'bridge alias without plink field');
+	check(empty(peers([ br ], sa + sbr)[NODE_A]), 'ambiguous active links');
+	const radio = { ...a, radios: [ { bssid: uc(NODE_B), ruid: NODE_A_BR } ] };
+	check(peers([ radio ], sb)[NODE_A].link_rssi_dbm == -67, 'BSSID alias');
+	check(peers([ radio ], sbr)[NODE_A].link_rssi_dbm == -52, 'radio ID alias');
+	const shared = peers([ radio, b ], sb);
+	check(empty(shared[NODE_A]) && empty(shared[NODE_B]), 'ambiguous node identity');
+	check(empty(peers([ { ...a, br_mac: CTRL } ], station(CTRL, -40, 80, 90, 'ESTAB'))[NODE_A]),
+	      'controller alias');
+	for (let other in [ { online: false }, { hops: 2 }, { backhaul_type: 'wds' } ])
+		check(empty(peers([ { ...a, ...other } ], sa)[NODE_A]) && !global.__dumps,
+		      'skip offline, second hop and WDS peers');
+	const by_port = peers([ a, b ], sa + sb, null, { [NODE_B]: 'phy1-ap0' });
+	check(by_port[NODE_A].link_rssi_dbm == -55 && empty(by_port[NODE_B]) && global.__dumps == 2,
+	      'FDB selects the port even when another port contains the same peer');
+	const fiber = { ...a, gpon_sn: 'TEST00000001' };
+	const onu = { sn: fiber.gpon_sn, onu_id: 1, online: true };
+	const online = peers([ fiber ], sa, onu)[NODE_A];
+	check(online.backhaul_type == 'fttr' && online.link_rssi_dbm == null &&
+	      online.link_tx_mbps == 2488 && online.link_rx_mbps == 1244, 'live FTTR wins');
+	const offline = peers([ fiber ], sa, { ...onu, online: false })[NODE_A];
+	check(offline.backhaul_type == '80211s' && offline.link_rssi_dbm == -55, 'fiber down retains mesh');
 }
 
 exit(ok ? 0 : 1);

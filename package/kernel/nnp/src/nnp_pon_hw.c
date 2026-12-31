@@ -61,19 +61,26 @@ void nnp_pon_sync_carrier(struct nnp_pon_ctx *pon)
 
 void nnp_pon_read_ugem_tx_cnt(struct nnp_pon_ctx *pon, u32 *out_pkts)
 {
+	u8 mode;
+
 	if (!out_pkts)
 		return;
-	if (!pon || !pon->pon_base || !pon->mac_initialized) {
-		*out_pkts = 0U;
+	*out_pkts = 0U;
+	if (!pon || !pon->pon_base || !READ_ONCE(pon->mac_initialized))
 		return;
-	}
-	if (pon->pon_mode == NNP_PON_MODE_GPON) {
-		*out_pkts = readl(pon->pon_base + 0x9c0a4U);
-	} else {
-		u16 omcc = pon->onu_id < 0x3feU ? pon->onu_id : pon->omcc_gem_id;
 
-		if (omcc < 0x3feU &&
-		    (readl(pon->pon_base + 0x5a25cU) & 0xffffU) != omcc)
+	mode = READ_ONCE(pon->pon_mode);
+	if (mode == NNP_PON_MODE_GPON) {
+		*out_pkts = readl(pon->pon_base + 0x9c0a4U);
+	} else if (nnp_pon_mode_is_xgmac(mode)) {
+		u16 omcc = READ_ONCE(pon->onu_id);
+
+		/* An unassigned OMCC leaves the previous GEM in the monitor. */
+		if (omcc >= NNP_PON_ONU_ID_BROADCAST_XGS)
+			omcc = READ_ONCE(pon->omcc_gem_id);
+		if (omcc >= NNP_PON_ONU_ID_BROADCAST_XGS)
+			return;
+		if ((readl(pon->pon_base + 0x5a25cU) & 0xffffU) != omcc)
 			writel(omcc, pon->pon_base + 0x5a25cU);
 		*out_pkts = readl(pon->pon_base + 0x5a488U);
 	}
@@ -838,7 +845,7 @@ void nnp_pon_set_tx_power(struct nnp_pon_ctx *pon, bool enable)
 static void nnp_pon_hw_set_state(struct nnp_pon_ctx *pon,
 				  u8 state, u16 onu_id)
 {
-	u16 clean_id = (onu_id < 0x3feU) ? onu_id : 0x3ffU;
+	u16 clean_id = onu_id & 0x3ffU;
 	u32 val;
 
 	if (!pon || !pon->pon_base)
@@ -2411,11 +2418,23 @@ static void nnp_pon_poll_xgmac_locked(struct nnp_pon_ctx *pon)
 		pon->ploam_rx_cnt++;
 
 		if (ds48[2] == NNP_PON_PLOAM_DS_BURST_PROF) {
-			nnp_pon_hw_set_profile(pon, ds48);
-			if (pon->ploam_fsm.onu_state <= 3U)
-				nnp_pon_hw_update_sn_mic(pon);
+			u16 prof_onu = (u16)((((u16)ds48[0] << 8) |
+					      ds48[1]) & 0x3ffU);
+
+			/*
+			 * Only apply profiles addressed to this ONU (or
+			 * broadcast); a unicast profile for another ONU must
+			 * not overwrite our PON tag / derived keys.
+			 */
+			if (prof_onu == NNP_PON_ONU_ID_BROADCAST_XGP ||
+			    prof_onu == NNP_PON_ONU_ID_BROADCAST_XGS ||
+			    prof_onu == pon->ploam_fsm.onu_id) {
+				nnp_pon_hw_set_profile(pon, ds48);
+				if (pon->ploam_fsm.onu_state <= 3U)
+					nnp_pon_hw_update_sn_mic(pon);
+			}
 		}
-		if (ds48[2] == NNP_PON_PLOAM_DS_KEY_CONTROL && ds48[5] == 0U)
+		if (ds48[2] == NNP_PON_PLOAM_DS_KEY_CONTROL)
 			get_random_bytes(rand16, sizeof(rand16));
 
 		prev_st = pon->ploam_fsm.onu_state;

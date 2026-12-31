@@ -137,6 +137,9 @@ struct zte_pon_omci_cap {
 
 #define ZTE_PON_DIAG_SNAP_VERSION	1U
 #define ZTE_PON_DIAG_SCALAR_COUNT	176U
+/* V1 keeps the same layout. Early NNP snapshots only exported a count. */
+#define ZTE_PON_DIAG_F_DATAPATH		(1U << 3) /* rows and ready bit valid */
+#define ZTE_PON_DIAG_F_SERVICE_READY	(1U << 4)
 
 struct zte_pon_diag_flow {
 	__u16 alloc_id;
@@ -144,7 +147,7 @@ struct zte_pon_diag_flow {
 	__u16 uni_vid;
 	__u16 ani_vid;
 	__u8  vlan_act;
-	__u8  tcont_idx;
+	__u8  tcont_idx;        /* 0xff when no data T-CONT matches */
 	__u8  multicast;
 	__u8  aes_enable;
 	__s16 tx_slot;

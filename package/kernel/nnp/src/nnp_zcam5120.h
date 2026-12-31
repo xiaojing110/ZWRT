@@ -105,7 +105,7 @@ struct nnp_nh_spec {
 	uint16_t pon_gem_id;
 	uint16_t pon_qid9;
 	uint8_t  woe_bss6;          /* ABI 2.3: SDT 4.w7[5:0] primary BSS index */
-	uint8_t  woe_pad8;          /* Explicit 0-pad: 44B total, 0 implicit holes */
+	uint8_t  pon_llid0;         /* Live EPON LLID index 0, not an unset GEM */
 	uint32_t woe_mlo_ext32;     /* ABI 2.3: SDT 4.w6 31-bit 0-ERAM MLO & chip_gen2 */
 };
 

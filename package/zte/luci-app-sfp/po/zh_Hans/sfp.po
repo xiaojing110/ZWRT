@@ -93,6 +93,36 @@ msgstr "取消"
 msgid "Save & Apply"
 msgstr "保存并应用"
 
+msgid "Cannot lock the SFP configuration. Try again."
+msgstr "无法锁定 SFP 配置，请稍后重试。"
+
+msgid "Cannot read the active port medium."
+msgstr "无法读取当前网口使用的介质。"
+
+msgid "Apply or revert pending SFP changes first."
+msgstr "请先应用或撤销待处理的 SFP 更改。"
+
+msgid "Cannot update the SFP configuration. The port was not changed."
+msgstr "无法更新 SFP 配置，网口状态未更改。"
+
+msgid "Port setting applied but not saved. Review the concurrent SFP changes first."
+msgstr "网口设置已生效，但尚未保存。请先检查同时发生的其他 SFP 配置更改。"
+
+msgid "Port setting applied but not saved. Check storage and try again."
+msgstr "网口设置已生效，但未能保存。请检查存储空间和写入权限后重试。"
+
+msgid "Port change failed and the active medium could not be read. Check the active port."
+msgstr "网口切换失败，无法读取当前介质。请检查网口状态。"
+
+msgid "Port change failed and the previous settings could not be restored or verified. Check the active port."
+msgstr "网口切换失败，无法恢复或确认原有设置。请检查网口状态。"
+
+msgid "Selected speed mode is not supported by current SFP module"
+msgstr "当前 SFP 模块不支持所选速率。"
+
+msgid "Port is currently in 2.5G RJ45 mode; switch to 10G SFP+ mode first"
+msgstr "网口当前处于 2.5G RJ45 电口模式，请先切换到 10G SFP+ 光口模式。"
+
 msgid "Failed to apply SFP speed setting."
 msgstr "应用 SFP 速率配置失败。"
 

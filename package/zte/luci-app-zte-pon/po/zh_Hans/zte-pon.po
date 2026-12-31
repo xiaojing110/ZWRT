@@ -1062,8 +1062,26 @@ msgstr "没有交给内核：PON 配置里的「组播 GEM 端口」设成了关
 msgid "Multicast VLAN %d ✓"
 msgstr "组播 VLAN %d ✓"
 
-msgid "Active OLT-pushed datapath mappings (%d entries) · One-click WAN, IPTV & D-13 bridge binding"
-msgstr "当前已生效的 OLT 业务流映射（共 %d 条）· 点击右侧按钮一键绑定 WAN、IPTV 与 D-13 光桥接"
+msgid "Flow candidates from zte-pond (%d entries)"
+msgstr "zte-pond 上报的候选业务流（共 %d 条）"
+
+msgid "Kernel flow snapshot (%d entries)"
+msgstr "内核业务流快照（共 %d 条）"
+
+msgid "Flow details unavailable. Check zte-pond and the kernel snapshot."
+msgstr "无法获取业务流明细，请检查 zte-pond 和内核快照。"
+
+msgid "The kernel reports no applied flows. The zte-pond candidate list is unavailable."
+msgstr "内核报告已应用的业务流为 0 条。暂时无法读取 zte-pond 的候选业务流。"
+
+msgid "The kernel reports %d applied flows, but zte-pond returned no candidates. Refresh to compare again."
+msgstr "内核报告已应用 %d 条业务流，zte-pond 返回的候选列表为空。请刷新后再次核对。"
+
+msgid "The driver reports O5, but zte-pond reports no OMCI channel. Check the daemon and its PON device."
+msgstr "驱动报告已进入 O5，zte-pond 报告 OMCI 通道不可用。请检查守护进程及其 PON 设备。"
+
+msgid "No flow candidates reported yet."
+msgstr "暂未上报候选业务流。"
 
 msgid "VID Derivation Rule (420 Driver): PASS uses %s.<VID>; PUSH_ANI (e.g. multicast UNI=Untagged, ANI=1) uses %s.<ANI_VID>; TRANSLATE defaults to %s.<ANI_VID> for zero-rewrite hardware offload; dual-side Untagged binds bare %s for WAN."
 msgstr "接口推导规则（对齐 420 驱动）：PASS 直接取 %s.<VID>；PUSH_ANI（如组播 UNI=Untagged, ANI=1）自动取 %s.<ANI_VID>；TRANSLATE 默认优先取 %s.<ANI_VID> 走驱动零改写直通快路径；双侧 Untagged 直接用裸 %s 绑 WAN。"

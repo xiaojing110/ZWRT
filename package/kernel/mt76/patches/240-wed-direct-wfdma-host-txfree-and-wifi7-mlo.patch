@@ -415,7 +415,7 @@ index 2acabdb..4c66c3c 100644
  	return dir;
  }
 diff --git a/dma.c b/dma.c
-index f5203f3..f1c31d7 100644
+index f5203f3..d508f12 100644
 --- a/dma.c
 +++ b/dma.c
 @@ -221,7 +221,8 @@ mt76_dma_sync_idx(struct mt76_dev *dev, struct mt76_queue *q)
@@ -575,19 +575,15 @@ index f5203f3..f1c31d7 100644
  	if (mt76_npu_device_active(dev))
  		return mt76_npu_dma_add_buf(phy, q, skb, &tx_info.buf[1], txwi);
  
-@@ -872,8 +971,11 @@ mt76_dma_alloc_queue(struct mt76_dev *dev, struct mt76_queue *q,
- 	if (ret)
- 		return ret;
+@@ -874,6 +973,7 @@ mt76_dma_alloc_queue(struct mt76_dev *dev, struct mt76_queue *q,
  
-+	mt76_wed_punt_cleanup(dev);
-+
  	if (mtk_wed_device_active(&dev->mmio.wed)) {
  		if ((mtk_wed_get_rx_capa(&dev->mmio.wed) && mt76_queue_is_wed_rro(q)) ||
 +		    mt76_queue_is_wed_rx_direct(q) ||
  		    mt76_queue_is_wed_tx_free(q))
  			return 0;
  	}
-@@ -892,7 +994,7 @@ mt76_dma_rx_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
+@@ -892,7 +992,7 @@ mt76_dma_rx_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
  	void *buf;
  	bool more;
  
@@ -596,7 +592,7 @@ index f5203f3..f1c31d7 100644
  		return;
  
  	if (mt76_queue_is_npu(q)) {
-@@ -938,6 +1040,11 @@ mt76_dma_rx_reset(struct mt76_dev *dev, enum mt76_rxq_id qid)
+@@ -938,6 +1038,11 @@ mt76_dma_rx_reset(struct mt76_dev *dev, enum mt76_rxq_id qid)
  	if (!q->ndesc)
  		return;
  
@@ -608,7 +604,7 @@ index f5203f3..f1c31d7 100644
  	if (!mt76_queue_is_wed_rro_ind(q) &&
  	    !mt76_queue_is_wed_rro_rxdmad_c(q) && !mt76_queue_is_npu(q)) {
  		int i;
-@@ -1168,6 +1275,10 @@ mt76_dma_init(struct mt76_dev *dev,
+@@ -1168,6 +1273,10 @@ mt76_dma_init(struct mt76_dev *dev,
  	mt76_for_each_q_rx(dev, i) {
  		if (mt76_queue_is_wed_rro(&dev->q_rx[i]))
  			continue;
@@ -619,7 +615,7 @@ index f5203f3..f1c31d7 100644
  
  		mt76_dma_rx_queue_init(dev, i, poll);
  	}
-@@ -1226,6 +1337,8 @@ void mt76_dma_cleanup(struct mt76_dev *dev)
+@@ -1226,6 +1335,8 @@ void mt76_dma_cleanup(struct mt76_dev *dev)
  		page_pool_destroy(q->page_pool);
  	}
  
@@ -929,7 +925,7 @@ index 670bba5..5fd92c2 100644
  
  static inline bool
  mt76_key_has_rx_pn(struct ieee80211_key_conf *key)
-@@ -2244,6 +2298,264 @@ static inline bool mt76_queue_is_wed_rx(struct mt76_queue *q)
+@@ -2244,6 +2298,284 @@ static inline bool mt76_queue_is_wed_rx(struct mt76_queue *q)
  	       FIELD_GET(MT_QFLAG_WED_TYPE, q->flags) == MT76_WED_Q_RX;
  }
  
@@ -1048,6 +1044,26 @@ index 670bba5..5fd92c2 100644
 +#define MT76_WED_STA_FLAG_TWT		BIT(1)
 +#define MT76_WED_STA_FLAG_WEAK_LINK	BIT(2)
 +#define MT76_WED_STA_FLAG_LINK_UPDATE	BIT(7) /* Update rssi/link_flags only */
++
++/*
++ * Fast-PS clients can wake briefly for every retry. Fall back at the first
++ * PS sample, but require consecutive awake sweeps to restore offload.
++ * Use the last successful report so a failed clear is retried next time.
++ */
++static inline bool mt76_wed_report_ps(bool in_ps, u8 flags, u8 *awake)
++{
++	const u8 threshold = 3;
++
++	if (in_ps || !(flags & MT76_WED_STA_FLAG_PS)) {
++		*awake = 0;
++		return in_ps;
++	}
++
++	if (*awake < threshold)
++		(*awake)++;
++
++	return *awake < threshold;
++}
 +
 +struct mt76_wed_sta_meta_msg {
 +	u16 wcid;
@@ -1194,7 +1210,7 @@ index 670bba5..5fd92c2 100644
  static inline bool mt76_queue_is_emi(struct mt76_queue *q)
  {
  	return q->flags & MT_QFLAG_EMI_EN;
-@@ -2423,4 +2735,203 @@ mt76_vif_link_phy(struct mt76_vif_link *mlink)
+@@ -2423,4 +2755,203 @@ mt76_vif_link_phy(struct mt76_vif_link *mlink)
  	return ctx->phy;
  }
  
@@ -2057,7 +2073,7 @@ index c74ce7b..9754a5e 100644
  	}
  	local_bh_enable();
  	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
-@@ -1547,10 +1614,24 @@ mt7915_mac_reset_sta_ps(struct mt7915_dev *dev)
+@@ -1547,10 +1614,25 @@ mt7915_mac_reset_sta_ps(struct mt7915_dev *dev)
  	rcu_read_lock();
  	for (i = 0; i < ARRAY_SIZE(dev->mt76.wcid); i++) {
  		struct mt76_wcid *wcid = mt76_wcid_ptr(dev, i);
@@ -2077,13 +2093,14 @@ index c74ce7b..9754a5e 100644
 +			WRITE_ONCE(msta->plcr_last_kbps, 0U);
 +			WRITE_ONCE(msta->woe_rel_slow, false);
 +			msta->ps_since = 0;
++			msta->woe_awake_samples = 0;
 +			msta->woe_sample_seeded = false;
 +			msta->woe_active_ts = 0;
 +		}
  		mt76_wcid_tx_limit_set(&dev->mt76, wcid, 0);
  		if (!test_bit(MT_WCID_FLAG_PS, &wcid->flags))
  			continue;
-@@ -1560,18 +1641,87 @@ mt7915_mac_reset_sta_ps(struct mt7915_dev *dev)
+@@ -1560,18 +1642,87 @@ mt7915_mac_reset_sta_ps(struct mt7915_dev *dev)
  	rcu_read_unlock();
  }
  
@@ -2173,7 +2190,7 @@ index c74ce7b..9754a5e 100644
  	}
  	local_bh_enable();
  
-@@ -1665,8 +1815,10 @@ void mt7915_mac_reset_work(struct work_struct *work)
+@@ -1665,8 +1816,10 @@ void mt7915_mac_reset_work(struct work_struct *work)
  	mutex_lock(&dev->mt76.mutex);
  
  	mt76_worker_disable(&dev->mt76.tx_worker);
@@ -2186,7 +2203,7 @@ index c74ce7b..9754a5e 100644
  	napi_disable(&dev->mt76.tx_napi);
  
  
-@@ -1692,8 +1844,9 @@ void mt7915_mac_reset_work(struct work_struct *work)
+@@ -1692,8 +1845,9 @@ void mt7915_mac_reset_work(struct work_struct *work)
  
  	mt7915_mac_reset_sta_ps(dev);
  
@@ -2198,13 +2215,13 @@ index c74ce7b..9754a5e 100644
  
  	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
  	clear_bit(MT76_RESET, &dev->mphy.state);
-@@ -2147,6 +2300,13 @@ void mt7915_mac_sta_ps_transition(struct mt7915_dev *dev,
+@@ -2147,6 +2301,13 @@ void mt7915_mac_sta_ps_transition(struct mt7915_dev *dev,
  	if (ps)
  		return;
  
 +	WRITE_ONCE(msta->ps_since, 0);
-+	if (READ_ONCE(msta->plcr_last_kbps) != 0U ||
-+	    (READ_ONCE(msta->woe_last_link_flags) & MT76_WED_STA_FLAG_PS)) {
++	/* Release the meter now. Only the periodic sweep restores offload. */
++	if (READ_ONCE(msta->plcr_last_kbps) != 0U) {
 +		WRITE_ONCE(msta->plcr_wake_pending, true);
 +		queue_work(dev->mt76.wq, &dev->plcr_wake_work);
 +	}
@@ -2212,7 +2229,7 @@ index c74ce7b..9754a5e 100644
  	spin_lock_bh(&dev->mt76.sta_poll_lock);
  	held = msta->changed && list_empty(&msta->rc_list);
  	if (held)
-@@ -2158,6 +2318,674 @@ void mt7915_mac_sta_ps_transition(struct mt7915_dev *dev,
+@@ -2158,6 +2319,658 @@ void mt7915_mac_sta_ps_transition(struct mt7915_dev *dev,
  				     &dev->rc_work);
  }
  
@@ -2380,24 +2397,6 @@ index c74ce7b..9754a5e 100644
 +			if (READ_ONCE(msta->plcr_last_kbps) != 0U &&
 +			    mt76_wed_sta_set_plcr(mdev, wcid->idx, 0U, 0U) == 0)
 +				WRITE_ONCE(msta->plcr_last_kbps, 0U);
-+			if (READ_ONCE(msta->woe_last_link_flags) &
-+			    MT76_WED_STA_FLAG_PS) {
-+				struct mt76_wed_sta_meta_msg meta = {};
-+				u8 new_lf = msta->woe_last_link_flags &
-+					    ~MT76_WED_STA_FLAG_PS;
-+
-+				meta.wcid = wcid->idx;
-+				meta.band_idx = wcid->phy_idx;
-+				meta.rssi = msta->woe_last_rssi;
-+				meta.link_flags = new_lf |
-+						  MT76_WED_STA_FLAG_LINK_UPDATE;
-+				if (mt76_wed_sta_meta_update(&mdev->mmio.wed,
-+							     &meta) == 0) {
-+					WRITE_ONCE(msta->woe_last_link_flags,
-+						   new_lf);
-+					msta->woe_meta_last_ts = jiffies;
-+				}
-+			}
 +		}
 +	}
 +	mutex_unlock(&mdev->mutex);
@@ -2693,17 +2692,18 @@ index c74ce7b..9754a5e 100644
 +		/* Always sample so ps_prev_hw_air stays synced before PS entry */
 +		hw_act = mt7915_mac_sta_hw_rx_air_active(dev, msta);
 +
-+		/* 1) PS/TWT idle tracker: 3s -> 512kbps PLCR clamp, 10s -> CPU fallback */
++		/* Idle timers protect PLCR (3s) and negotiated TWT (10s). */
 +		{
 +			bool ps_deep_sleep = false;
++			bool report_ps;
 +			bool weak_link = false;
 +			int avg_sig = (int)ewma_avg_signal_read(&msta->avg_ack_signal);
 +
 +			/*
-+			 * Modern smartphones enter 802.11 Fast-PS within 20-100ms
-+			 * and pause 1-3s between browsing/HLS bursts. Require 3s
-+			 * of true HW RX silence before non-destructive 512kbps
-+			 * PLCR protection and 10s before tearing down HW flows.
++			 * RX activity can reset the idle timer even while the
++			 * PS bit stays set. Report that bit on the first sweep
++			 * so TCP retries cannot keep a sleeping STA offloaded.
++			 * A TWT agreement alone does not imply a sleeping STA.
 +			 */
 +			if (in_ps || in_twt) {
 +				unsigned long ps_since = READ_ONCE(msta->ps_since);
@@ -2757,8 +2757,9 @@ index c74ce7b..9754a5e 100644
 +				msta->weak_since = 0;
 +			}
 +
-+			/* 0) V2-1: Debounced RSSI/PS/TWT LINK_UPDATE -> CPU fallback */
-+			link_flags = ((ps_deep_sleep && in_ps) ?
++			report_ps = mt76_wed_report_ps(in_ps, msta->woe_last_link_flags,
++						       &msta->woe_awake_samples);
++			link_flags = (report_ps ?
 +				      MT76_WED_STA_FLAG_PS : 0) |
 +				     ((ps_deep_sleep && in_twt) ?
 +				      MT76_WED_STA_FLAG_TWT : 0) |
@@ -2887,7 +2888,7 @@ index c74ce7b..9754a5e 100644
  void mt7915_mac_work(struct work_struct *work)
  {
  	struct mt7915_phy *phy;
-@@ -2170,11 +2998,13 @@ void mt7915_mac_work(struct work_struct *work)
+@@ -2170,11 +2983,13 @@ void mt7915_mac_work(struct work_struct *work)
  	mutex_lock(&mphy->dev->mutex);
  
  	mt76_update_survey(mphy);
@@ -3063,7 +3064,7 @@ index c99f42f..9c8c566 100644
  }
  
  int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
-@@ -952,8 +1045,21 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+@@ -952,8 +1045,22 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
  		msta->wcid.tx_info |= MT_WCID_TX_INFO_SET;
  		msta->wcid.sta = 1;
  		msta->wcid.sta_disabled = 0;
@@ -3077,6 +3078,7 @@ index c99f42f..9c8c566 100644
 +		msta->amsdu_last_change = jiffies;
 +		msta->plcr_last_kbps = 0;
 +		msta->ps_since = 0;
++		msta->woe_awake_samples = 0;
 +		msta->fdb_last_touch = jiffies;
 +		msta->fdb_prev_tx_pkts = msta->wcid.stats.tx_packets;
 +		msta->fdb_prev_tx_failed = msta->wcid.stats.tx_failed;
@@ -3085,7 +3087,7 @@ index c99f42f..9c8c566 100644
  
  		return 0;
  
-@@ -961,12 +1067,15 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+@@ -961,12 +1068,15 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
  		mt7915_drop_other_sta(dev, vif, sta);
  		ret = mt7915_mcu_add_sta(dev, vif, sta, CONN_STATE_PORT_SECURE,
  					 false);
@@ -3102,7 +3104,7 @@ index c99f42f..9c8c566 100644
  		mutex_lock(&dev->mt76.mutex);
  		for (i = 0; i < ARRAY_SIZE(msta->twt.flow); i++)
  			mt7915_mac_twt_teardown_flow(dev, msta, i);
-@@ -995,6 +1104,7 @@ void mt7915_mac_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+@@ -995,6 +1105,7 @@ void mt7915_mac_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
  	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
  	int i;
  
@@ -3110,7 +3112,7 @@ index c99f42f..9c8c566 100644
  	mt7915_mac_wtbl_update(dev, msta->wcid.idx,
  			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
  
-@@ -1081,25 +1191,73 @@ mt7915_ampdu_action(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -1081,25 +1192,73 @@ mt7915_ampdu_action(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  
  	mutex_lock(&dev->mt76.mutex);
  	switch (action) {
@@ -3186,7 +3188,7 @@ index c99f42f..9c8c566 100644
  		break;
  	case IEEE80211_AMPDU_TX_START:
  		set_bit(tid, &msta->wcid.ampdu_state);
-@@ -1109,6 +1267,11 @@ mt7915_ampdu_action(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -1109,6 +1268,11 @@ mt7915_ampdu_action(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  		mtxq->aggr = false;
  		clear_bit(tid, &msta->wcid.ampdu_state);
  		ret = mt7915_mcu_add_tx_ba(dev, params, false);
@@ -3198,7 +3200,7 @@ index c99f42f..9c8c566 100644
  		ieee80211_stop_tx_ba_cb_irqsafe(vif, sta->addr, tid);
  		break;
  	}
-@@ -1329,7 +1492,8 @@ static void mt7915_sta_statistics(struct ieee80211_hw *hw,
+@@ -1329,7 +1493,8 @@ static void mt7915_sta_statistics(struct ieee80211_hw *hw,
  			sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_PACKETS);
  		}
  
@@ -3208,7 +3210,7 @@ index c99f42f..9c8c566 100644
  			sinfo->rx_bytes = msta->wcid.stats.rx_bytes;
  			sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_BYTES64);
  
-@@ -1524,6 +1688,11 @@ static void mt7915_sta_set_4addr(struct ieee80211_hw *hw,
+@@ -1524,6 +1689,11 @@ static void mt7915_sta_set_4addr(struct ieee80211_hw *hw,
  		mt76_connac_mcu_wtbl_update_hdr_trans(&dev->mt76, vif, sta);
  
  	mutex_unlock(&dev->mt76.mutex);
@@ -3220,7 +3222,7 @@ index c99f42f..9c8c566 100644
  }
  
  static void mt7915_sta_set_decap_offload(struct ieee80211_hw *hw,
-@@ -1545,6 +1714,11 @@ static void mt7915_sta_set_decap_offload(struct ieee80211_hw *hw,
+@@ -1545,6 +1715,11 @@ static void mt7915_sta_set_decap_offload(struct ieee80211_hw *hw,
  		mt76_connac_mcu_wtbl_update_hdr_trans(&dev->mt76, vif, sta);
  
  	mutex_unlock(&dev->mt76.mutex);
@@ -3232,7 +3234,7 @@ index c99f42f..9c8c566 100644
  }
  
  static int mt7915_sta_set_txpwr(struct ieee80211_hw *hw,
-@@ -1976,6 +2150,20 @@ mt7915_net_fill_forward_path(struct ieee80211_hw *hw,
+@@ -1976,6 +2151,20 @@ mt7915_net_fill_forward_path(struct ieee80211_hw *hw,
  	if (!mtk_wed_device_active(wed))
  		return -ENODEV;
  
@@ -3253,7 +3255,7 @@ index c99f42f..9c8c566 100644
  	/* WED gets the WLAN index on MT7915 and for a 4-address station of a
  	 * later chip, which then takes it from the WDS range
  	 */
-@@ -1990,10 +2178,12 @@ mt7915_net_fill_forward_path(struct ieee80211_hw *hw,
+@@ -1990,10 +2179,12 @@ mt7915_net_fill_forward_path(struct ieee80211_hw *hw,
  
  	path->type = DEV_PATH_MTK_WDMA;
  	path->dev = ctx->dev;
@@ -3600,7 +3602,7 @@ diff --git a/mt7915/mt7915.h b/mt7915/mt7915.h
 index 410fc75..9bce829 100644
 --- a/mt7915/mt7915.h
 +++ b/mt7915/mt7915.h
-@@ -167,6 +167,40 @@ struct mt7915_sta {
+@@ -167,6 +167,41 @@ struct mt7915_sta {
  		u16 tx_limit;
  		struct mt7915_twt_flow flow[MT7915_MAX_STA_TWT_AGRT];
  	} twt;
@@ -3638,10 +3640,11 @@ index 410fc75..9bce829 100644
 +	unsigned long woe_meta_last_ts;
 +	s8 woe_last_rssi;
 +	u8 woe_last_link_flags;
++	u8 woe_awake_samples;
  };
  
  struct mt7915_vif_cap {
-@@ -247,6 +281,11 @@ struct mt7915_phy {
+@@ -247,6 +282,11 @@ struct mt7915_phy {
  	bool counter_reset;
  	bool sku_limit_en:1;
  	bool sku_path_en:1;
@@ -3653,7 +3656,7 @@ index 410fc75..9bce829 100644
  
  #ifdef CONFIG_NL80211_TESTMODE
  	struct {
-@@ -288,11 +327,16 @@ struct mt7915_dev {
+@@ -288,11 +328,16 @@ struct mt7915_dev {
  
  	struct work_struct init_work;
  	struct work_struct rc_work;
@@ -3670,7 +3673,7 @@ index 410fc75..9bce829 100644
  
  	struct {
  		u32 state;
-@@ -314,6 +358,7 @@ struct mt7915_dev {
+@@ -314,6 +359,7 @@ struct mt7915_dev {
  	struct list_head sta_rc_list;
  	struct list_head twt_list;
  	spinlock_t reg_lock;
@@ -3678,7 +3681,7 @@ index 410fc75..9bce829 100644
  
  	u32 hw_pattern;
  	u32 ple1_sts;
-@@ -519,6 +564,11 @@ mt7915_mcu_add_sta(struct mt7915_dev *dev, struct ieee80211_vif *vif,
+@@ -519,6 +565,11 @@ mt7915_mcu_add_sta(struct mt7915_dev *dev, struct ieee80211_vif *vif,
  {
  	return __mt7915_mcu_add_sta(dev, vif, sta, NULL, conn_state, newly);
  }
@@ -3690,7 +3693,7 @@ index 410fc75..9bce829 100644
  
  int mt7915_mcu_add_tx_ba(struct mt7915_dev *dev,
  			 struct ieee80211_ampdu_params *params,
-@@ -559,6 +609,8 @@ int mt7915_mcu_get_eeprom(struct mt7915_dev *dev, u32 offset, u8 *read_buf);
+@@ -559,6 +610,8 @@ int mt7915_mcu_get_eeprom(struct mt7915_dev *dev, u32 offset, u8 *read_buf);
  int mt7915_mcu_get_eeprom_free_block(struct mt7915_dev *dev, u8 *block_num);
  int mt7915_mcu_set_mac(struct mt7915_dev *dev, int band, bool enable,
  		       bool hdr_trans);
@@ -3699,7 +3702,7 @@ index 410fc75..9bce829 100644
  int mt7915_mcu_set_test_param(struct mt7915_dev *dev, u8 param, bool test_mode,
  			      u8 en);
  int mt7915_mcu_set_ser(struct mt7915_dev *dev, u8 action, u8 set, u8 band);
-@@ -593,6 +645,7 @@ int mt7915_mcu_get_rx_rate(struct mt7915_phy *phy, struct ieee80211_vif *vif,
+@@ -593,6 +646,7 @@ int mt7915_mcu_get_rx_rate(struct mt7915_phy *phy, struct ieee80211_vif *vif,
  			   struct ieee80211_sta *sta, struct rate_info *rate);
  int mt7915_mcu_rdd_background_enable(struct mt7915_phy *phy,
  				     struct cfg80211_chan_def *chandef);
@@ -3933,7 +3936,7 @@ index cc6fc36..832f115 100644
  	mt7996_mac_sta_ps_update(dev, msta_link->sta);
  }
  
-@@ -2752,9 +2760,18 @@ mt7996_mac_reset_sta_ps(struct mt7996_dev *dev)
+@@ -2752,9 +2760,19 @@ mt7996_mac_reset_sta_ps(struct mt7996_dev *dev)
  	rcu_read_lock();
  	for (i = 0; i < ARRAY_SIZE(dev->mt76.wcid); i++) {
  		struct mt76_wcid *wcid = mt76_wcid_ptr(dev, i);
@@ -3948,13 +3951,14 @@ index cc6fc36..832f115 100644
 +		WRITE_ONCE(slink->plcr_last_kbps, 0U);
 +		WRITE_ONCE(slink->woe_rel_slow, false);
 +		WRITE_ONCE(slink->ps_since, 0);
++		slink->woe_awake_samples = 0;
 +		slink->woe_sample_seeded = false;
 +		slink->woe_active_ts = 0;
 +		if (!test_bit(MT_WCID_FLAG_PS, &wcid->flags))
  			continue;
  
  		mt7996_mac_sta_ps_set(dev, wcid, false);
-@@ -2892,6 +2909,28 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
+@@ -2892,6 +2910,28 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
  
  	mutex_unlock(&dev->mt76.mutex);
  
@@ -3983,7 +3987,7 @@ index cc6fc36..832f115 100644
  	ieee80211_wake_queues(mt76_hw(dev));
  
  	ieee80211_restart_hw(mt76_hw(dev));
-@@ -2925,7 +2964,8 @@ mt7996_mac_reset_napi_enable(struct mt7996_dev *dev)
+@@ -2925,7 +2965,8 @@ mt7996_mac_reset_napi_enable(struct mt7996_dev *dev)
  		    mt76_queue_is_wed_rro(&dev->mt76.q_rx[i]))
  			continue;
  
@@ -3993,7 +3997,7 @@ index cc6fc36..832f115 100644
  			continue;
  
  		napi_enable(&dev->mt76.napi[i]);
-@@ -3041,7 +3081,8 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -3041,7 +3082,8 @@ void mt7996_mac_reset_work(struct work_struct *work)
  		    mt76_queue_is_wed_rro(&dev->mt76.q_rx[i]))
  			continue;
  
@@ -4003,7 +4007,7 @@ index cc6fc36..832f115 100644
  			continue;
  
  		napi_disable(&dev->mt76.napi[i]);
-@@ -3077,15 +3118,23 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -3077,15 +3119,23 @@ void mt7996_mac_reset_work(struct work_struct *work)
  		u32 wed_irq_mask = MT_INT_TX_DONE_BAND2 |
  				   dev->mt76.mmio.irqmask;
  
@@ -4031,7 +4035,7 @@ index cc6fc36..832f115 100644
  		mtk_wed_device_start(&dev->mt76.mmio.wed_hif2,
  				     MT_INT_TX_RX_DONE_EXT);
  	}
-@@ -3451,6 +3500,427 @@ static void mt7996_mac_airtime_request(struct mt7996_phy *phy)
+@@ -3451,6 +3501,429 @@ static void mt7996_mac_airtime_request(struct mt7996_phy *phy)
  	mt7996_mcu_get_all_sta_info(phy, UNI_ALL_STA_TXRX_AIR_TIME);
  }
  
@@ -4287,9 +4291,10 @@ index cc6fc36..832f115 100644
 +		weak_phy_100k = cfg80211_calculate_bitrate(&wcid->rate);
 +		rcu_read_unlock();
 +
-+		/* 1) PS/TWT idle tracker: 3s -> 512kbps PLCR, 10s -> CPU fallback */
++		/* Idle timers protect PLCR (3s) and negotiated TWT (10s). */
 +		{
 +			bool ps_deep_sleep = false;
++			bool report_ps;
 +			bool weak_link = false;
 +
 +			if (in_ps || in_twt) {
@@ -4338,8 +4343,9 @@ index cc6fc36..832f115 100644
 +				slink->weak_since = 0;
 +			}
 +
-+			/* 0) V2-1: Debounced RSSI/PS/TWT LINK_UPDATE -> CPU fallback */
-+			link_flags = ((ps_deep_sleep && in_ps) ?
++			report_ps = mt76_wed_report_ps(in_ps, slink->woe_last_link_flags,
++						       &slink->woe_awake_samples);
++			link_flags = (report_ps ?
 +				      MT76_WED_STA_FLAG_PS : 0) |
 +				     ((ps_deep_sleep && in_twt) ?
 +				      MT76_WED_STA_FLAG_TWT : 0) |
@@ -4459,7 +4465,7 @@ index cc6fc36..832f115 100644
  void mt7996_mac_work(struct work_struct *work)
  {
  	struct mt7996_phy *phy;
-@@ -3478,6 +3948,7 @@ void mt7996_mac_work(struct work_struct *work)
+@@ -3478,6 +3951,7 @@ void mt7996_mac_work(struct work_struct *work)
  							    UNI_ALL_STA_TXRX_MSDU_COUNT);
  		}
  	}
@@ -5179,7 +5185,7 @@ diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
 index e0c9730..7369ad9 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -312,6 +312,25 @@ struct mt7996_sta_link {
+@@ -312,6 +312,26 @@ struct mt7996_sta_link {
  	bool epcs;
  	u8 epcs_slot;
  
@@ -5201,11 +5207,12 @@ index e0c9730..7369ad9 100644
 +	unsigned long woe_meta_last_ts;
 +	s8 woe_last_rssi;
 +	u8 woe_last_link_flags;
++	u8 woe_awake_samples;
 +
  	struct rcu_head rcu_head;
  };
  
-@@ -673,6 +692,11 @@ struct mt7996_phy {
+@@ -673,6 +693,11 @@ struct mt7996_phy {
  	bool radar_required;
  	bool offchan_bcn_stopped;
  	bool fw_offchannel;
@@ -5217,7 +5224,7 @@ index e0c9730..7369ad9 100644
  };
  
  struct mt7996_dev {
-@@ -693,6 +717,10 @@ struct mt7996_dev {
+@@ -693,6 +718,10 @@ struct mt7996_dev {
  	u32 q_wfdma_mask;
  
  	u64 mld_idx_mask;
@@ -5619,7 +5626,7 @@ index 9ad130e..0528479 100644
  }
  EXPORT_SYMBOL_GPL(mt76_token_release);
 diff --git a/wed.c b/wed.c
-index ae2c0f7..cd4e610 100644
+index ae2c0f7..3d40ec9 100644
 --- a/wed.c
 +++ b/wed.c
 @@ -83,24 +83,6 @@ unmap:
@@ -5704,7 +5711,7 @@ index ae2c0f7..cd4e610 100644
  		ret = mtk_wed_device_rx_ring_setup(q->wed, ring, q->regs,
  						   reset);
  		if (!ret)
-@@ -183,6 +194,159 @@ int mt76_wed_dma_setup(struct mt76_dev *dev, struct mt76_queue *q, bool reset)
+@@ -183,6 +194,154 @@ int mt76_wed_dma_setup(struct mt76_dev *dev, struct mt76_queue *q, bool reset)
  	return ret;
  }
  EXPORT_SYMBOL_GPL(mt76_wed_dma_setup);
@@ -5766,14 +5773,9 @@ index ae2c0f7..cd4e610 100644
 +	}
 +	rcu_read_unlock();
 +
-+	if (done < budget &&
-+	    skb_queue_empty(&dev->wed_punt_q[0]) &&
-+	    skb_queue_empty(&dev->wed_punt_q[1])) {
-+		if (napi_complete_done(napi, done) &&
-+		    (!skb_queue_empty(&dev->wed_punt_q[0]) ||
-+		     !skb_queue_empty(&dev->wed_punt_q[1])))
-+			napi_schedule(napi);
-+	}
++	/* napi_schedule() on either queue sets MISSED while we poll. */
++	if (done < budget)
++		napi_complete_done(napi, done);
 +
 +	return done;
 +}

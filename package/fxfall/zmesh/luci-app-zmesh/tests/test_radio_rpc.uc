@@ -311,6 +311,24 @@ r = client({ mac: C, action: 'steer', target_node_id: S });
 const btm = filter(calls, (c) => c[1] == 'bss_transition_request')[0];
 check([ r.ok, btm?.[2]?.neighbors ], [ true, [ '0200000000a206082200510' + '60e' ] ], 'steer: own request with a full neighbor report');
 
+/* A rejected target must stop the request even when the next sender would succeed. */
+for (let code in [ 'target_unavailable', 'target_channel_unknown' ]) {
+	reply('roam', { ok: false, error: code, frames_sent: 0 });
+	r = client({ mac: C, action: 'steer', target_node_id: S });
+	check([ r.ok, length(r.error) > 0, sent(), length(filter(calls, (c) => c[1] == 'bss_transition_request')) ],
+		[ false, true, [ `roam ${C} 02:00:00:00:00:a2` ], 0 ], `steer: ${code} stops hostapd fallback`);
+
+	reply('roam', { ok: true });
+	reply('steer', { ok: false, error: code });
+	r = client({ mac: '02:00:00:00:00:c5', action: 'steer', target_node_id: ME });
+	check([ r.ok, length(r.error) > 0, map(sent(), (l) => split(l, ' ')[0]) ],
+		[ false, true, [ 'node-action' ] ], `steer: ${code} stops roam fallback`);
+}
+reply('steer', { ok: false, error: 'unsupported' });
+r = client({ mac: '02:00:00:00:00:c5', action: 'steer', target_node_id: ME });
+check([ r.ok, r.daemon, map(sent(), (l) => split(l, ' ')[0]) ],
+	[ true, true, [ 'node-action', 'roam' ] ], 'steer: unsupported node action still falls back to roam');
+
 /* 7. ONUs without a match by serial number or MAC */
 const fibre = [ { al_mac: N, proto_id: 'zmesh_ext', online: true, backhaul_port: 'fttr0' } ];
 function fttr_ids() {

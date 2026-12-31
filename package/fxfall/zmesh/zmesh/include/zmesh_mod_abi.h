@@ -94,6 +94,11 @@ struct zmesh_tx_frame {
 #define ZMESH_HOST_BSS_GUEST     1U
 #define ZMESH_HOST_BSS_IOT       2U
 
+/* Internal owrt_ubus plan metadata, never serialized to a zmesh_ext peer.
+ * Older modules ignore these bits. The wire payload layout is unchanged. */
+#define ZMESH_OWRT_VAP_F_AUX     (1U << 5)
+#define ZMESH_OWRT_VAP_F_AC      (1U << 6)
+
 #define ZMESH_HOST_ACL_OFF       0U
 #define ZMESH_HOST_ACL_ALLOW     1U
 #define ZMESH_HOST_ACL_DENY      2U

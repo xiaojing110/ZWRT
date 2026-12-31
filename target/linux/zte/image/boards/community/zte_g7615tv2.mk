@@ -25,6 +25,7 @@ define Device/zte_g7615tv2
   DEVICE_DTS := zx279133-zte-g7615tv2
   KERNEL_SIZE := 16384k
   DEVICE_PACKAGES += \
+	kmod-leds-pwm \
 	kmod-zte-zx279201 \
 	kmod-mt7915e \
 	kmod-mt7916-firmware \

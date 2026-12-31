@@ -1,0 +1,32 @@
+Subject: [PATCH] wifi: mt76: mt7915: report the first VOW ATF write error
+
+The debugfs write previously returned only the result of sending the
+deficit bound. A failure to send the feature control could be lost when
+the second send succeeded. Keep the order and attempt both commands as
+before. Report the first send error. These are asynchronous requests,
+so the cached flag still describes the requested policy and no firmware
+rollback is implied.
+
+--- a/mt7915/debugfs.c
++++ b/mt7915/debugfs.c
+@@ -200,12 +200,15 @@
+ static int mt7915_vow_atf_set(void *data, u64 val)
+ {
+ 	struct mt7915_dev *dev = data;
+-
++	int ret, drr_ret;
++
++	/* The flag tracks the requested state even on a partial update. */
+ 	dev->vow_atf_en = !!val;
+-	mt7915_mcu_set_vow_feature_ctrl(dev);
+-
+-	return mt7915_mcu_set_vow_drr_ctrl(dev, NULL,
+-					   VOW_DRR_CTRL_AIRTIME_DEFICIT_BOUND, 0);
++	ret = mt7915_mcu_set_vow_feature_ctrl(dev);
++	drr_ret = mt7915_mcu_set_vow_drr_ctrl(dev, NULL,
++					      VOW_DRR_CTRL_AIRTIME_DEFICIT_BOUND, 0);
++
++	return ret ?: drr_ret;
+ }
+ 
+ static int mt7915_vow_atf_get(void *data, u64 *val)

@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-flowproxy
 PKG_VERSION:=2.0.0
-PKG_RELEASE:=9
+PKG_RELEASE:=10
 
 LUCI_TITLE:=LuCI Support for FlowProxy
 LUCI_DEPENDS:=+luci-base +nftables +ip-full +iputils-arping +curl +jsonfilter

@@ -81,6 +81,7 @@ struct zmeshd_roam_cfg {
 	bool             roam_11k;
 	bool             roam_11v;
 	zmesh_11r_mode_t roam_11r_mode;
+	bool             global_11r_off; /* Top-level switch, before mirroring a v3 profile */
 	uint16_t         mobility_domain;
 	int8_t           roam_rssi_2g;
 	int8_t           roam_rssi_5g;
@@ -348,6 +349,32 @@ struct zmeshd_state {
 	void                      *reconcile_exec_ctx;
 };
 
+/* An older backend may have no live state bit. A reported down radio
+ * must disappear from the 11k topology as well as the steering pool. */
+static inline bool zmeshd_radio_ready_for_roam(const struct zmesh_radio_ir *r)
+{
+	return r->present && !r->disabled &&
+	       (!(r->valid & ZMESH_RV_STATE) || r->up);
+}
+
+/* A live local STATUS wins over a stale remote copy of the same BSSID. */
+static inline bool zmeshd_roam_candidate_ready(const struct zmeshd_state *st,
+					       const struct zmesh_radio_ir *r)
+{
+	size_t i;
+
+	if (!zmeshd_radio_ready_for_roam(r))
+		return false;
+	for (i = 0U; i < ZMESHD_LOCAL_MAX_VAPS; ++i) {
+		const struct zmesh_radio_ir *local = &st->local_hapd.radios[i];
+
+		if (local->present && !zmeshd_radio_ready_for_roam(local) &&
+		    memcmp(local->bssid, r->bssid, 6U) == 0)
+			return false;
+	}
+	return true;
+}
+
 #ifdef ZMESHD_NO_MAIN
 #define ZMESHD_FUNC static
 #else
@@ -443,7 +470,8 @@ struct zmeshd_state {
 ZMESHD_FUNC void age_nodes(struct zmeshd_state *st, uint64_t now_ms);
 ZMESHD_FUNC const char * band_name(uint8_t b);
 ZMESHD_FUNC bool broadcast_autocfg_renew(struct zmeshd_state *st);
-ZMESHD_FUNC uint8_t bssid_channel(const struct zmeshd_state *st, const uint8_t bssid[6]);
+ZMESHD_FUNC int bssid_channel(const struct zmeshd_state *st, const uint8_t bssid[6],
+			      int *target_band);
 ZMESHD_FUNC void build_host_api(struct zmeshd_state *st, struct zmesh_mod_host_api *host);
 ZMESHD_FUNC void clear_node_unbound(struct zmeshd_state *st, const uint8_t al_mac[6]);
 ZMESHD_FUNC size_t decode_hex(const char *hex, uint8_t *out, size_t out_cap);

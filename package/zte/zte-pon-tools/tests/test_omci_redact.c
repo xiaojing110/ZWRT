@@ -101,6 +101,65 @@ static void test_set_avc(void)
 	expect(10U);
 }
 
+static void test_fttr_private_attr(void)
+{
+	/* Keep the header and mask, even on a partial capture. */
+	for (unsigned int ext = 0; ext < 2U; ext++) {
+		unsigned int at = ext ? 10U : 8U;
+		uint8_t dev = ext ? 0x0bU : 0x0aU;
+
+		frame(0x48U, dev, 65326U);
+		if (ext)
+			be16(8U, 14U);
+		be16(at, 0x8000U);
+		memset(&e.pdu[at + 2U], 0x55, 12U);
+		expect(at + 2U);
+		pdu_hex(&e, 24U, true, out);
+		assert(!strcmp(out, ext ? "0000480bff2e0000000e8000" PDU_REDACTED :
+					  "0000480aff2e00008000" PDU_REDACTED));
+		for (e.len = 0U; e.len <= at + 3U; e.len++) {
+			if (e.len <= at + 2U)
+				expect_all();
+			else
+				expect(at + 2U);
+		}
+		e.len = 48U;
+		be16(at, 0xc000U);
+		expect(at + 2U);
+		be16(at, 0x4000U);
+		expect_all();
+		be16(at, 0x8000U);
+		be16(4U, 257U);
+		expect_all();
+
+		/* No value in a Get request or a Set response. */
+		frame(0x49U, dev, 65326U);
+		be16(at, 0x8000U);
+		expect_all();
+		frame(0x28U, dev, 65326U);
+		be16(at, 0x8000U);
+		expect_all();
+		frame(0x29U, dev, 65326U);
+		e.pdu[at] = 4U;	/* unknown ME */
+		expect_all();
+		e.pdu[at] = 0U;
+		be16(at + 1U, 0x8000U);
+		expect(ext ? 17U : 11U);
+
+		frame(0x11U, dev, 65326U);
+		be16(at, 0x8000U);
+		expect(at + 2U);
+		frame(0x2eU, dev, 2U);
+		if (ext)
+			be16(10U, 12U);
+		be16(ext ? 12U : 8U, 65326U);
+		be16(ext ? 16U : 12U, 0x8000U);
+		expect(ext ? 18U : 14U);
+		e.len = 13U;
+		expect_all();
+	}
+}
+
 static void test_upload(void)
 {
 	frame(0x2eU, 0x0aU, 2U);
@@ -151,6 +210,7 @@ int main(void)
 {
 	test_get();
 	test_set_avc();
+	test_fttr_private_attr();
 	test_upload();
 	test_oam();
 	/* Runts, and a frame longer than what was captured */
@@ -158,7 +218,10 @@ int main(void)
 		frame(0x29U, 0x0aU, 65530U);
 		be16(9U, 0x2000U);
 		e.len = (uint16_t)i;
-		pdu_hex(&e, 64U, true, out);
+		if (i > 11U)
+			expect(11U);
+		else
+			expect_all();
 	}
 	e.len = 1980U;
 	pdu_hex(&e, 64U, true, out);

@@ -3,6 +3,7 @@
 import { access, readfile, writefile, stat, popen, chmod, open, mkdir, rmdir, unlink, glob } from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
+import { validate_http_url } from '../../flowproxy/url.uc';
 
 const UCI_CONFIG = 'flowproxy';
 const STATE_FILE = '/var/run/flowproxy.running';
@@ -503,7 +504,7 @@ const methods = {
 
 			if (!match(target, /^[A-Za-z0-9_]{1,64}$/))
 				return { result: false, error: 'Invalid update target' };
-			if (url && (!match(url, /^https?:\/\/(\]|[A-Za-z0-9._~:\/?#[@!$&()*+,;=%-])+$/) || length(url) > 512))
+			if (url && !validate_http_url(url))
 				return { result: false, error: 'Invalid download URL' };
 			if (path && (!match(path, /^\/[A-Za-z0-9._\/-]+$/) || index(path, '..') >= 0 || length(path) > 256))
 				return { result: false, error: 'Invalid file path' };
@@ -563,7 +564,7 @@ const methods = {
 			let sec = safe_trim(request.args?.section || 'chnroute_dst_ip_v4');
 			if (!match(sec, /^[A-Za-z0-9_]{1,64}$/))
 				return { result: false, error: 'Invalid section name' };
-			if (url && (!match(url, /^https?:\/\/(\]|[A-Za-z0-9._~:\/?#[@!$&()*+,;=%-])+$/) || length(url) > 512))
+			if (url && !validate_http_url(url))
 				return { result: false, error: 'Invalid download URL' };
 			if (path && (!match(path, /^\/[A-Za-z0-9._\/-]+$/) || index(path, '..') >= 0 || length(path) > 256))
 				return { result: false, error: 'Invalid file path' };

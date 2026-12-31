@@ -13,8 +13,7 @@
 #  - Upstream GN28L97 BoB on SoC I2C0 (p0-6/p0-7), tx-pwrdown gpio2.2.
 #  - MediaTek MT7916 DBDC Wi-Fi 6 (/wlan/caldata header 0x7916, dual PCIe0/1
 #    + 16B WOE offload) via OpenWrt native mac80211/mt76 (kmod-mt7915e).
-#  - IMAGES is kept empty until cold boot, persistent flash, and rollback are
-#    verified on real G100L hardware.
+#  - sysupgrade image enabled; kernel/ubi writable for sysupgrade.
 
 define Device/zte_g100l-cu
   $(Device/zte-xgpon-onu-nand-ubi)
@@ -25,6 +24,7 @@ define Device/zte_g100l-cu
   KERNEL_SIZE := 16384k
   DEVICE_PACKAGES += \
 	kmod-zte-zx279201 \
+	kmod-leds-pwm \
 	kmod-mt7915e \
 	kmod-mt7916-firmware \
 	kmod-zte-nnp-wed \
@@ -34,7 +34,6 @@ define Device/zte_g100l-cu
 	zte-fttrd \
 	luci-app-zte-fttr \
 	$(ZTE_WIFI_MESH_PACKAGES)
-  IMAGES :=
   SUPPORTED_DEVICES := zte,g100l-cu zte,zxhn-g100l-cu
 endef
 TARGET_DEVICES += zte_g100l-cu

@@ -132,8 +132,8 @@ struct owrt_btm_srv {
 	bool            force_cli_fallback;
 	unsigned        ubus_btm_calls;
 	unsigned        cli_btm_calls;
-	char            last_ubus_body[1024];
-	char            last_cli_body[1024];
+	char            last_ubus_body[4096];
+	char            last_cli_body[4096];
 };
 
 static int matrix_twin_dial_ubus(const char *host, uint16_t port, void *ctx)
@@ -297,7 +297,7 @@ static void test_m4_r1_r2_seven_protocol_matrix(void)
 	int hapd_cmd_sv[2], hapd_ev_sv[2], am_disc_sv[2], am_cm_sv[2];
 	struct owrt_btm_srv ow_srv;
 	pthread_t ow_tid;
-	char resp[1024], req_json[256];
+	char resp[2048], req_json[256];
 
 	assert(st != NULL);
 	zmeshd_ir_register_builtins(&st->ir);

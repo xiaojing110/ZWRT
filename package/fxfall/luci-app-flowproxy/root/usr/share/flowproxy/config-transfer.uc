@@ -2,6 +2,7 @@
 'use strict';
 import * as fs from 'fs';
 import { cursor } from 'uci';
+import { validate_http_url } from './url.uc';
 
 const MAX_SIZE = 2097152;
 const RESERVED_SETS = [
@@ -79,11 +80,6 @@ function validate_expression(value) {
 		check(depth >= 0, 'Unbalanced braces in rule expression');
 	}
 	check(depth == 0, 'Unbalanced braces in rule expression');
-}
-
-function validate_http_url(url) {
-	return type(url) == 'string' && length(url) <= 512 &&
-		match(url, /^https?:\/\/(\]|[A-Za-z0-9._~:\/?#[@!$&()*+,;=%-])+$/) != null;
 }
 
 function normalize_legacy_global(options) {

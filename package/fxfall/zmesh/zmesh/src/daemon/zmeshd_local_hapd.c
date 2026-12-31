@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -378,24 +379,30 @@ static void unescape_hapd_ssid(const char *src, char *dst, size_t dst_cap)
 
 /*
  * hostapd lists all BSSs of a radio in its STATUS, whichever socket is asked.
- * Index of @ifname there ("bss[1]=ra1"), 0 when it is not in it.
+ * Use index 0 for old replies without a BSS list. If there is a list,
+ * never substitute the first BSS for a missing (or truncated) entry.
  */
-static unsigned int status_bss_index(const char *status, const char *ifname)
+static int status_bss_index(const char *status, const char *ifname)
 {
 	const char *p = status;
 	size_t n = strlen(ifname);
+	bool listed = false;
 
 	while ((p = strstr(p, "bss[")) != NULL) {
 		char *end;
-		unsigned long i = strtoul(p + 4, &end, 10);
+		unsigned long i;
 
-		if ((p == status || p[-1] == '\n') && strncmp(end, "]=", 2U) == 0 &&
-		    strncmp(end + 2, ifname, n) == 0 &&
-		    (end[2U + n] == '\n' || end[2U + n] == '\0'))
-			return (unsigned int)i;
+		if (p == status || p[-1] == '\n' || p[-1] == '\r') {
+			listed = true;
+			i = strtoul(p + 4, &end, 10);
+			if (isdigit((unsigned char)p[4]) && i <= INT_MAX &&
+			    strncmp(end, "]=", 2U) == 0 && strncmp(end + 2, ifname, n) == 0 &&
+			    (end[2U + n] == '\n' || end[2U + n] == '\r' || end[2U + n] == '\0'))
+				return (int)i;
+		}
 		p += 4;
 	}
-	return 0U;
+	return listed ? -1 : 0;
 }
 
 ZMESH_NOINLINE
@@ -407,13 +414,14 @@ static void poll_one_vap_status(struct zmeshd_local_hapd *lh, size_t slot)
 	int freq = 0, ch = 0, chwidth = -1, sec_ch = 0;
 	int ieee80211be = 0, ieee80211ax = 0, ieee80211ac = 0;
 	char k_bssid[24], k_ssid[24], k_num[24];
-	unsigned int bi;
-	bool enabled = true;
+	int bi;
+	bool enabled = false;
 
-	if (!v->active) {
-		r->present = false;
+	/* A STATUS reply is a snapshot. Do not carry a BSSID or channel over
+	 * from a previous poll while hostapd is bringing the AP back up. */
+	memset(r, 0, sizeof(*r));
+	if (!v->active)
 		return;
-	}
 
 	if (v->ev_fd >= 0 && !v->attached) {
 		struct pollfd pfd = { .fd = v->ev_fd, .events = POLLIN, .revents = 0 };
@@ -425,29 +433,26 @@ static void poll_one_vap_status(struct zmeshd_local_hapd *lh, size_t slot)
 		}
 	}
 
-	if (hapd_cmd_request(lh, v, "STATUS", lh->rx_buf, sizeof(lh->rx_buf)) <= 0) {
-		r->present = false;
+	if (hapd_cmd_request(lh, v, "STATUS", lh->rx_buf, sizeof(lh->rx_buf)) <= 0 ||
+	    (bi = status_bss_index(lh->rx_buf, v->ifname)) < 0) {
+		v->last_nr_hash = 0U;
 		return;
 	}
 
-	r->present = true;
-	r->nr_hash = v->last_nr_hash;
 	memcpy(r->ifname, v->ifname, sizeof(r->ifname));
 	r->ifname[sizeof(r->ifname) - 1U] = '\0';
-	r->valid = ZMESH_RV_CHANNEL | ZMESH_RV_BW | ZMESH_RV_STA | ZMESH_RV_STATE;
-	r->chan_util_pct = 0U;
-	bi = status_bss_index(lh->rx_buf, r->ifname);
-	(void)snprintf(k_bssid, sizeof(k_bssid), "bssid[%u]=", bi);
-	(void)snprintf(k_ssid, sizeof(k_ssid), "ssid[%u]=", bi);
-	(void)snprintf(k_num, sizeof(k_num), "num_sta[%u]=", bi);
+	r->valid = ZMESH_RV_CHANNEL | ZMESH_RV_BW | ZMESH_RV_STA;
+	(void)snprintf(k_bssid, sizeof(k_bssid), "bssid[%d]=", bi);
+	(void)snprintf(k_ssid, sizeof(k_ssid), "ssid[%d]=", bi);
+	(void)snprintf(k_num, sizeof(k_num), "num_sta[%d]=", bi);
 
-	for (line = strtok_r(lh->rx_buf, "\n", &savep);
+	for (line = strtok_r(lh->rx_buf, "\r\n", &savep);
 	     line != NULL;
-	     line = strtok_r(NULL, "\n", &savep)) {
+	     line = strtok_r(NULL, "\r\n", &savep)) {
 		if (strncmp(line, "state=", 6U) == 0) {
-			if (strncmp(line + 6U, "DISABLED", 8U) == 0 ||
-			    strncmp(line + 6U, "UNINITIALIZED", 13U) == 0)
-				enabled = false;
+			/* DFS (CAC), ACS and other startup states cannot take a roam. */
+			r->valid |= ZMESH_RV_STATE;
+			enabled = strcmp(line + 6U, "ENABLED") == 0;
 		} else if (strncmp(line, k_bssid, strlen(k_bssid)) == 0 ||
 			   strncmp(line, "bssid=", 6U) == 0) {
 			const char *val = strchr(line, '=') + 1;
@@ -493,8 +498,12 @@ static void poll_one_vap_status(struct zmeshd_local_hapd *lh, size_t slot)
 		}
 	}
 
+	r->present = (r->valid & ZMESH_RV_STATE) != 0U;
 	r->disabled = !enabled;
 	r->up = enabled;
+	if (!enabled)
+		v->last_nr_hash = 0U;
+	r->nr_hash = v->last_nr_hash;
 	if (ch > 0 && ch <= 255)
 		r->channel = (uint8_t)ch;
 	if (freq >= 5925)

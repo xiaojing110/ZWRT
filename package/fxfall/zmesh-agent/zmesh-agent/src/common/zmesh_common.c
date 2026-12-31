@@ -5,7 +5,15 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
+
+bool zmesh_uci_opt_true(const char *s)
+{
+	return s && (strcmp(s, "1") == 0 || strcasecmp(s, "true") == 0 ||
+		     strcasecmp(s, "yes") == 0 || strcasecmp(s, "on") == 0 ||
+		     strcasecmp(s, "enabled") == 0);
+}
 
 uint64_t zmesh_mono_ms(void)
 {

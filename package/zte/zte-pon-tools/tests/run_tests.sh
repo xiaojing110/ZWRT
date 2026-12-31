@@ -92,6 +92,12 @@ fi
 
 if [ "$host_os" = "Linux" ]; then
 	"$CC" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g \
+		-I"$tmp/include" -I"$src" -o "$tmp/test_flow_limit" \
+		"$here/test_flow_limit.c" "$src/uci_cfg.c" "$src/omci_mib.c" \
+		"$src/omci_flow.c" -lm
+	"$tmp/test_flow_limit"
+
+	"$CC" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g \
 		-I"$tmp/include" -I"$src" -o "$tmp/test_olt_reboot" \
 		"$here/test_olt_reboot.c" "$src/uci_cfg.c" "$src/omci_mib.c" \
 		"$src/omci_flow.c" -lm
@@ -122,6 +128,11 @@ else
 		fi
 	done
 	if [ -n "$cross_cc" ]; then
+		STAGING_DIR="$repo_root/staging_dir" "$cross_cc" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g \
+			-I"$tmp/include" -I"$src" -o "$tmp/test_flow_limit.aarch64" \
+			"$here/test_flow_limit.c" "$src/uci_cfg.c" "$src/omci_mib.c" \
+			"$src/omci_flow.c" -lm
+		echo "PASS: cross-compile test_flow_limit"
 		STAGING_DIR="$repo_root/staging_dir" "$cross_cc" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g \
 			-I"$tmp/include" -I"$src" -o "$tmp/test_olt_reboot.aarch64" \
 			"$here/test_olt_reboot.c" "$src/uci_cfg.c" "$src/omci_mib.c" \
@@ -156,6 +167,19 @@ fi
 	$host_extra_inc -I"$tmp/include" -I"$src" -o "$tmp/test_omci_redact" \
 	"$here/test_omci_redact.c" "$src/uci_cfg.c" "$src/pon_peers.c" -lm
 "$tmp/test_omci_redact"
+
+"$CC" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g \
+	$host_extra_inc -I"$tmp/include" -I"$src" -o "$tmp/test_datapath" \
+	"$here/test_datapath.c" "$src/uci_cfg.c" "$src/pon_peers.c" -lm
+"$tmp/test_datapath"
+for cmd in datapath gemport; do
+	rc=0
+	out="$("$tmp/test_datapath" "$cmd" -s "$tmp/absent.sock" -d "$tmp/absent.dev")" || rc=$?
+	[ "$rc" = 1 ] && [ "$out" = '{"error":"datapath_unavailable","service_ready":null,"count":null,"candidates":[]}' ] || {
+		echo "FAIL: $cmd without a daemon or kernel snapshot ($rc, $out)" >&2
+		exit 1
+	}
+done
 
 core_src="$here/../../zte-core/src"
 "$CC" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g \

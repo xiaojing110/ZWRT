@@ -368,6 +368,7 @@ hostapd_bss_get_status(struct ubus_context *ctx, struct ubus_object *obj,
 	struct hostapd_data *hapd = container_of(obj, struct hostapd_data, ubus.obj);
 	void *airtime_table, *dfs_table, *rrm_table, *wnm_table;
 	struct os_reltime now;
+	long cac_seconds;
 	char ssid[SSID_MAX_LEN + 1];
 	char phy_name[17];
 	size_t ssid_len = SSID_MAX_LEN;
@@ -424,12 +425,16 @@ hostapd_bss_get_status(struct ubus_context *ctx, struct ubus_object *obj,
 	blobmsg_close_table(&b, airtime_table);
 
 	/* DFS */
+	cac_seconds = hapd->iface->dfs_cac_ms / 1000;
 	dfs_table = blobmsg_open_table(&b, "dfs");
-	blobmsg_add_u32(&b, "cac_seconds", hapd->iface->dfs_cac_ms / 1000);
+	blobmsg_add_u32(&b, "cac_seconds", cac_seconds);
 	blobmsg_add_u8(&b, "cac_active", !!(hapd->iface->cac_started));
 	os_reltime_age(&hapd->iface->dfs_cac_start, &now);
+	if (now.sec < 0)
+		now.sec = 0;
 	blobmsg_add_u32(&b, "cac_seconds_left",
-			hapd->iface->cac_started ? hapd->iface->dfs_cac_ms / 1000 - now.sec : 0);
+			hapd->iface->cac_started && now.sec < cac_seconds ?
+			cac_seconds - now.sec : 0);
 	blobmsg_close_table(&b, dfs_table);
 
 	ubus_send_reply(ctx, req, b.head);

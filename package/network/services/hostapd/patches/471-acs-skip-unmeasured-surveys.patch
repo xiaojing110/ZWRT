@@ -1,0 +1,250 @@
+Subject: [PATCH] hostapd: keep unmeasured channels out of ACS interference averages
+
+Keep the noise floor fallback for drivers without a noise estimate. An
+empty observation window or absent usage counters are not measurements.
+Do not subtract TX from receive-only time. If all allowed channels lack
+samples, use the existing BSS estimate over the applicable hardware modes
+and clear that estimate between ACS runs. Only promote eligible primary
+channels and report a failed fallback through the outer ACS result once.
+Score measured secondary channels even if excluded as primaries, and
+recompute the EHT primary index for each candidate segment.
+
+--- a/src/ap/acs.c
++++ b/src/ap/acs.c
+@@ -340,6 +340,8 @@ static void acs_cleanup_mode(struct hostapd_hw_modes *mode)
+ 		dl_list_init(&chan->survey_list);
+ 		chan->flag |= HOSTAPD_CHAN_SURVEY_LIST_INITIALIZED;
+ 		chan->min_nf = 0;
++		chan->interference_bss_based = false;
++		chan->interference_factor = 0;
+ 		chan->punct_bitmap = 0;
+ 	}
+ }
+@@ -384,7 +386,9 @@ acs_survey_interference_factor(struct freq_survey *survey, s8 min_nf)
+ 	total = survey->channel_time;
+ 
+ 	if (survey->filled & SURVEY_HAS_CHAN_TIME_TX) {
+-		busy -= survey->channel_time_tx;
++		/* RX time alone does not include our own transmissions. */
++		if (survey->filled & SURVEY_HAS_CHAN_TIME_BUSY)
++			busy -= survey->channel_time_tx;
+ 		total -= survey->channel_time_tx;
+ 	}
+ 
+@@ -470,6 +474,9 @@ static int acs_get_bw_center_chan(int freq, enum bw_type bw)
+ 
+ static int acs_survey_is_sufficient(struct freq_survey *survey)
+ {
++	u64 tx = (survey->filled & SURVEY_HAS_CHAN_TIME_TX) ?
++		survey->channel_time_tx : 0;
++
+ 	if (!(survey->filled & SURVEY_HAS_NF)) {
+ 		survey->nf = -95;
+ 		wpa_printf(MSG_INFO,
+@@ -478,10 +485,10 @@ static int acs_survey_is_sufficient(struct freq_survey *survey)
+ 	}
+ 
+ 	if (!(survey->filled & SURVEY_HAS_CHAN_TIME)) {
+-		survey->channel_time = 0;
+ 		wpa_printf(MSG_INFO,
+ 			   "ACS: Survey for freq %d is missing channel time",
+ 			   survey->freq);
++		return 0;
+ 	}
+ 
+ 	if (!(survey->filled & SURVEY_HAS_CHAN_TIME_BUSY) &&
+@@ -489,9 +496,17 @@ static int acs_survey_is_sufficient(struct freq_survey *survey)
+ 		wpa_printf(MSG_INFO,
+ 			   "ACS: Survey for freq %d is missing RX and busy time (at least one is required)",
+ 			   survey->freq);
++		return 0;
+ 	}
+ 
+-	return 1;
++	/* Busy includes our transmissions but RX does not. */
++	if (survey->channel_time <= tx)
++		return 0;
++	if (survey->filled & SURVEY_HAS_CHAN_TIME_BUSY)
++		return survey->channel_time_busy >= tx &&
++			survey->channel_time_busy <= survey->channel_time;
++
++	return survey->channel_time_rx <= survey->channel_time - tx;
+ }
+ 
+ 
+@@ -602,12 +617,8 @@ static void acs_survey_mode_interference_factor(
+ 		    iface->conf->acs_exclude_dfs)
+ 			continue;
+ 
+-		if (!is_in_chanlist(iface, chan))
+-			continue;
+-
+-		if (!is_in_freqlist(iface, chan))
+-			continue;
+-
++		/* Lists restrict the primary. Measured adjacent and secondary
++		 * channels still contribute to the interference estimate. */
+ 		if (chan->max_tx_power < iface->conf->min_tx_power)
+ 			continue;
+ 
+@@ -837,16 +848,16 @@ acs_find_ideal_chan_mode(struct hostapd_iface *iface,
+ 	int bw320_offset = 0, ideal_bw320_offset = 0;
+ 	unsigned int k;
+ 	int secondary_channel = 1, freq_offset;
+-#ifdef CONFIG_IEEE80211BE
+-	int index_primary = 0;
+-#endif /* CONFIG_IEEE80211BE */
+ 
+ 	if (is_24ghz_mode(mode->mode))
+ 		secondary_channel = iface->conf->secondary_channel;
+ 
+ 	for (i = 0; i < mode->num_channels; i++) {
+ 		double total_weight = 0;
+ 		struct acs_bias *bias, tmp_bias;
++#ifdef CONFIG_IEEE80211BE
++		int index_primary = 0;
++#endif /* CONFIG_IEEE80211BE */
+ 
+ 		chan = &mode->channels[i];
+ 
+@@ -926,6 +937,10 @@ acs_find_ideal_chan_mode(struct hostapd_iface *iface,
+ 			factor += chan2->interference_factor;
+ 			total_weight += 1;
+ 
++			/* HT40 has a fixed secondary offset in the 2.4 GHz band. */
++			if (j && is_24ghz_mode(mode->mode))
++				continue;
++
+ 			if (!chan_pri_allowed(chan2))
+ 				continue;
+ 
+@@ -960,9 +975,7 @@ acs_find_ideal_chan_mode(struct hostapd_iface *iface,
+ 
+ 		/* If the AP is in the 5 GHz or 6 GHz band, lets prefer a less
+ 		 * crowded primary channel if one was found in the segment */
+-		if (iface->current_mode &&
+-		    iface->current_mode->mode == HOSTAPD_MODE_IEEE80211A &&
+-		    chan != best) {
++		if (mode->mode == HOSTAPD_MODE_IEEE80211A && chan != best) {
+ 			wpa_printf(MSG_DEBUG,
+ 				   "ACS: promoting channel %d over %d (less interference %Lg/%Lg)",
+ 				   best->chan, chan->chan,
+@@ -1246,26 +1259,17 @@ static int acs_study_survey_based(struct hostapd_iface *iface)
+ }
+ 
+ 
+-static int acs_study_bss_based(struct hostapd_iface *iface)
++static void acs_study_bss_mode(struct hostapd_hw_modes *mode,
++			       const struct wpa_scan_results *scan_res)
+ {
+-	struct wpa_scan_results *scan_res;
+ 	int j;
+ 
+-	wpa_printf(MSG_DEBUG, "ACS: Trying BSS-based ACS");
+-
+-	scan_res = hostapd_driver_get_scan_results(iface->bss[0]);
+-	if (!scan_res) {
+-		wpa_printf(MSG_INFO, "ACS: Scan request failed");
+-		hostapd_setup_interface_complete(iface, 1);
+-		return -1;
+-	}
+-
+-	for (j = 0; j < iface->current_mode->num_channels; j++) {
++	for (j = 0; j < mode->num_channels; j++) {
+ 		struct hostapd_channel_data *chan;
+ 		unsigned int bss_on_ch = 0;
+ 		size_t i;
+ 
+-		chan = &iface->current_mode->channels[j];
++		chan = &mode->channels[j];
+ 		for (i = 0; i < scan_res->num; i++) {
+ 			struct wpa_scan_res *bss = scan_res->res[i];
+ 
+@@ -1279,22 +1283,51 @@ static int acs_study_bss_based(struct hostapd_iface *iface)
+ 		chan->interference_factor = bss_on_ch;
+ 		chan->interference_bss_based = true;
+ 	}
++}
++
++
++static int acs_study_bss_based(struct hostapd_iface *iface)
++{
++	struct wpa_scan_results *scan_res;
++	int i;
++
++	wpa_printf(MSG_DEBUG, "ACS: Trying BSS-based ACS");
++
++	scan_res = hostapd_driver_get_scan_results(iface->bss[0]);
++	if (!scan_res) {
++		wpa_printf(MSG_INFO, "ACS: Scan request failed");
++		return -1;
++	}
++
++	/* Automatic hardware mode is resolved only after ACS. */
++	for (i = 0; i < iface->num_hw_features; i++) {
++		struct hostapd_hw_modes *mode = &iface->hw_features[i];
++
++		if (!hostapd_hw_skip_mode(iface, mode))
++			acs_study_bss_mode(mode, scan_res);
++	}
+ 
+ 	wpa_scan_results_free(scan_res);
+ 	return 0;
+ }
+ 
+ 
+-static int acs_study_options(struct hostapd_iface *iface)
++static struct hostapd_channel_data *
++acs_study_options(struct hostapd_iface *iface)
+ {
+-	if (acs_study_survey_based(iface) == 0)
+-		return 0;
++	struct hostapd_channel_data *chan;
++
++	if (acs_study_survey_based(iface) == 0) {
++		chan = acs_find_ideal_chan(iface);
++		if (chan)
++			return chan;
++	}
+ 
+-	wpa_printf(MSG_INFO, "ACS: Survey based ACS failed");
++	wpa_printf(MSG_INFO, "ACS: No usable survey candidate");
+ 	if (acs_study_bss_based(iface) == 0)
+-		return 0;
++		return acs_find_ideal_chan(iface);
+ 
+-	return -1;
++	return NULL;
+ }
+ 
+ 
+@@ -1303,13 +1336,7 @@ static void acs_study(struct hostapd_iface *iface)
+ 	struct hostapd_channel_data *ideal_chan;
+ 	int err;
+ 
+-	err = acs_study_options(iface);
+-	if (err < 0) {
+-		wpa_printf(MSG_ERROR, "ACS: All study options have failed");
+-		goto fail;
+-	}
+-
+-	ideal_chan = acs_find_ideal_chan(iface);
++	ideal_chan = acs_study_options(iface);
+ 	if (!ideal_chan) {
+ 		wpa_printf(MSG_ERROR, "ACS: Failed to compute ideal channel");
+ 		err = -1;
+@@ -1322,11 +1349,11 @@ static void acs_study(struct hostapd_iface *iface)
+ 	iface->conf->punct_bitmap = ideal_chan->punct_bitmap;
+ #endif /* CONFIG_IEEE80211BE */
+ 
++	/* A 5 GHz HT40 primary can change even without VHT, HE or EHT. */
++	acs_adjust_secondary(iface);
+ 	if (iface->conf->ieee80211ac || iface->conf->ieee80211ax ||
+-	    iface->conf->ieee80211be) {
+-		acs_adjust_secondary(iface);
++	    iface->conf->ieee80211be)
+ 		acs_adjust_center_freq(iface);
+-	}
+ 
+ 	err = hostapd_select_hw_mode(iface);
+ 	if (err) {

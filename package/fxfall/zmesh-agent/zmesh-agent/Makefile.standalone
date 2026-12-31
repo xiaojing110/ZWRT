@@ -73,7 +73,7 @@ else
   ACTIVE_SRCS := $(BASE_SRCS)
 endif
 
-.PHONY: all bin test cross-aarch64 clean
+.PHONY: all bin test test-ft-sae cross-aarch64 clean
 
 all: bin test
 
@@ -82,7 +82,18 @@ bin:
 	$(CC) $(CFLAGS) $(ACTIVE_SRCS) src/agent/zmesh_agent_main.c \
 		-o $(BUILD_DIR)/bin/zmesh-agent
 
-test:
+test-ft-sae:
+	@mkdir -p $(BUILD_DIR)/tests
+	$(CC) $(BASE_CFLAGS) -DZMESH_AGENT_MOD_ZWRT $(SAN_FLAGS) \
+		$(ZWRT_SRCS) tests/test_zwrt_ft_sae.c \
+		-o $(BUILD_DIR)/tests/test_zwrt_ft_sae
+	$(BUILD_DIR)/tests/test_zwrt_ft_sae
+	$(CC) $(BASE_CFLAGS) -DZMESH_AGENT_MOD_ZWRT -DZMESH_NO_WSC $(SAN_FLAGS) \
+		$(ZWRT_SRCS) tests/test_zwrt_ft_sae.c \
+		-o $(BUILD_DIR)/tests/test_zwrt_ft_sae_nowsc
+	$(BUILD_DIR)/tests/test_zwrt_ft_sae_nowsc
+
+test: test-ft-sae
 	@mkdir -p $(BUILD_DIR)/tests
 	# 1-2. Pure 0-preset-backend base contract (default WSC & pruned -DZMESH_NO_WSC)
 	$(CC) $(BASE_CFLAGS) $(SAN_FLAGS) $(BASE_SRCS) tests/test_zmesh_agent.c \
@@ -115,9 +126,10 @@ test:
 		$(ZWRT_SRCS) tests/test_zwrt_fttr.c \
 		-o $(BUILD_DIR)/tests/test_zwrt_fttr
 	$(BUILD_DIR)/tests/test_zwrt_fttr
+	sh tests/test_agent_init.sh
 	$(CC) $(CFLAGS) $(SAN_FLAGS) -DZMESH_AGENT_MOD_ZWRT \
 		src/common/zmesh_common.c src/common/zmesh_crypto.c src/common/zmesh_1905.c \
-		src/backends/backend_zwrt.c tests/test_zwrt_ac_m3.c \
+		src/agent/zmesh_onboard_fsm.c src/backends/backend_zwrt.c tests/test_zwrt_ac_m3.c \
 		-o $(BUILD_DIR)/tests/test_zwrt_ac_m3
 	$(BUILD_DIR)/tests/test_zwrt_ac_m3
 	# 8. ZWRT Wi-Fi clients: iw station dump in the daemon, radio netdev names

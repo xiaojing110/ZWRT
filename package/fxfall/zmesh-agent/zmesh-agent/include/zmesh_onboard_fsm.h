@@ -56,6 +56,9 @@ struct zmesh_onboard_verdict {
 const char *zmesh_onboard_state_name(zmesh_onboard_state_t st);
 const char *zmesh_os_flavor_name(zmesh_os_flavor_t fl);
 
+/* A disabled default interface needs an exact factory name, not just a prefix. */
+bool zmesh_onboard_default_ssid(const char *ssid);
+
 /*
  * Evaluate the 5-state anti-hijack onboarding FSM against `root_prefix`
  * ("" for live "/", or a digital-twin sandbox directory for host unit tests)

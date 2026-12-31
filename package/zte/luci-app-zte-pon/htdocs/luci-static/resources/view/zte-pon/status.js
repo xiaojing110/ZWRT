@@ -136,6 +136,35 @@ function masterSwitchRaw(st) {
 	return (v == null) ? _('unset') : String(v);
 }
 
+function emptyFlowsMessage(st) {
+	var drv = st.driver || {};
+	var pond = st.pond || {};
+	var dp = st.datapath;
+	if (!dp || dp.error || !Array.isArray(dp.candidates))
+		return _('Flow details unavailable. Check zte-pond and the kernel snapshot.');
+	if (dp.source === 'kernel')
+		return _('The kernel reports no applied flows. The zte-pond candidate list is unavailable.');
+	if (Number(drv.flow_count) > 0)
+		return _('The kernel reports %d applied flows, but zte-pond returned no candidates. Refresh to compare again.').format(Number(drv.flow_count));
+	if (pond.protocol === 'omci' && /^(gpon|xgpon|xgspon)$/.test(drv.mode)) {
+		if (Number(drv.onu_state_num) === 5 && pond.channel_available === false)
+			return _('The driver reports O5, but zte-pond reports no OMCI channel. Check the daemon and its PON device.');
+		if (pond.backend_state === 'waiting_o5')
+			return _('Waiting for O5');
+	}
+	if (pond.backend_state === 'oam_discovery')
+		return _('OAM Discovery');
+	if (pond.backend_state === 'oam_auth')
+		return _('OAM Auth');
+	if (pond.backend_state === 'auth_failed')
+		return _('Auth Failed');
+	if (pond.backend_state === 'waiting_link')
+		return _('Waiting for link');
+	if (pond.channel_available === true && pond.backend_state === 'provisioning')
+		return _('Waiting for OLT OMCI/OAM provisioning to push GEM/VLAN flows...');
+	return _('No flow candidates reported yet.');
+}
+
 function snSourceLabel(src) {
 	switch (src) {
 	case 'uci': return _('UCI');
@@ -1205,11 +1234,23 @@ return view.extend({
 	buildFlowsCard: function(st) {
 		var self = this;
 		var dp = st.datapath || {};
+		var drv = st.driver || {};
 		var pond = st.pond || null;
 		var ctx = this.bindContext || {};
 		var baseDev = this.getPonBaseDev(st);
 		var iptvInstalled = !!(ctx.iptv ? ctx.iptv.installed : ctx.iptv_installed);
-		var flows = Array.isArray(dp.candidates) ? dp.candidates : [];
+		// Stopping the laser can leave the last kernel mappings in memory.
+		var inactive = '';
+		var masterOff = !masterSwitchOn(st) && !api.flagOn(drv.tx_enabled);
+		if (masterOff || drv.init_stage === 'disabled' || (pond && pond.backend_state === 'disabled'))
+			inactive = _('PON Disabled');
+		else if (drv.present === false)
+			inactive = _('Driver Unavailable');
+		var available = !inactive && !dp.error && Array.isArray(dp.candidates);
+		var flows = available ? dp.candidates : [];
+		var subtitle = !available ? '' : (dp.source === 'kernel'
+			? _('Kernel flow snapshot (%d entries)').format(flows.length)
+			: _('Flow candidates from zte-pond (%d entries)').format(flows.length));
 
 		var derivedVids = [];
 		flows.forEach(function(f) {
@@ -1217,7 +1258,7 @@ return view.extend({
 			if (sp.vid !== null && derivedVids.indexOf(sp.vid) === -1)
 				derivedVids.push(sp.vid);
 		});
-		var oltVlans = (pond && Array.isArray(pond.vlan_ids) && pond.vlan_ids.length)
+		var oltVlans = (available && pond && Array.isArray(pond.vlan_ids) && pond.vlan_ids.length)
 			? pond.vlan_ids.join(', ')
 			: (derivedVids.length ? derivedVids.join(', ') : '');
 
@@ -1361,15 +1402,15 @@ return view.extend({
 					]);
 				}))
 			])
-		]) : E('div', { 'class': 'zpon-empty' }, _('Waiting for OLT OMCI/OAM provisioning to push GEM/VLAN flows...'));
+		]) : E('div', { 'class': 'zpon-empty' }, inactive || emptyFlowsMessage(st));
 
-		var diagBanners = this.buildFirewallDiagBanners(st, flows);
+		var diagBanners = inactive ? [] : this.buildFirewallDiagBanners(st, flows);
 
 		return E('section', { 'class': 'zpon-card' }, [
 			E('div', { 'class': 'zpon-card-header' }, [
 				E('div', {}, [
 					E('h3', { 'class': 'zpon-card-title' }, _('Provisioned XGEM / T-CONT / VLAN Flows')),
-					E('div', { 'class': 'zpon-card-sub' }, _('Active OLT-pushed datapath mappings (%d entries) · One-click WAN, IPTV & D-13 bridge binding').format(flows.length))
+					subtitle ? E('div', { 'class': 'zpon-card-sub' }, subtitle) : ''
 				]),
 				oltVlans ? api.pill('info', _('OLT VLANs: %s').format(oltVlans)) : ''
 			])

@@ -1,0 +1,39 @@
+Subject: [PATCH] wifi: mt76: mt7996: expose host TX token occupancy
+
+Report the mt76 host token limit and occupancy separately from WED
+hardware counters. Snapshot the shared pool under token_lock and print
+after unlocking. A separate read-only file avoids touching TX statistics.
+
+--- a/mt7996/debugfs.c
++++ b/mt7996/debugfs.c
+@@ -1127,6 +1127,22 @@
+ 
+ DEFINE_SHOW_ATTRIBUTE(mt7996_xmit_queues);
+ 
++static int
++mt7996_tx_tokens_show(struct seq_file *file, void *data)
++{
++	struct mt7996_dev *dev = file->private;
++	u32 host_tokens, host_used;
++
++	spin_lock_bh(&dev->mt76.token_lock);
++	host_tokens = dev->mt76.token_size;
++	host_used = dev->mt76.token_count;
++	spin_unlock_bh(&dev->mt76.token_lock);
++
++	seq_printf(file, "host_tokens=%u\nhost_used=%u\n", host_tokens, host_used);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(mt7996_tx_tokens);
++
+ static int
+ mt7996_twt_stats(struct seq_file *s, void *data)
+ {
+@@ -1260,6 +1276,7 @@
+ 	debugfs_create_file("xmit-queues", 0400, dir, dev,
+ 			    &mt7996_xmit_queues_fops);
+ 	debugfs_create_file("tx_stats", 0400, dir, dev, &mt7996_tx_stats_fops);
++	debugfs_create_file("tx_tokens", 0400, dir, dev, &mt7996_tx_tokens_fops);
+ 	debugfs_create_atomic_t("tx_nokey_drops", 0400, dir,
+ 				&dev->tx_nokey_drops);
+ 	debugfs_create_file("sys_recovery", 0600, dir, dev,

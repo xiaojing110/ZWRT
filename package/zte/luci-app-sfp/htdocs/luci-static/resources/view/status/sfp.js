@@ -236,7 +236,7 @@ return view.extend({
 					return callSfpSetSpeed(port.ifname, data.sfp.mode);
 				}).then(function(res) {
 					if (!res || !res.ok)
-						throw new Error((res && res.error) ? res.error : _('Failed to apply port configuration.'));
+						throw new Error((res && res.error) ? _(res.error) : _('Failed to apply port configuration.'));
 					ui.hideModal();
 					if (isCombo) {
 						var finalMedia = data.sfp.media || initialMedia;

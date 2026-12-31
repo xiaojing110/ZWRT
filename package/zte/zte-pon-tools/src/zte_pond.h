@@ -607,6 +607,7 @@ struct zte_pond_ctx {
 	struct zte_pon_flow flows[ZTE_PON_MAX_FLOWS];
 	uint32_t flow_count;
 	bool service_ready;
+	bool flow_truncated;
 	uint16_t active_alloc_id;
 	uint16_t active_gem_id;
 	uint16_t tcont_count;

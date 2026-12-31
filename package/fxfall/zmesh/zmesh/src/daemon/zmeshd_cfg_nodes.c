@@ -850,15 +850,22 @@ ZMESHD_FUNC bool load_json_config(struct zmeshd_state *st, const char *conf_path
 		st->roam_cfg.roam_11v = bv;
 		st->intent.roam_11v = bv;
 	}
-	if (json_get_str(buf, "roam_11r", s, sizeof(s)) && s[0]) {
-		if (strcasecmp(s, "auto") == 0)
-			st->roam_cfg.roam_11r_mode = ZMESH_11R_AUTO;
-		else if (strcmp(s, "1") == 0 || strcasecmp(s, "true") == 0 || strcasecmp(s, "on") == 0)
-			st->roam_cfg.roam_11r_mode = ZMESH_11R_ON;
-		else
-			st->roam_cfg.roam_11r_mode = ZMESH_11R_OFF;
-	} else if (json_get_bool(buf, "roam_11r", &bv)) {
-		st->roam_cfg.roam_11r_mode = bv ? ZMESH_11R_ON : ZMESH_11R_OFF;
+	{
+		/* A nested profile's roam_11r is not the global switch. */
+		struct zmesh_jspan root = { buf, n };
+		st->roam_cfg.global_11r_off = false;
+		if (zmesh_json_get_str(root, "roam_11r", s, sizeof(s)) && s[0]) {
+			if (strcasecmp(s, "auto") == 0)
+				st->roam_cfg.roam_11r_mode = ZMESH_11R_AUTO;
+			else if (strcmp(s, "1") == 0 || strcasecmp(s, "true") == 0 || strcasecmp(s, "on") == 0)
+				st->roam_cfg.roam_11r_mode = ZMESH_11R_ON;
+			else
+				st->roam_cfg.roam_11r_mode = ZMESH_11R_OFF;
+			st->roam_cfg.global_11r_off = st->roam_cfg.roam_11r_mode == ZMESH_11R_OFF;
+		} else if (zmesh_json_get_bool(root, "roam_11r", &bv)) {
+			st->roam_cfg.roam_11r_mode = bv ? ZMESH_11R_ON : ZMESH_11R_OFF;
+			st->roam_cfg.global_11r_off = !bv;
+		}
 	}
 	st->intent.roam_11r = (st->roam_cfg.roam_11r_mode == ZMESH_11R_ON);
 
@@ -1300,10 +1307,12 @@ ZMESHD_FUNC void set_node_cred(struct zmeshd_state *st,
 	st->creds[free_idx].cred.port = port ? port : 80U;
 	(void)snprintf(st->creds[free_idx].cred.username,
 		       sizeof(st->creds[free_idx].cred.username),
-		       "%s", (user && user[0]) ? user : st->default_user);
+		       "%.*s", (int)sizeof(st->creds[free_idx].cred.username) - 1,
+		       (user && user[0]) ? user : st->default_user);
 	(void)snprintf(st->creds[free_idx].cred.password,
 		       sizeof(st->creds[free_idx].cred.password),
-		       "%s", pass ? pass : st->default_pass);
+		       "%.*s", (int)sizeof(st->creds[free_idx].cred.password) - 1,
+		       pass ? pass : st->default_pass);
 	st->creds[free_idx].cred.has_explicit = true;
 }
 

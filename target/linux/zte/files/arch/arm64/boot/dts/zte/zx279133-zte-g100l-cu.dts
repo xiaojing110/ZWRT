@@ -2,62 +2,36 @@
 /*
  * Device Tree for China Unicom ZTE ZXHN G100L (vid=77, Wi-Fi 6 FTTR master).
  *
- * Verified from a live stock G100L unit (read-only shell inspection,
- * Linux G100L 5.4.196 #6 SMP Fri Aug 30 09:07:13 CST 2024 aarch64):
- *
- *  - SoC / ID:  ZTE ZX279133 (dual Cortex-A53), /proc/capability/boardtype:
- *               type=G100L, flag=1, vid=77 (0x4d), cpuname=ZX279133.
- *               (/usr/pre_plugin/pre_CuInform_G100S)
+ * Hardware summary:
+ *  - SoC / ID:  ZTE ZX279133 (dual Cortex-A53), vid=77 (0x4d).
  *  - Memory:    512 MiB DDR @ 0x80000000:
  *                 * 0x93000000..0x95000000  woe_ddr_reserved 32 MiB (MT7916 WOE)
- *                 * 0x9ff70000..0xa0000000  secmon_reserved 576 KiB (patch=9ff70000)
- *  - Flash:     256 MiB SPI-NAND HYF2GQ4UTACAE (flashid 01,25,01,25),
- *               128 KiB PEB, 2 KiB page, 128 B OOB. Stock /proc/mtd:
- *                 0x00000000..0x00300000  u-boot          3 MiB (RO)
- *                 0x00300000..0x00500000  others          2 MiB (RO)
- *                 0x00500000..0x00700000  parameter tags  2 MiB (RO)
- *                 0x00700000..0x00900000  wlan            2 MiB (RO, MT7916 caldata + paramtag)
- *                 0x00900000..0x01100000  usercfg         8 MiB (RO)
- *                 0x01100000..0x01700000  preplugin       6 MiB (RO)
- *                 0x01700000..0x04700000  kernel1        48 MiB (rootfs1=0x02ac0000)
- *                 0x04700000..0x07700000  kernel2        48 MiB (rootfs2=0x03000000)
- *                 0x07700000..0x08700000  framework      16 MiB
- *                 0x08700000..0x09700000  framework1     16 MiB
- *                 0x09700000..0x0ff00000  plugin_data   104 MiB
- *                 0x0ff00000..0x10000000  bbt_reserved    1 MiB (RO)
- *  - Ethernet:  /proc/capability/ethernetopt:
- *                 eth0: 2500Mbps full, port 57, optical 0 (ZX279201 XMAC3)
- *                 eth1..eth3: 1000Mbps full, ports 1..3, optical 0
- *                 eth4: 2500Mbps full, port 4, optical 1 (FTTR downstream)
- *               SSP0 silicon@0 uses spi-cpha @ 15 MHz (ZX279201 companion).
- *               Stock modules load rlt8226b and zx279051.
+ *                 * 0x9ff70000..0xa0000000  secmon_reserved 576 KiB
+ *  - Flash:     256 MiB SPI-NAND (128 KiB PEB, 2 KiB page, 128 B OOB):
+ *                 0x00000000..0x01700000  u-boot/others/tags/wlan/usercfg/preplugin (RO)
+ *                 0x01700000..0x02700000  kernel          16 MiB bare FIT
+ *                 0x02700000..0x0ff00000  ubi            216 MiB linux,ubi
+ *                 0x0ff00000..0x10000000  bbt_reserved     1 MiB (RO)
+ *  - Ethernet:  1x 2.5G port (port 57, ZX279201 XMAC3 via SSP0 spi-cpha @ 15 MHz),
+ *               3x 1G ports (ports 1..3), 1x 2.5G FTTR downstream (port 4).
  *  - Upstream:  i2c-0 (14f03000.i2c, p0-6/p0-7, 100 kHz): 0x50/0x51/0x54,
- *               tx-pwrdown-gpio = gpio2.2 (phandle 0x15 -> gpio@10d10080).
- *               /tagparam holds both 1028 B bob_GN28L96_gpon.bin (ZTE_XGPON1ASY
- *               / GN28L97 / 20240831h) and bob_GN28L96_epon.bin (ZTE_XEPON_ASY
- *               / GN28L97 / 20240831h).
+ *               tx-pwrdown-gpio = gpio2.2.
  *  - FTTR:      i2c-1 (14f04000.i2c, p0-8/p0-9, 100 kHz): 0x24/0x54/0x60,
- *               UX3326 module, 1344 B bob_ux3326.bin (ZTE_GPON_OLT_A- /
- *               UX3326 1.0 / 20240831X).
- *  - Wi-Fi 6:   MediaTek MT7916 DBDC (verified from /wlan/caldata 196608 B
- *               header 0x7916 [16 79], /kmodule/mt7916.ko, /kmodule/wltbl.ko,
- *               /etc/wireless/mt7916/, /etc/wireless/ated_ext_7916, and
- *               /proc/capability/portinfo wifi=2). Dual PCIe0/1 + 32 MiB WOE
- *               enabled.
- *  - USB/VoIP:  Dual xHCI (usb3@15008000 & usb3@15010000, portinfo usb=2,
- *               DT status="ok"); 1x POTS (slicinfo=3, tdm/dsp_dev/voip_codec).
+ *               UX3326 downstream mini-OLT.
+ *  - Wi-Fi 6:   MediaTek MT7916 DBDC (dual PCIe0/1 + 32 MiB WOE).
+ *  - USB/VoIP:  Dual xHCI (usb3@15008000 & usb3@15010000); 1x POTS.
  *
- * Candidate / unverified on real G100L hardware:
- *  - Front-panel LEDs and reset button GPIOs below are carried over from the
- *    vid=77 G7615V2 baseline (stock DT uses zxic,zx-leds / zxic,gpio-keys).
- *  - Exact 2.5G C45 PHY ID (stock /sys/bus/mdio_bus/devices is empty;
- *    alternate BOMs may ship ZX279051 instead of RTL8226B/RTL8221B).
- *  - U-Boot env / FIT boot command (no UART inspected).
- *  - Cold boot, persistent flash, rollback, and zwrt-ppu-selftest --all.
+ * Front-panel LEDs, keys, and PWM3 PON LED (p0-13) are verified on hardware
+ * along with retained-config sysupgrade persistence.
+ *
+ * Remaining candidate notes:
+ *  - Alternate hardware BOMs may ship ZX279051 instead of RTL8226B/RTL8221B
+ *    on the 2.5G C45 PHY.
  */
 /dts-v1/;
 
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/pwm/pwm.h>
 #include <dt-bindings/input/input.h>
 #include "zx279133-xgpon-onu.dtsi"
 
@@ -65,7 +39,7 @@
 	model = "ZTE ZXHN G100L (China Unicom)";
 	compatible = "zte,g100l-cu", "zte,zxhn-g100l-cu", "zte,zx279133";
 
-	/* Candidate: reset button GPIO carried over from vid=77 G7615V2. */
+	/* Front-panel keys (verified on hardware). */
 	keys {
 		compatible = "gpio-keys";
 
@@ -73,6 +47,20 @@
 			label = "reset";
 			gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+
+		button-wps {
+			label = "wps";
+			gpios = <&gpio0 0 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_WPS_BUTTON>;
+			debounce-interval = <60>;
+		};
+
+		button-wlan {
+			label = "wlan";
+			gpios = <&gpio1 14 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RFKILL>;
 			debounce-interval = <60>;
 		};
 	};
@@ -84,20 +72,20 @@
 		led-upgrade = &led_power;
 	};
 
-	/* Candidate: LED GPIOs carried over from vid=77 G7615V2. */
+	/* Front-panel GPIO LEDs (verified on hardware). */
 	leds {
 		compatible = "gpio-leds";
 
 		led_power: led-power {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_POWER;
-			gpios = <&gpio1 13 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio1 6 GPIO_ACTIVE_LOW>;
 			default-state = "on";
 		};
 
-		led-pon {
+		led-net {
 			color = <LED_COLOR_ID_GREEN>;
-			function = "pon";
+			function = "wan";
 			gpios = <&gpio1 12 GPIO_ACTIVE_LOW>;
 			default-state = "off";
 		};
@@ -112,15 +100,8 @@
 		led-wlan {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN;
-			gpios = <&gpio1 6 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio1 13 GPIO_ACTIVE_LOW>;
 			linux,default-trigger = "phy0tpt";
-			default-state = "off";
-		};
-
-		led-wps {
-			color = <LED_COLOR_ID_GREEN>;
-			function = LED_FUNCTION_WPS;
-			gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;
 			default-state = "off";
 		};
 
@@ -130,6 +111,13 @@
 			gpios = <&gpio0 13 GPIO_ACTIVE_LOW>;
 			linux,default-trigger = "usbport";
 			trigger-sources = <&usb2_port1>, <&usb3_port1>;
+			default-state = "off";
+		};
+
+		led-usb2 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "usb2";
+			gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
 			default-state = "off";
 		};
 
@@ -176,17 +164,29 @@
 		};
 	};
 
+	pwmleds {
+		compatible = "pwm-leds";
+
+		led-pon {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "pon";
+			pwms = <&pwm 3 1000000 PWM_POLARITY_INVERTED>;
+			max-brightness = <1>;
+			default-state = "off";
+		};
+	};
+
 	reserved-memory {
 		/*
 		 * Dedicated 32 MiB window at 0x93000000 for MT7916 Wi-Fi WOE
-		 * offload (woe@19200000), matching vid=77 G7615V2.
+		 * offload (woe@19200000).
 		 */
 		woe_ddr_reserved: buffer@93000000 {
 			reg = <0x0 0x93000000 0x0 0x02000000>;
 			no-map;
 		};
 
-		/* EL3 Secure Monitor / PSCI resident region (OEM patch=9ff70000). */
+		/* EL3 Secure Monitor / PSCI resident region. */
 		secmon_reserved: buffer@9ff70000 {
 			reg = <0x0 0x9ff70000 0x0 0x00090000>;
 			no-map;
@@ -213,7 +213,7 @@
 		bdinfo@0 {
 			compatible = "zxic,zx279133-board", "zxic,zx-board";
 			board_info_id = <0x4d>;
-			board_info_name = "G100L", "V1.0";
+			board_info_name = "G100L", "V2.0";
 			outerphy_desc_name = "", "phy_RTL8226", "";
 		};
 	};
@@ -232,12 +232,12 @@
 	};
 };
 
-/* CPU DVFS uses only PWM0 (p0-13); release p0-8/p0-9 for fttr_i2c SCL/SDA. */
+/* Keep p0-13 muxed as PWM3 for led-pon (CPU DVFS uses PWM1); release p0-8/p0-9 for fttr_i2c SCL/SDA. */
 &pwm_pins {
 	pins = "p0-13";
 };
 
-/* Both xHCI controllers are enabled in stock DT (portinfo usb=2). */
+/* Both xHCI controllers are enabled on G100L hardware. */
 &usb2 {
 	status = "okay";
 };
@@ -416,16 +416,12 @@
 			partition@1700000 {
 				label = "kernel";
 				reg = <0x01700000 0x01000000>;
-				/* Keep read-only until U-Boot bootcmd & flash rollback are verified */
-				read-only;
 			};
 
 			partition@2700000 {
 				compatible = "linux,ubi";
 				label = "ubi";
 				reg = <0x02700000 0x0d800000>;
-				/* Keep read-only until U-Boot bootcmd & flash rollback are verified */
-				read-only;
 			};
 
 			partition@ff00000 {

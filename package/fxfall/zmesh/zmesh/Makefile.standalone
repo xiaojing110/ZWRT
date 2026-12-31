@@ -170,6 +170,11 @@ test: bins plugins
 		-o $(BUILD_DIR)/tests/test_owrt_ubus_twin
 	$(BUILD_DIR)/tests/test_owrt_ubus_twin
 	$(CC) $(CFLAGS) $(SAN_FLAGS) -DZMESH_MOD_BUILTIN \
+		-DZMESH_BUILTIN_MOD_OWRT_UBUS \
+		$(COMMON_SRCS) $(TRANS_SRCS) $(DAEMON_SUPPORT_SRCS) \
+		tests/test_owrt_ubus_ft.c $(DL_LIBS) -o $(BUILD_DIR)/tests/test_owrt_ubus_ft
+	$(BUILD_DIR)/tests/test_owrt_ubus_ft
+	$(CC) $(CFLAGS) $(SAN_FLAGS) -DZMESH_MOD_BUILTIN \
 		-DZMESH_BUILTIN_MOD_OWRT_UBUS -DZMESH_BUILTIN_MOD_AIMESH \
 		$(COMMON_SRCS) $(TRANS_SRCS) \
 		src/modules/proto_owrt_ubus.c src/modules/proto_aimesh.c \

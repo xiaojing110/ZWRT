@@ -1310,7 +1310,7 @@ static int drv_prepare_pon_nh_if_needed(const struct nnp_driver *drv,
 	if (!drv->pon.present_in_fw)
 		return -ENODEV;
 	nh->pon_uplink = 1U;
-	if (nh->pon_gem_id == 0U) {
+	if (nh->pon_gem_id == 0U && !nh->pon_llid0) {
 		rc = nnp_pon_lookup_gem_by_vlan(drv, vid12, &gem, &qid9);
 		if (rc != 0)
 			return rc;

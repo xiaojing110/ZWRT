@@ -450,6 +450,17 @@ struct nnp_tx_slot {
 	u32 len;
 };
 
+/* IDM queue 0 is shared by OMCI and EPON OAM. Protected by q0_tx_lock. */
+struct nnp_q0_stats {
+	u64 epoch;
+	u64 done_delta;
+	u64 done_wraps;
+	u64 reclaimed;
+	u64 excess_events;
+	u64 excess;
+	u64 full;
+};
+
 struct nnp_ge_subport {
 	struct nnp_priv *priv;
 	struct net_device *ndev;
@@ -671,6 +682,7 @@ struct nnp_priv {
 	u64 tx_pon_data_frames;
 	u64 tx_q0_omci_frames;
 	u64 tx_q0_oam_frames;
+	struct nnp_q0_stats q0_stats;
 	u64 tx_hw_csum_ok;
 	u64 tx_sw_csum_fallback;
 	u32 rx_last_dma;

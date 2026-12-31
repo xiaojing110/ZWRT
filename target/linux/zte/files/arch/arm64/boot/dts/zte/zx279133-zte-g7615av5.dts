@@ -53,7 +53,7 @@
  *
  * Flash layout follows the plain "kernel + shared UBI" scheme used by
  * F7005MV3/G7615 in ZWRT. The FIT starts at the physical start of the
- * OEM kernel1 slot (0x1700000) so the vendor chainloader can still boot it:
+ * kernel1 slot (0x1700000) so the bootloader can boot it directly:
  *   0x00000000..0x01700000  u-boot/others/tags/wlan/usercfg/middle  (RO)
  *   0x01700000..0x02700000  kernel  16 MiB  bare FIT
  *   0x02700000..0x10000000  ubi    217 MiB linux,ubi (rootfs + rootfs_data)
@@ -61,6 +61,7 @@
 /dts-v1/;
 
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
 
 #include "zx279133-xgpon-onu.dtsi"
 
@@ -108,6 +109,36 @@
 			gpios = <&gpio3 0 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RFKILL>;
 			debounce-interval = <60>;
+		};
+	};
+
+	/*
+	 * Dual-colour power LED: two dies of one lamp driven by two SoC GPIOs:
+	 * green (gpio3.1, default on) and red (gpio3.2, default off), both
+	 * active-low and verified on hardware via gpio3 register toggling.
+	 */
+	aliases {
+		led-boot = &led_power;
+		led-failsafe = &led_power;
+		led-running = &led_power;
+		led-upgrade = &led_power;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led_power: led-power {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_POWER;
+			gpios = <&gpio3 1 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
+
+		led_power_red: led-power-red {
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_POWER;
+			gpios = <&gpio3 2 GPIO_ACTIVE_LOW>;
+			default-state = "off";
 		};
 	};
 

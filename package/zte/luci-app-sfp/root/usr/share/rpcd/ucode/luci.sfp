@@ -2,7 +2,7 @@
 // Native rpcd/ucode backend for luci-app-sfp (SFP/SFP+ diagnostics, speed & Combo 2.5G/SFP+ media control).
 'use strict';
 
-import { access, glob, popen, readfile } from 'fs';
+import { access, glob, open, popen, readfile } from 'fs';
 import { cursor } from 'uci';
 
 const VALID_MODES = [ 'auto', '10000', '2500', '1000_an', '1000_noan' ];
@@ -457,6 +457,132 @@ function findTargetPort(ifname) {
 	return null;
 }
 
+// A previous apply may have succeeded without saving the speed.
+function opticalMode(ifname, saved) {
+	let et = parseEthtool(ifname);
+	if (et.autoneg == 'off') {
+		if (et.speed == '10000Mb/s') return '10000';
+		if (et.speed == '2500Mb/s') return '2500';
+		if (et.speed == '1000Mb/s') return '1000_noan';
+	}
+	if (et.autoneg == 'on')
+		return et.speed == '1000Mb/s' ? '1000_an' : 'auto';
+	return index(VALID_MODES, saved) >= 0 ? saved : 'auto';
+}
+
+// The driver can publish the new mux setting before phylink starts.
+// Even a failed write can leave the port on the other medium.
+function portFailure(ifname, original, error, rc, speed) {
+	let result = { ok: false, ifname, error };
+	if (rc)
+		result.rc = rc;
+	if (!original)
+		return result;
+
+	let path = '/sys/class/net/' + ifname + '/combo_media';
+	let live = readComboMedia(path);
+	if (live == original)
+		return result;
+	if (!live) {
+		result.error = 'Port change failed and the active medium could not be read. Check the active port.';
+		return result;
+	}
+
+	result.rollback_rc = system([ APPLY_BIN, ifname, speed || '', original ]);
+	if (readComboMedia(path) != original || result.rollback_rc != 0) {
+		result.applied = true;
+		result.error = 'Port change failed and the previous settings could not be restored or verified. Check the active port.';
+	}
+	return result;
+}
+
+function applyPort(target, media, mode) {
+	let ifname = target.ifname;
+	let active = target.combo_capable ? readComboMedia('/sys/class/net/' + ifname + '/combo_media') : 'sfp';
+	if (!active)
+		return { ok: false, error: 'Cannot read the active port medium.' };
+	if (!media && active == 'rj45')
+		return { ok: false, error: 'Port is currently in 2.5G RJ45 mode; switch to 10G SFP+ mode first' };
+
+	// Only stage local changes. Never save another writer's pending edits
+	// or a setting rejected by the driver.
+	let cur = cursor();
+	let pending = cur && cur.load('sfp') && cur.changes('sfp');
+	if (length(pending?.sfp))
+		return { ok: false, error: 'Apply or revert pending SFP changes first.' };
+
+	let before = pending && cur.get_all('sfp', ifname);
+	if (!pending || !cur.set('sfp', ifname, 'port') ||
+	    (media && !cur.set('sfp', ifname, 'media', media)) ||
+	    (mode && !cur.set('sfp', ifname, 'mode', mode)))
+		return { ok: false, error: 'Cannot update the SFP configuration. The port was not changed.' };
+
+	let result = { ok: true, ifname };
+	if (media)
+		result.media = media;
+
+	let original = media && media != active ? active : null;
+	if (media == 'rj45') {
+		let speed = original ? opticalMode(ifname, before?.mode) : null;
+		let rc = system([ APPLY_BIN, ifname, '', 'rj45' ]);
+		if (rc != 0)
+			return portFailure(ifname, original, 'Failed to switch port media to 2.5G RJ45 (exit ' + rc + ')', rc, speed);
+	} else {
+		if (original) {
+			// The module capabilities are only available after switching the mux.
+			let rc = system([ APPLY_BIN, ifname, '-', 'sfp' ]);
+			if (rc != 0)
+				return portFailure(ifname, original, 'Failed to switch port media to 10G SFP+ (exit ' + rc + ')', rc);
+		}
+
+		let et = parseEthtool(ifname);
+		let raw = readRawEeprom(ifname, target.has_sfp_opt && !target.has_sfp_bus);
+		let allowed = computeAllowedModes(et, parseEeprom(raw) != null);
+		if (mode && index(allowed, mode) < 0)
+			return portFailure(ifname, original, 'Selected speed mode is not supported by current SFP module');
+
+		// Keep the stored preference when the caller only requested a
+		// media change. Fall back once if the current module needs it.
+		let speed = mode || before?.mode || 'auto';
+		if (index(allowed, speed) < 0)
+			speed = 'auto';
+
+		// Pass the live medium explicitly on a combo port. Otherwise
+		// sfp-apply may switch back to a stale UCI medium.
+		let args = [ APPLY_BIN, ifname, speed ];
+		if (target.combo_capable)
+			push(args, 'sfp');
+		let rc = system(args);
+		if (rc != 0)
+			return portFailure(ifname, original, 'Failed to apply speed via ethtool (exit ' + rc + ')', rc);
+		result.mode = speed;
+	}
+
+	// A fresh cursor sees changes made while the external command ran.
+	// This narrows, but cannot close, the race with non-RPC UCI writers.
+	let check = cursor();
+	let changes = check && check.load('sfp') && check.changes('sfp');
+	if (changes && (length(changes.sfp) ||
+	    sprintf('%J', check.get_all('sfp', ifname)) != sprintf('%J', before)))
+		return { ok: false, ifname, applied: true, error: 'Port setting applied but not saved. Review the concurrent SFP changes first.' };
+	if (!changes || !cur.commit('sfp'))
+		return { ok: false, ifname, applied: true, error: 'Port setting applied but not saved. Check storage and try again.' };
+	return result;
+}
+
+function setPort(target, media, mode) {
+	// The helper locks one hardware command. Serialize the entire RPC,
+	// including both commands of a copper-to-optical switch and the commit.
+	let lock = open('/tmp/luci-sfp.lock', 'a');
+	if (!lock || !lock.lock('xn')) {
+		lock?.close();
+		return { ok: false, error: 'Cannot lock the SFP configuration. Try again.' };
+	}
+	let result = applyPort(target, media, mode);
+	lock.close();
+	return result;
+}
+
 const methods = {
 	status: {
 		call: function() {
@@ -563,28 +689,7 @@ const methods = {
 			if (!target)
 				return { ok: false, error: 'Interface does not have SFP support' };
 
-			if (target.combo_capable) {
-				let act = readComboMedia('/sys/class/net/' + ifname + '/combo_media') || 'sfp';
-				if (act == 'rj45')
-					return { ok: false, error: 'Port is currently in 2.5G RJ45 mode; switch to 10G SFP+ mode first' };
-			}
-
-			let et = parseEthtool(ifname);
-			let raw = readRawEeprom(ifname, target.has_sfp_opt && !target.has_sfp_bus);
-			let allowed = computeAllowedModes(et, parseEeprom(raw) != null);
-			if (index(allowed, mode) < 0)
-				return { ok: false, error: 'Selected speed mode is not supported by current SFP module' };
-
-			let cur = cursor();
-			cur.set('sfp', ifname, 'port');
-			cur.set('sfp', ifname, 'mode', mode);
-			cur.commit('sfp');
-
-			let rc = system([ APPLY_BIN, ifname, mode ]);
-			if (rc != 0)
-				return { ok: false, ifname: ifname, mode: mode, rc: rc, error: 'Failed to apply speed via ethtool (exit ' + rc + ')' };
-
-			return { ok: true, ifname: ifname, mode: mode };
+			return setPort(target, null, mode);
 		}
 	},
 
@@ -609,56 +714,7 @@ const methods = {
 			if (!target || !target.combo_capable)
 				return { ok: false, error: 'Interface does not support combo media switching' };
 
-			let cur = cursor();
-
-			if (media == 'rj45') {
-				let rc = system([ APPLY_BIN, ifname, '', 'rj45' ]);
-				if (rc != 0)
-					return { ok: false, ifname: ifname, media: media, rc: rc, error: 'Failed to switch port media to 2.5G RJ45 (exit ' + rc + ')' };
-
-				cur.set('sfp', ifname, 'port');
-				cur.set('sfp', ifname, 'media', 'rj45');
-				cur.commit('sfp');
-				return { ok: true, ifname: ifname, media: 'rj45' };
-			}
-
-			// Target media is 'sfp': switch hardware mux & phylink first so module
-			// capabilities are live before validating or applying optical speed.
-			let mrc = system([ APPLY_BIN, ifname, '-', 'sfp' ]);
-			if (mrc != 0)
-				return { ok: false, ifname: ifname, media: 'sfp', rc: mrc, error: 'Failed to switch port media to 10G SFP+ (exit ' + mrc + ')' };
-
-			let savedMode = cur.get('sfp', ifname, 'mode') || 'auto';
-			if (index(VALID_MODES, savedMode) < 0)
-				savedMode = 'auto';
-			let effMode = hasReqMode ? reqMode : savedMode;
-
-			let et = parseEthtool(ifname);
-			let raw = readRawEeprom(ifname, target.has_sfp_opt && !target.has_sfp_bus);
-			let hasMod = parseEeprom(raw) != null;
-			let allowed = computeAllowedModes(et, hasMod);
-
-			if (hasMod && index(allowed, effMode) < 0) {
-				cur.set('sfp', ifname, 'port');
-				cur.set('sfp', ifname, 'media', 'sfp');
-				cur.commit('sfp');
-				system([ APPLY_BIN, ifname, 'auto', 'sfp' ]);
-				if (hasReqMode)
-					return { ok: false, ifname: ifname, media: 'sfp', error: 'Switched to 10G SFP+, but selected speed mode is not supported by the inserted module' };
-				effMode = 'auto';
-			}
-
-			cur.set('sfp', ifname, 'port');
-			cur.set('sfp', ifname, 'media', 'sfp');
-			if (hasReqMode)
-				cur.set('sfp', ifname, 'mode', effMode);
-			cur.commit('sfp');
-
-			let src = system([ APPLY_BIN, ifname, effMode, 'sfp' ]);
-			if (src != 0)
-				return { ok: false, ifname: ifname, media: 'sfp', mode: effMode, rc: src, error: 'Switched to 10G SFP+, but failed to apply speed (exit ' + src + ')' };
-
-			return { ok: true, ifname: ifname, media: 'sfp', mode: effMode };
+			return setPort(target, media, media == 'sfp' && hasReqMode ? reqMode : null);
 		}
 	}
 };

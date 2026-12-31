@@ -292,7 +292,9 @@ size_t zmesh_rrm_balance_tick(struct zmeshd_state *st, uint64_t now_ms)
 				const char *rssid = r->ssid[0] ? r->ssid : st->intent.ssid;
 				int8_t est;
 
-				if (r->disabled || zmesh_mac_is_zero(r->bssid))
+				if (!zmeshd_roam_candidate_ready(st, r) ||
+				    !zmesh_is_valid_primary_channel(r->band, r->channel) ||
+				    zmesh_mac_is_zero(r->bssid))
 					continue;
 				if (memcmp(r->bssid, tr->bssid, 6U) == 0)
 					continue;

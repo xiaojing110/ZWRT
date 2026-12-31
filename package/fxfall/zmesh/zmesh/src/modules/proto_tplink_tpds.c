@@ -279,9 +279,9 @@ static void tp_copy_str(char *dst, size_t cap, const char *src)
 		return;
 	}
 	{
-		size_t n = strnlen(src, cap - 1U);
-		if (n > 0U)
-			memcpy(dst, src, n);
+		size_t n;
+		for (n = 0U; n < cap - 1U && src[n]; ++n)
+			dst[n] = src[n];
 		dst[n] = '\0';
 	}
 }

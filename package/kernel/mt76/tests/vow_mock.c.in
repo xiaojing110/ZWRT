@@ -1,0 +1,73 @@
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+typedef unsigned long long u64;
+enum { VOW_DRR_CTRL_AIRTIME_DEFICIT_BOUND = 7 };
+struct mt7915_dev { bool vow_atf_en; };
+struct band { int band_idx; };
+struct mt7996_phy { struct band *mt76; };
+struct mt7996_dev { bool vow_atf_en; struct mt7996_phy phys[3]; };
+#define mt7996_for_each_phy(dev,phy) for ((phy)=(dev)->phys; (phy) != (dev)->phys+3; (phy)++)
+static int expected, calls, failures[6];
+static int mt7915_mcu_set_vow_feature_ctrl(struct mt7915_dev *dev)
+{
+    assert(dev->vow_atf_en==expected && calls==0);
+    return failures[calls++];
+}
+static int mt7915_mcu_set_vow_drr_ctrl(struct mt7915_dev *dev, void *sta, int cmd, int val)
+{
+    assert(dev->vow_atf_en==expected && calls==1 && !sta && !val && cmd==VOW_DRR_CTRL_AIRTIME_DEFICIT_BOUND);
+    return failures[calls++];
+}
+static int mt7996_mcu_set_vow_drr_ctrl(struct mt7996_dev *dev, int band, void *sta, void *mvif, int cmd, int val)
+{
+    assert(dev->vow_atf_en==expected && calls==2*band && !sta && !mvif && !val && cmd==VOW_DRR_CTRL_AIRTIME_DEFICIT_BOUND);
+    return failures[calls++];
+}
+static int mt7996_mcu_set_vow_feature_ctrl(struct mt7996_phy *phy)
+{
+    assert(calls==2*phy->mt76->band_idx+1);
+    return failures[calls++];
+}
+/* READ_HANDLERS */
+int main(void)
+{
+    const int result[] = {0, -ENOMEM, -EIO};
+    const u64 writes[] = {0,1,3};
+    struct mt7915_dev a = {0};
+    struct band bands[] = {{0},{1},{2}};
+    struct mt7996_dev b = {.phys={{&bands[0]}, {&bands[1]}, {&bands[2]}}};
+    int old_false_success=0, new_false_success=0, cases=0, unchanged=0;
+    for (int n=0; n<3; ++n) {
+        u64 val = writes[n], got=42;
+        expected = !!val;
+        for(int i=0;i<3;++i) for(int j=0;j<3;++j) {
+            failures[0]=result[i]; failures[1]=result[j];
+            int first_error = i ? result[i] : result[j];
+            a.vow_atf_en=!expected; calls=0;
+            int before=old_set(&a,val);
+            assert(before==result[j] && calls==2 && a.vow_atf_en==expected);
+            old_false_success += before==0 && first_error!=0;
+            a.vow_atf_en=!expected; calls=0;
+            int after=mt7915_vow_atf_set(&a,val);
+            assert(after==first_error && calls==2 && a.vow_atf_en==expected);
+            assert(!mt7915_vow_atf_get(&a,&got) && !!got==expected);
+            new_false_success += after==0 && first_error!=0;
+            ++cases;
+        }
+        for(int pos=0;pos<=6;++pos) {
+            for(int k=0;k<6;++k) failures[k]=k==pos ? -EIO : 0;
+            b.vow_atf_en=!expected; calls=0;
+            int rc=mt7996_vow_atf_set(&b,val);
+            assert(rc==(pos<6?-EIO:0) && calls==(pos<6?pos+1:6));
+            assert(!mt7996_vow_atf_get(&b,&got) && !!got==expected);
+            ++unchanged;
+        }
+    }
+    assert(cases==27 && unchanged==21 && old_false_success==6 && new_false_success==0);
+    printf("mt7915: %d cases, false success before=%d after=%d, send order retained\n",cases,old_false_success,new_false_success);
+    printf("mt7996: %d unchanged cases, 3 simulated PHYs, correct first error and no rollback\n",unchanged);
+    return 0;
+}

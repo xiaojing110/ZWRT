@@ -133,11 +133,12 @@ static void test_m2_r2_dirty_mac_and_split_ssid_counterproof(void)
 struct mock_hapd_twin {
 	int cmd_srv;
 	int ev_srv;
+	const char *const *status_sequence;
 	volatile int stop;
 	unsigned set_nr_cnt;
 	unsigned rm_nr_cnt;
-	char last_set_nr[256];
-	char last_rm_nr[128];
+	char last_set_nr[1024];
+	char last_rm_nr[1024];
 };
 
 static void *mock_hapd_thread(void *arg)
@@ -182,6 +183,8 @@ static void *mock_hapd_thread(void *arg)
 					"ssid[1]=中兴 \\\"Mesh\\\" 客厅\n"
 					"num_sta[1]=1\n"
 					"chan_util_avg=128\n";
+				if (tw->status_sequence && *tw->status_sequence)
+					st_resp = *tw->status_sequence++;
 				(void)send(tw->cmd_srv, st_resp, strlen(st_resp), 0);
 			} else if (strcmp(buf, "STA-FIRST") == 0) {
 				/* One that never got through the handshake */
@@ -226,6 +229,29 @@ static struct frag_capture g_fcap;
 
 static void test_m2_r3_r4_special_ssid_gc_frag_and_twin_hapd(void)
 {
+	/* Give even the unavailable states a plausible channel and BSSID. */
+#define BSS_FIELDS "channel=36\nbssid[0]=02:5a:4d:00:01:05\nssid[0]=Home\n"
+	static const char *const status_sequence[] = {
+		"state=ENABLED\n" BSS_FIELDS,
+		"state=DFS\n" BSS_FIELDS,
+		"state=ACS\n" BSS_FIELDS,
+		"state=HT_SCAN\n" BSS_FIELDS,
+		"state=NO_IR\n" BSS_FIELDS,
+		"state=COUNTRY_UPDATE\n" BSS_FIELDS,
+		"state=UNINITIALIZED\n" BSS_FIELDS,
+		"state=DISABLED\n" BSS_FIELDS,
+		"state=ENABLED_PENDING\n" BSS_FIELDS,
+		BSS_FIELDS,
+		"FAIL\n",
+		"state=ENABLED\nchannel=36\nssid[0]=Home\n",
+		"state=ENABLED\nbssid[0]=02:5a:4d:00:01:05\nssid[0]=Home\n",
+		"state=ENABLED\nbss[0]=phy1-ap00\n" BSS_FIELDS,
+		"state=ENABLED\nbss[]=phy1-ap0\n" BSS_FIELDS,
+		"state=ENABLED\nbss[4294967296]=phy1-ap0\n" BSS_FIELDS,
+		"state=ENABLED\n" BSS_FIELDS "bss[",
+		NULL
+	};
+#undef BSS_FIELDS
 	const char *special_ssid = "中兴 \"Mesh\" 客厅";
 	struct zmeshd_state *st = zmeshd_state_alloc();
 	struct owrt_peer op;
@@ -290,6 +316,7 @@ static void test_m2_r3_r4_special_ssid_gc_frag_and_twin_hapd(void)
 	assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, cpair) == 0);
 	assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, epair) == 0);
 	memset(&twin, 0, sizeof(twin));
+	twin.status_sequence = status_sequence;
 	twin.cmd_srv = cpair[1];
 	twin.ev_srv  = epair[1];
 	assert(pthread_create(&th, NULL, mock_hapd_thread, &twin) == 0);
@@ -303,7 +330,25 @@ static void test_m2_r3_r4_special_ssid_gc_frag_and_twin_hapd(void)
 						 cpair[0], epair[0],
 						 tmp_sock1, tmp_sock2) == 0);
 	st->local_hapd.last_scan_ms = 1000ULL;
+	for (c = 0U; status_sequence[c]; c++) {
+		size_t want = c == 0U ? 1U : 0U;
+
+		zmeshd_local_hapd_poll(&st->local_hapd, 1000ULL);
+		assert(zmeshd_collect_roam_cand_pool(st) == want);
+		assert(zmeshd_synthesize_nr_for_radio(st, bss_remote, "Home", 1U,
+						      parsed_nr, 4U, NULL) == want);
+		if (c == 1U) {
+			const struct zmesh_radio_ir *local = &st->local_hapd.radios[0];
+
+			assert(bssid_channel(st, local->bssid, NULL) < 0);
+		}
+		if (c == 0U)
+			st->local_hapd.vaps[0].last_nr_hash = 17U;
+		else
+			assert(!st->local_hapd.vaps[0].last_nr_hash);
+	}
 	zmeshd_local_hapd_poll(&st->local_hapd, 1000ULL);
+	assert(zmeshd_collect_roam_cand_pool(st) == 1U);
 	assert(st->local_hapd.radios[0].present && st->local_hapd.radios[0].bssid_verified);
 	assert(strcmp(st->local_hapd.radios[0].ssid, special_ssid) == 0);
 	assert(st->local_hapd.radios[0].bssid[5] == 0x05U);
@@ -341,8 +386,138 @@ static void test_m2_r3_r4_special_ssid_gc_frag_and_twin_hapd(void)
 	assert(twin.set_nr_cnt == 1U);
 	assert(twin.rm_nr_cnt == 0U);
 
+	/* Legacy remote radios omit state. A measured down/up transition
+	 * must invalidate both the candidate pool and the 11k topology. */
+	{
+		struct zmesh_radio_ir *remote = &st->nodes[idx_b].radios[0];
+		uint32_t sig = compute_cluster_nr_topo_sig(st);
+
+		assert(zmeshd_collect_roam_cand_pool(st) == 2U);
+		assert(bssid_channel(st, bss_remote, NULL) == 149);
+		remote->valid |= ZMESH_RV_STATE;
+		remote->up = false;
+		assert(zmeshd_collect_roam_cand_pool(st) == 1U);
+		assert(compute_cluster_nr_topo_sig(st) != sig);
+		assert(zmeshd_synthesize_nr_for_radio(st, st->local_hapd.radios[0].bssid,
+						      special_ssid, 1U, parsed_nr, 4U, NULL) == 0U);
+		/* A manual trigger must not restore the filtered target by its old channel. */
+		assert(bssid_channel(st, bss_remote, NULL) < 0);
+		rpc_handle_roam_trigger(st, "{\"sta_mac\":\"aa:bb:cc:00:00:01\","
+					"\"dst_bssid\":\"02:5a:4d:02:00:05\"}", jbuf, sizeof(jbuf));
+		assert(strstr(jbuf, "target_unavailable") && strstr(jbuf, "\"frames_sent\":0"));
+		remote->up = true;
+		assert(bssid_channel(st, bss_remote, NULL) == 149);
+		assert(zmeshd_collect_roam_cand_pool(st) == 2U);
+		assert(compute_cluster_nr_topo_sig(st) == sig);
+	}
+
+	/* Channel 37 is valid only on 6 GHz. A manual steer must also
+	 * skip the invalid 5 GHz target omitted by the pool and 11k. */
+	{
+		struct zmesh_radio_ir *remote = &st->nodes[idx_b].radios[0];
+		int target_band;
+
+		remote->channel = 37U;
+		assert(zmeshd_collect_roam_cand_pool(st) == 1U);
+		assert(zmeshd_synthesize_nr_for_radio(st, st->local_hapd.radios[0].bssid,
+						      special_ssid, 1U, parsed_nr, 4U, NULL) == 0U);
+		assert(bssid_channel(st, bss_remote, &target_band) == 0 && target_band == 1);
+		rpc_handle_roam_trigger(st, "{\"sta_mac\":\"aa:bb:cc:00:00:01\","
+					"\"dst_bssid\":\"02:5a:4d:02:00:05\"}", jbuf, sizeof(jbuf));
+		assert(strstr(jbuf, "target_channel_unknown") && strstr(jbuf, "\"frames_sent\":0"));
+		remote->channel = 0U;
+		rpc_handle_node_action(st, "{\"action\":\"steer\",\"al_mac\":\"02:00:00:00:00:99\","
+				       "\"target_bssid\":\"02:5a:4d:02:00:05\"}", jbuf, sizeof(jbuf));
+		assert(strstr(jbuf, "target_channel_unknown"));
+		remote->band = 2U;
+		remote->channel = 37U;
+		assert(bssid_channel(st, bss_remote, &target_band) == 37 && target_band == 2);
+		remote->band = 1U;
+		remote->channel = 149U;
+		rpc_handle_node_action(st, "{\"action\":\"steer\",\"al_mac\":\"02:00:00:00:00:99\","
+				       "\"target_bssid\":\"02:5a:4d:00:01:05\",\"channel\":37}",
+				       jbuf, sizeof(jbuf));
+		assert(strstr(jbuf, "target_channel_unknown"));
+	}
+
+	/* Local duplicates may overlap while VAPs are being rebuilt.
+	 * A down STATUS wins in both orders, also for an explicit steer. */
+	{
+		struct zmesh_radio_ir *a = &st->local_hapd.radios[0];
+		struct zmesh_radio_ir *b = &st->local_hapd.radios[1];
+
+		assert(a->up && a->channel && !b->present);
+		*b = *a;
+		b->up = false;
+		assert(bssid_channel(st, a->bssid, NULL) < 0);
+		assert(!zmeshd_roam_candidate_ready(st, a));
+		b->up = true;
+		a->up = false;
+		assert(bssid_channel(st, b->bssid, NULL) < 0);
+		assert(!zmeshd_roam_candidate_ready(st, b));
+		a->up = true;
+		memset(b, 0, sizeof(*b));
+		assert(bssid_channel(st, a->bssid, NULL) == a->channel);
+	}
+
+	/* A supplied channel must not override a known down VAP. */
+	{
+		struct zmesh_radio_ir *local = &st->local_hapd.radios[0];
+		const uint8_t other[6] = { 0x02, 0x5a, 0x4d, 0x05, 0, 0x01 };
+		struct zmesh_radio_ir *remote = &st->nodes[idx_b].radios[0];
+		struct zmesh_node_ir *copy;
+		uint8_t saved_local_ch = local->channel;
+		int target_band;
+
+		assert(bssid_channel(st, other, &target_band) == 0 && target_band == -1);
+		assert(st->node_count < ZMESH_MAX_NODES);
+		copy = &st->nodes[st->node_count];
+		/* Simulate stale observations during topology convergence. */
+		memset(copy, 0, sizeof(*copy));
+		copy->online = true;
+		copy->radio_count = 1U;
+		copy->radios[0] = *remote;
+		st->node_count++;
+		remote->channel = 0U;
+		assert(bssid_channel(st, bss_remote, NULL) == 149);
+		copy->online = false;
+		assert(bssid_channel(st, bss_remote, NULL) == 0);
+		remote->channel = 149U;
+		copy->online = true;
+		st->nodes[idx_b].online = false;
+		assert(bssid_channel(st, bss_remote, NULL) == 149);
+		st->nodes[idx_b].online = true;
+		copy->radios[0] = *local;
+		copy->radios[0].channel = 44U;
+		local->channel = 0U;
+		assert(bssid_channel(st, local->bssid, NULL) == 44);
+		local->channel = saved_local_ch;
+		local->up = false;
+		assert(bssid_channel(st, local->bssid, NULL) < 0);
+		assert(zmeshd_collect_roam_cand_pool(st) == 1U);
+		assert(zmeshd_synthesize_nr_for_radio(st, bss_remote, special_ssid, 1U,
+						      parsed_nr, 4U, NULL) == 0U);
+		{
+			uint32_t sig = compute_cluster_nr_topo_sig(st);
+
+			copy->radios[0].channel = 48U;
+			assert(compute_cluster_nr_topo_sig(st) == sig);
+		}
+		rpc_handle_node_action(st, "{\"action\":\"steer\",\"al_mac\":\"02:00:00:00:00:99\","
+				       "\"target_bssid\":\"02:5a:4d:00:01:05\",\"channel\":36}",
+				       jbuf, sizeof(jbuf));
+		assert(strstr(jbuf, "target_unavailable"));
+		local->up = true;
+		copy->radios[0].present = false;
+		memcpy(copy->radios[0].bssid, other, sizeof(other));
+		assert(bssid_channel(st, other, NULL) == 0);
+		st->node_count--;
+		memset(copy, 0, sizeof(*copy));
+	}
+
 	/* Offline node GC (M2-R3): remote node goes offline -> REMOVE_NEIGHBOR issued! */
 	st->nodes[idx_b].online = false;
+	assert(bssid_channel(st, bss_remote, NULL) < 0);
 	zmeshd_reconcile_11k_neighbors(st, 15000ULL, true);
 	assert(twin.rm_nr_cnt == 1U);
 	assert(strstr(twin.last_rm_nr, "02:5a:4d:02:00:05") != NULL);

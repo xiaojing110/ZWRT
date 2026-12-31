@@ -2366,6 +2366,30 @@ static int nnp_dbg_ext_hooks_show(struct seq_file *m, void *v)
 }
 DEFINE_SHOW_ATTRIBUTE(nnp_dbg_ext_hooks);
 
+static void nnp_dbg_q0_show(struct seq_file *m, struct nnp_priv *priv)
+{
+	struct nnp_q0_stats stats;
+	unsigned long flags;
+	u64 omci, oam;
+	u16 pending, done;
+
+	/* Use only the last reclaim sample. Reading this file must not poll IDM. */
+	spin_lock_irqsave(&priv->q0_tx_lock, flags);
+	stats = priv->q0_stats;
+	omci = priv->tx_q0_omci_frames;
+	oam = priv->tx_q0_oam_frames;
+	pending = priv->q0_tx_pending;
+	done = priv->q0_tx_done_hw;
+	spin_unlock_irqrestore(&priv->q0_tx_lock, flags);
+
+	seq_printf(m, "q0_epoch=%llu q0_submitted=%llu q0_omci=%llu q0_oam=%llu "
+		   "q0_pending=%u q0_full=%llu q0_done16=%u q0_done_wraps=%llu "
+		   "q0_done_delta=%llu q0_reclaimed=%llu q0_excess_events=%llu q0_excess=%llu\n",
+		   stats.epoch, omci + oam, omci, oam, pending, stats.full, done,
+		   stats.done_wraps, stats.done_delta, stats.reclaimed,
+		   stats.excess_events, stats.excess);
+}
+
 static int nnp_dbg_pon_status_show(struct seq_file *m, void *v)
 {
 	struct nnp_kmod_priv *vpriv = m->private;
@@ -2386,6 +2410,7 @@ static int nnp_dbg_pon_status_show(struct seq_file *m, void *v)
 		   pon->omci_tx_mode, pon->active_tx_path);
 	seq_printf(m, "sn=%s loid=%s loid_status=%u eqd=%u\n",
 		   pon->sn_str, pon->loid_str, pon->loid_auth_status, pon->hw_eqd);
+	nnp_dbg_q0_show(m, &vpriv->base);
 	seq_printf(m, "ploam_rx=%u ploam_tx=%u omci_rx=%u omci_tx=%u irq=%llu\n",
 		   pon->ploam_rx_cnt, pon->ploam_tx_cnt,
 		   pon->omci_rx_cnt, pon->omci_tx_cnt, pon->irq_cnt);

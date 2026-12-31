@@ -1,0 +1,57 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Only a retained G100 WAN pair needs the lan5 -> eth0 rename. A fresh
+# installation puts the combo port in br-lan, with no WAN pair to migrate.
+
+. /lib/functions.sh
+[ "$(board_name)" = zte,g100 ] || exit 0
+
+nppt=/proc/device-tree/soc/ethernet@19000000
+[ -r "$nppt/label" ] && [ "$(tr -d '\0\r\n' < "$nppt/label")" = eth0 ] || exit 0
+[ ! -e "$nppt/zte,default-wan" ] && [ ! -e /sys/class/net/lan5 ] || exit 0
+[ -d /sys/class/net/eth0 ] || exit 1
+
+ucode - <<'EOF'
+let uci = require('uci').cursor();
+let net = uci.get_all('network');
+let pending = uci.changes('network');
+if (!net || !pending || pending.network)
+	exit(1);
+
+// Both devices must agree. A retry can have just the LED left to update.
+let old = net.wan?.device;
+if (old !== 'lan5' && old !== 'eth0')
+	exit(0);
+for (let wan in [ net.wan, net.wan6 ])
+	if (wan?.['.type'] !== 'interface' || wan.device !== old || wan.ifname || wan.type)
+		exit(0);
+
+// Do not guess the role of a port referenced by a bridge, VLAN or other device.
+for (let id, section in net) {
+	for (let key in [ 'name', 'ifname', 'device', 'ports' ]) {
+		if (key == 'device' && (id == 'wan' || id == 'wan6'))
+			continue;
+		let value = section[key];
+		for (let dev in (type(value) == 'array' ? value : [ value ]))
+			if (type(dev) == 'string' && match(dev, /(^|[[:space:]])(eth0|lan5)([.:[:space:]]|$)/))
+				exit(0);
+	}
+}
+
+// Stage both changes in memory before a single commit. Keep a failed script
+// for retry instead of relying on boot's unconditional final uci commit.
+if (old == 'lan5' && (!uci.set('network', 'wan', 'device', 'eth0') ||
+    !uci.set('network', 'wan6', 'device', 'eth0') || !uci.commit('network')))
+	exit(1);
+
+// 99-zte-leds-sync already replaces obsolete g100:sfp entries. It leaves a
+// bound green:sfp alone, even if the saved netdev name is stale.
+let led = uci.get_all('system', 'led_sfp');
+if (led?.['.type'] == 'led' && led.sysfs === 'green:sfp' &&
+    led.trigger === 'netdev' && led.dev === 'lan5') {
+	pending = uci.changes('system');
+	if (!pending || pending.system ||
+	    !uci.set('system', 'led_sfp', 'dev', 'eth0') || !uci.commit('system'))
+		exit(1);
+}
+EOF

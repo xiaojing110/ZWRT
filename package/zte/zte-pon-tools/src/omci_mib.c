@@ -1475,6 +1475,8 @@ void zte_omci_mib_reset(struct zte_pond_ctx *ctx)
 	memset(ctx->tables, 0, sizeof(ctx->tables));
 	ctx->mib_count = 0;
 	ctx->mib_data_sync = 0;
+	/* Reprovisioning can finish before the deferred flow refresh. */
+	ctx->flow_truncated = false;
 	ctx->upload_count = 0;
 	ctx->has_table_snap = false;
 	ctx->snap_len = 0;

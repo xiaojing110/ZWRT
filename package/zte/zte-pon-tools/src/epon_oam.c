@@ -649,30 +649,6 @@ static void pad_fixed_ascii(uint8_t *dst, size_t len, const char *src)
 	memcpy(dst, src, n);
 }
 
-static void oam_add_flow(struct zte_pond_ctx *ctx, uint16_t u_vid,
-			 uint16_t a_vid, uint8_t vlan_act)
-{
-	size_t i;
-
-	for (i = 0; i < ctx->flow_count; i++) {
-		if (ctx->flows[i].uni_vid == u_vid &&
-		    ctx->flows[i].ani_vid == a_vid &&
-		    ctx->flows[i].vlan_act == vlan_act)
-			return;
-	}
-	if (ctx->flow_count >= ZTE_PON_MAX_FLOWS)
-		return;
-	ctx->flows[ctx->flow_count++] = (struct zte_pon_flow){
-		.alloc_id = 0,
-		.gem_id = 0,
-		.uni_vid = u_vid,
-		.ani_vid = a_vid,
-		.pbit_mask = 0xffU,
-		.vlan_act = vlan_act,
-	};
-	ctx->vlan_rule_count++;
-}
-
 static bool epon_auth_is_mac_only(const struct zte_pond_ctx *ctx)
 {
 	return ctx && strcmp(ctx->cfg.epon_auth_mode, "mac") == 0;
@@ -761,10 +737,12 @@ static void handle_ctc_churning(struct zte_pond_ctx *ctx,
 	zte_secure_zero(resp, sizeof(resp));
 
 	ctx->oam_churning_cnt++;
-	zte_pond_log_event(ctx, "oam",
-			   "CTC Triple Churning key_idx=%u (%uB, total=%u)",
-			   (unsigned int)out_idx, (unsigned int)key_len,
-			   (unsigned int)ctx->oam_churning_cnt);
+	/* Some OLTs rotate every 20 s. Leave room for faults in the event ring. */
+	if (ctx->oam_churning_cnt <= 3U || ctx->oam_churning_cnt % 100U == 0U)
+		zte_pond_log_event(ctx, "oam",
+				   "CTC Triple Churning key_idx=%u (%uB, total=%u)",
+				   (unsigned int)out_idx, (unsigned int)key_len,
+				   (unsigned int)ctx->oam_churning_cnt);
 	epon_maybe_mark_service_ready(ctx, "ctc_churning");
 }
 
@@ -991,6 +969,133 @@ static void oam_parse_obj_context(uint16_t leaf, const uint8_t *val, uint8_t w,
 	}
 }
 
+static uint8_t oam_ge_ports(const struct zte_pond_ctx *ctx)
+{
+	uint8_t ports = ctx->cfg.ge_ports ? ctx->cfg.ge_ports : 4U;
+
+	return ports > ZTE_OAM_MAX_PORTS ? ZTE_OAM_MAX_PORTS : ports;
+}
+
+/* Build the proposed union before changing the per-port Get response or
+ * the datapath. A rule can be referenced by several UNIs.
+ */
+static uint8_t oam_collect_port_vlan(struct zte_pon_flow *rows, size_t *count,
+				     const uint8_t *val, uint8_t len)
+{
+	size_t off, step;
+
+	if (!len)
+		return 0x80U; /* Unconfigured port. */
+	switch (val[0]) {
+	case 0: /* Transparent */
+		return len == 1U ? 0x80U : 0x86U;
+	case 1: /* Tag: one TPID/TCI */
+		if (len != 5U)
+			return 0x86U;
+		off = 1U;
+		step = 4U;
+		break;
+	case 2: /* Translation: default tag, then pairs of old/new tags */
+	case 4: /* Trunk: default tag, then an array of tags */
+		step = val[0] == 2U ? 8U : 4U;
+		off = 5U;
+		if (len < off || (len - off) % step ||
+		    (val[0] == 2U && len == off))
+			return 0x86U;
+		break;
+	default:
+		/* Preserve opaque modes for Get, as before. No inferred flow. */
+		return 0x80U;
+	}
+
+	for (; off < len; off += step) {
+		uint16_t uni = oam_be16(val + off + 2U) & 0x0fffU;
+		uint16_t ani = oam_be16(val + off + step - 2U) & 0x0fffU;
+		size_t i;
+
+		if (!uni || uni > 4094U || !ani || ani > 4094U)
+			return 0x86U;
+		for (i = 0; i < *count; i++) {
+			if (rows[i].uni_vid == uni && rows[i].ani_vid == ani)
+				break;
+		}
+		if (i < *count)
+			continue;
+		if (*count >= ZTE_PON_MAX_FLOWS)
+			return 0x87U;
+		rows[(*count)++] = (struct zte_pon_flow){
+			.uni_vid = uni,
+			.ani_vid = ani,
+			.pbit_mask = 0xffU,
+			.vlan_act = uni == ani ? ZTE_PON_VLAN_PASS :
+						 ZTE_PON_VLAN_TRANSLATE,
+		};
+	}
+	return 0x80U;
+}
+
+static uint8_t oam_set_port_vlan(struct zte_pond_ctx *ctx,
+				 const struct oam_port_sel *sel,
+				 const uint8_t *val, uint8_t len)
+{
+	struct zte_pon_flow rows[ZTE_PON_MAX_FLOWS] = { 0 };
+	size_t i, j, count = 0, kept = 0;
+	uint8_t ports = oam_ge_ports(ctx);
+
+	if (!sel->valid || sel->first >= ports || !len)
+		return 0x86U;
+	if (len > sizeof(ctx->oam_ctc.ports[0].vlan_raw))
+		return 0x87U;
+
+	for (i = 0; i < ports; i++) {
+		const struct zte_oam_ctc_port *port = &ctx->oam_ctc.ports[i];
+		bool replace = i >= sel->first && i < sel->first + sel->count;
+		uint8_t rc = oam_collect_port_vlan(rows, &count,
+					replace ? val : port->vlan_raw,
+					replace ? len : port->vlan_raw_len);
+
+		if (rc != 0x80U)
+			return rc;
+	}
+
+	/* The driver uses the first translation. Keep surviving rows in
+	 * their original order regardless of which port supplied the rule.
+	 */
+	for (i = 0; i < ctx->flow_count && kept < count; i++) {
+		for (j = kept; j < count; j++) {
+			struct zte_pon_flow row = rows[j];
+
+			if (row.uni_vid != ctx->flows[i].uni_vid ||
+			    row.ani_vid != ctx->flows[i].ani_vid)
+				continue;
+			if (j > kept)
+				memmove(&rows[kept + 1], &rows[kept],
+					(j - kept) * sizeof(row));
+			rows[kept++] = row;
+			break;
+		}
+	}
+
+	/* Broadcast addresses only the ports advertised to the OLT. */
+	for (i = sel->first; i < ports && i < sel->first + sel->count; i++) {
+		memcpy(ctx->oam_ctc.ports[i].vlan_raw, val, len);
+		ctx->oam_ctc.ports[i].vlan_raw_len = len;
+	}
+	for (i = ports; i < ZTE_OAM_MAX_PORTS; i++)
+		ctx->oam_ctc.ports[i].vlan_raw_len = 0;
+	memcpy(ctx->flows, rows, sizeof(rows));
+	ctx->flow_count = count;
+	ctx->vlan_rule_count = count;
+	ctx->unicast_vid_cnt = 0;
+	for (i = 0; i < count; i++) {
+		oam_vid_list_add(ctx->unicast_vids, &ctx->unicast_vid_cnt,
+				 16U, rows[i].uni_vid);
+		oam_vid_list_add(ctx->unicast_vids, &ctx->unicast_vid_cnt,
+				 16U, rows[i].ani_vid);
+	}
+	return 0x80U;
+}
+
 static uint8_t oam_mcast_ctrl_add_port(struct zte_oam_ctc_port *port,
 				       uint8_t ctype, uint8_t cnt,
 				       const uint8_t *entries, size_t rec_len,
@@ -1080,7 +1185,7 @@ static void handle_ctc_get(struct zte_pond_ctx *ctx,
 {
 	uint8_t resp[1024];
 	size_t roff = 4U, pos = 4U;
-	uint8_t ge_ports = ctx->cfg.ge_ports ? ctx->cfg.ge_ports : 4U;
+	uint8_t ge_ports = oam_ge_ports(ctx);
 	struct oam_port_sel sel = { .first = 0U, .count = 1U, .valid = true };
 
 	oam_ctc_ensure_init(ctx);
@@ -1285,7 +1390,7 @@ static void handle_ctc_get(struct zte_pond_ctx *ctx,
 			}
 		} else if (branch == 0xc7U && leaf == 0x0021U) {
 			/* Port VLAN Get */
-			if (!sel.valid) {
+			if (!sel.valid || sel.first >= ge_ports) {
 				resp[roff++] = 0x86U;
 			} else {
 				const struct zte_oam_ctc_port *port =
@@ -1643,63 +1748,8 @@ static void handle_ctc_set(struct zte_pond_ctx *ctx,
 				}
 			}
 		} else if (branch == 0xc7U && leaf == 0x0021U) {
-			/* CTC Port VLAN configuration */
-			if (!sel.valid || w < 1U) {
-				status = 0x86U;
-			} else if (w > sizeof(ctx->oam_ctc.ports[0].vlan_raw)) {
-				status = 0x87U;
-			} else {
-				uint8_t vmode = val[0];
-				uint8_t pi;
-
-				for (pi = sel.first;
-				     pi < sel.first + sel.count; pi++) {
-					memcpy(ctx->oam_ctc.ports[pi].vlan_raw,
-					       val, w);
-					ctx->oam_ctc.ports[pi].vlan_raw_len = w;
-				}
-				if (vmode == 1U && w >= 5U) {
-					/* Tag mode: [mode=1][tpid:2][tci:2] */
-					uint16_t vid = oam_be16(&val[3]) & 0x0fffU;
-
-					if (vid >= 1U && vid <= 4094U) {
-						oam_vid_list_add(
-							ctx->unicast_vids,
-							&ctx->unicast_vid_cnt,
-							16U, vid);
-						oam_add_flow(ctx, vid, vid,
-							     ZTE_PON_VLAN_PASS);
-					}
-				} else if (vmode == 2U && w >= 9U) {
-					/* Translation: [mode=2][def:4][old:4,new:4]... */
-					size_t p_off = 5U;
-
-					while (p_off + 8U <= w) {
-						uint16_t u_vid = oam_be16(&val[p_off + 2U]) & 0x0fffU;
-						uint16_t a_vid = oam_be16(&val[p_off + 6U]) & 0x0fffU;
-
-						if (u_vid >= 1U && u_vid <= 4094U &&
-						    a_vid >= 1U && a_vid <= 4094U) {
-							oam_add_flow(ctx, u_vid, a_vid,
-								     (u_vid == a_vid) ?
-								     ZTE_PON_VLAN_PASS :
-								     ZTE_PON_VLAN_TRANSLATE);
-						}
-						p_off += 8U;
-					}
-				} else if (vmode == 4U && w >= 5U) {
-					/* Trunk: [mode=4][def:4][tag:4]... */
-					size_t p_off = 5U;
-
-					while (p_off + 4U <= w) {
-						uint16_t vid = oam_be16(&val[p_off + 2U]) & 0x0fffU;
-
-						if (vid >= 1U && vid <= 4094U)
-							oam_add_flow(ctx, vid, vid,
-								     ZTE_PON_VLAN_PASS);
-						p_off += 4U;
-					}
-				}
+			status = oam_set_port_vlan(ctx, &sel, val, w);
+			if (status == 0x80U) {
 				if (!ctx->cfg.loid[0] || ctx->auth_status == -1)
 					epon_maybe_mark_service_ready(ctx, "ctc_vlan");
 				ctx->datapath_dirty = true;

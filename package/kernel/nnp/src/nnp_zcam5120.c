@@ -731,7 +731,11 @@ int nnp_compile_sdt4_nh(uint16_t nh_idx9, const struct nnp_nh_spec *spec,
 	if (spec->pon_uplink &&
 	    ((spec->dst_port6 != 6U && spec->dst_port6 != 0U) ||
 	     spec->pon_qid9 > 0x01ffU ||
-	     spec->pon_gem_id == 0U))
+	     (spec->pon_gem_id == 0U && !spec->pon_llid0)))
+		return -EINVAL;
+	/* EPON qid9[8:4] must select the same LLID index as the ID field. */
+	if (spec->pon_llid0 &&
+	    (!spec->pon_uplink || spec->pon_gem_id != 0U || spec->pon_qid9 > 0x0fU))
 		return -EINVAL;
 	if (spec->woe_routed &&
 	    (spec->dst_port6 < NNP_WOE_MIN_VPORT ||

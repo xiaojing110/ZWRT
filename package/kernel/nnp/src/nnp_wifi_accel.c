@@ -901,8 +901,17 @@ void nnp_wifi_sync_l2_bridge_vports_locked(struct nnp_kmod_priv *vpriv,
 			rcu_read_unlock();
 		}
 
-		(void)nnp_drv_set_port_l2_bridge_enable(drv, hp, bridged);
-		(void)nnp_drv_set_port_tnl_rss_enable(drv, hp, bridged);
+		/*
+		 * ZX279133 RX pass 1 uses 49/51/53. The fallback port for
+		 * an absent band 2 aliases band 1's RX port 51. Keep the
+		 * policy just programmed for that live RX port, but still
+		 * clear band 2's own RX ports 53 and 18 below.
+		 */
+		if (vpriv->base.is_zx279132 || st->vports[b].registered ||
+		    hp != NNP_WIFI_VPORT_BAND2 || !st->vports[1].registered) {
+			(void)nnp_drv_set_port_l2_bridge_enable(drv, hp, bridged);
+			(void)nnp_drv_set_port_tnl_rss_enable(drv, hp, bridged);
+		}
 		if (!vpriv->base.is_zx279132) {
 			u8 rx_hp = (u8)(NNP_WIFI_VPORT_BAND0 + 2U * b);
 

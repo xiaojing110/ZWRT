@@ -811,6 +811,52 @@ static int nnp_pon_apply_uapi_datapath(struct nnp_pon_ctx *pon,
 	return 0;
 }
 
+/* Snapshot the committed software mappings, not per-slot hardware counters. */
+static void nnp_pon_snapshot_datapath(struct nnp_pon_ctx *pon,
+				      struct zte_pon_diag_snap *snap)
+{
+	unsigned long flags;
+	u32 i, g;
+
+	spin_lock_irqsave(&pon->lock, flags);
+	snap->flags |= ZTE_PON_DIAG_F_DATAPATH;
+	if (pon->service_ready)
+		snap->flags |= ZTE_PON_DIAG_F_SERVICE_READY;
+	snap->flow_count = min_t(u32, pon->flow_count, ARRAY_SIZE(snap->flows));
+	for (i = 0; i < snap->flow_count; i++) {
+		const struct zte_pon_flow *src = &pon->uapi_flows[i];
+		struct zte_pon_diag_flow *dst = &snap->flows[i];
+
+		dst->alloc_id = src->alloc_id;
+		dst->gem_id = src->gem_id;
+		dst->uni_vid = src->uni_vid;
+		dst->ani_vid = src->ani_vid;
+		dst->vlan_act = src->vlan_act;
+		dst->multicast = src->multicast;
+		dst->aes_enable = src->aes_enable;
+		dst->tx_slot = -1;
+		dst->rx_slot = -1;
+		dst->tcont_idx = 0xffU;
+		if (src->multicast || nnp_pon_mode_is_epon(pon->pon_mode))
+			continue;
+		/* Follow the current upstream GEM, not an unrelated Alloc-ID. */
+		for (g = 0; g < ARRAY_SIZE(pon->gems); g++) {
+			const struct nnp_pon_gem_cfg *gm = &pon->gems[g];
+			u8 tc = gm->tcont_idx;
+
+			if (!gm->valid || !gm->upstream_en ||
+			    gm->gem_port_id != src->gem_id)
+				continue;
+			if (tc && tc <= NNP_PON_MAX_UOPC_DATA_TCONTS &&
+			    pon->tconts[tc].valid &&
+			    pon->tconts[tc].alloc_id == src->alloc_id)
+				dst->tcont_idx = tc;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&pon->lock, flags);
+}
+
 static long nnp_pon_chr_ioctl(struct file *file, unsigned int cmd,
 			       unsigned long arg)
 {
@@ -973,18 +1019,21 @@ static long nnp_pon_chr_ioctl(struct file *file, unsigned int cmd,
 			ret = -ENOMEM;
 			break;
 		}
+		/* SET_DATAPATH updates GEMs and T-CONTs in multiple steps. */
+		mutex_lock(&pon->cfg_lock);
 		snap->version = ZTE_PON_DIAG_SNAP_VERSION;
 		snap->flags = (pon->core && pon->core->hw_ready ? BIT(0) : 0U) |
 			      (pon->mac_initialized ? BIT(1) : 0U) |
 			      (pon->core && pon->core->is_zx279132 ? BIT(2) : 0U);
 		snap->irq_cnt = pon->irq_cnt;
 		snap->omci_tx_packets = pon->omci_tx_cnt;
-		snap->flow_count = pon->flow_count;
+		nnp_pon_snapshot_datapath(pon, snap);
 		snap->scalar_count = ZTE_PON_DIAG_SCALAR_COUNT;
 		if (pon->pon_base) {
 			snap->scalars[0] = readl(pon->pon_base + NNP_PON_TOP_MAC_MODE);
 			snap->scalars[1] = readl(pon->pon_base + NNP_PON_TOP_INT_MASK);
 		}
+		mutex_unlock(&pon->cfg_lock);
 		if (copy_to_user(uarg, snap, sizeof(*snap)))
 			ret = -EFAULT;
 		kfree(snap);

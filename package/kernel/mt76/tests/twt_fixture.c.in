@@ -1,0 +1,307 @@
+#include <assert.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <pthread.h>
+
+#define FIXED @new@
+#define IS7996 @7996@
+@limits@
+typedef uint64_t u64;
+typedef uint32_t u32;
+typedef uint16_t u16, __le16;
+typedef uint8_t u8;
+#define BIT(n) (1U << (n))
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof(*(a)))
+#define hweight8(x) __builtin_popcount((u8)(x))
+#define ffs(x) __builtin_ffs(x)
+#define FIELD_GET(m,v) (((v)&(m))>>__builtin_ctz(m))
+#define le16_encode_bits(v,m) (((v)<<__builtin_ctz(m)) & (m))
+#define cpu_to_le16(x) (x)
+#define le16_to_cpu(x) (x)
+#define cpu_to_le64(x) (x)
+#define le64_to_cpu(x) (x)
+#define WRITE_ONCE(x,v) ((x)=(v))
+#define div64_u64_rem(x,y,p) (*(p) = (x)%(y))
+#define container_of(ptr,type,member) ((type *)((char *)(ptr) - offsetof(type, member)))
+struct list_head { struct list_head *next, *prev; };
+#define INIT_LIST_HEAD(n) ((n)->prev = (n)->next = (n))
+static void list_add(struct list_head *p,struct list_head *h) {
+    p->next=h->next; p->prev=h; h->next->prev=p; h->next=p;
+}
+#define list_add_tail(n,h) list_add(n,(h)->prev)
+static void list_del(struct list_head *n) {
+    assert(n->prev->next==n && n->next->prev==n);
+    n->prev->next=n->next; n->next->prev=n->prev;
+}
+static void list_del_init(struct list_head *n) { list_del(n); INIT_LIST_HEAD(n); }
+#define list_first_entry_or_null(h,t,m) ((h)->next==(h)?NULL:container_of((h)->next,t,m))
+#define list_for_each_entry(p,h,m) \
+ for ((p)=container_of((h)->next,typeof(*(p)),m); &(p)->m!=(h); \
+      (p)=container_of((p)->m.next,typeof(*(p)),m))
+#define list_for_each_entry_safe(p,n,h,m) \
+ for ((p)=container_of((h)->next,typeof(*(p)),m),(n)=container_of((p)->m.next,typeof(*(p)),m); \
+      &(p)->m!=(h); (p)=(n),(n)=container_of((n)->m.next,typeof(*(n)),m))
+#define list_is_last(n,h) ((n)->next==(h))
+#define IEEE80211_TWT_REQTYPE_IMPLICIT BIT(5)
+#define IEEE80211_TWT_REQTYPE_SETUP_CMD 0xe
+#define IEEE80211_TWT_REQTYPE_FLOWID 0x380
+#define IEEE80211_TWT_REQTYPE_FLOWTYPE BIT(6)
+#define IEEE80211_TWT_REQTYPE_TRIGGER BIT(4)
+#define IEEE80211_TWT_REQTYPE_WAKE_INT_EXP 0x7c00
+#define IEEE80211_TWT_REQTYPE_PROTECTION BIT(15)
+#define IEEE80211_TWT_CONTROL_WAKE_DUR_UNIT BIT(5)
+#define IEEE80211_TWT_CONTROL_NEG_TYPE_BROADCAST BIT(3)
+#define IEEE80211_TWT_CONTROL_RX_DISABLED BIT(4)
+enum ieee80211_twt_setup_cmd {
+    TWT_SETUP_CMD_REQUEST, TWT_SETUP_CMD_SUGGEST, TWT_SETUP_CMD_DEMAND, TWT_SETUP_CMD_GROUPING,
+    TWT_SETUP_CMD_ACCEPT, TWT_SETUP_CMD_ALTERNATE, TWT_SETUP_CMD_DICTATE, TWT_SETUP_CMD_REJECT
+};
+struct ieee80211_twt_params {u16 req_type, mantissa; u8 min_twt_dur; u64 twt;};
+struct ieee80211_twt_setup {u8 control;struct ieee80211_twt_params params[1];};
+@flow@
+struct mt7996_vif_link { bool no_phy; struct { u8 idx; } mt76; };
+/* mt7996_twt_stats() also walks broadcast agreements. This test only
+ * installs individual agreements, so the broadcast mask stays empty.
+ */
+struct mt7996_btwt_member { u16 wcid; u8 table_id, dl_tids, ul_tids; };
+struct mt7996_btwt {
+    struct mt7996_vif_link *link;
+    bool trigger, announce, restricted;
+    u8 id, exp, duration, dl_tids, ul_tids, n_member;
+    u16 mantissa;
+    u64 start_tsf;
+    struct mt7996_btwt_member member[1];
+};
+struct vif { struct mt7996_vif_link deflink; };
+struct ieee80211_vif { struct vif drv_priv[1]; };
+#define mt7996_vif_link(dev,vif,id) ((id) ? NULL : &(vif)->drv_priv->deflink)
+#define mt7996_vif_link_phy(link) (!(link)->no_phy)
+struct twt_peer { u8 flowid_mask; struct @chip@_twt_flow flow[@CHIP@_MAX_STA_TWT_AGRT]; };
+struct mt7996_sta_link {struct {int idx; u8 link_id;} wcid;struct twt_peer twt;};
+struct @chip@_sta {
+#if IS7996
+    struct mt7996_sta_link deflink;
+#else
+    struct {int idx;} wcid;
+    struct twt_peer twt;
+#endif
+    struct vif *vif;
+};
+struct ieee80211_sta {bool mlo;struct @chip@_sta drv_priv[1];};
+struct @chip@_dev {
+    struct {pthread_mutex_t mutex;} mt76;
+    struct {
+        u16 table_mask;
+        u8 n_agrt, btwt_mask;
+#if IS7996
+        struct mt7996_btwt btwt[1];
+#endif
+    } twt;
+    struct list_head twt_list;
+    u16 firmware;
+    int failures,attempts,delete_count;
+    bool fail_add,fail_delete;
+};
+struct ieee80211_hw { struct @chip@_dev *dev; };
+#define @chip@_hw_dev(hw) ((hw)->dev)
+#define __@chip@_get_tsf(hw,vif) 1000000000ULL
+#define mutex_lock(m) assert(pthread_mutex_lock(m)==0)
+#define mutex_unlock(m) assert(pthread_mutex_unlock(m)==0)
+#define lockdep_assert_held(m) assert(pthread_mutex_trylock(m)==EBUSY)
+#define dev_err(d,msg) ((void)0)
+enum {MCU_TWT_AGRT_ADD, MCU_TWT_AGRT_DELETE};
+static int @chip@_mcu_twt_agrt_update(struct @chip@_dev *dev, void *vif,
+                                       struct @chip@_twt_flow *flow, int cmd) {
+    lockdep_assert_held(&dev->mt76.mutex);
+    assert(flow->table_id < 16);
+    u16 bit = BIT(flow->table_id);
+    if (cmd==MCU_TWT_AGRT_DELETE) {
+        dev->delete_count++;
+        if (dev->fail_delete) return -EIO;
+        assert(dev->firmware & bit);
+        dev->firmware &= ~bit;
+    } else {
+        if (dev->fail_add) return -EIO;
+        assert(!(dev->firmware & bit));
+        dev->firmware |= bit;
+    }
+    return 0;
+}
+static int @chip@_mac_restart(struct @chip@_dev *dev) {
+    lockdep_assert_held(&dev->mt76.mutex);
+    if (++dev->attempts <= dev->failures) return -EIO;
+    dev->firmware=0;
+    return 0;
+}
+@operations@
+static void full_reset(struct @chip@_dev *dev,int failures) {
+    int i;
+    dev->attempts=0;dev->failures=failures;
+    mutex_lock(&dev->mt76.mutex);
+    @reset@
+    mutex_unlock(&dev->mt76.mutex);
+    assert(dev->attempts==(failures<10?failures+1:10));
+}
+static void remove_peer(struct @chip@_dev *dev,struct ieee80211_sta *peer) {
+    int i;
+    struct @chip@_sta *msta=peer->drv_priv;
+#if IS7996
+    struct mt7996_sta_link *msta_link=&msta->deflink;
+#endif
+    mutex_lock(&dev->mt76.mutex);
+    @remove@
+    mutex_unlock(&dev->mt76.mutex);
+}
+static void teardown(struct @chip@_dev *dev, struct ieee80211_sta *sta,u8 id) {
+    mutex_lock(&dev->mt76.mutex);
+#if IS7996
+    mt7996_mac_twt_teardown_flow(dev, &sta->drv_priv->vif->deflink,&sta->drv_priv->deflink,id);
+#else
+    mt7915_mac_twt_teardown_flow(dev,sta->drv_priv,id);
+#endif
+    mutex_unlock(&dev->mt76.mutex);
+}
+static u8 mask(struct ieee80211_sta *sta) {
+#if IS7996
+    return sta->drv_priv->deflink.twt.flowid_mask;
+#else
+    return sta->drv_priv->twt.flowid_mask;
+#endif
+}
+static bool add(struct ieee80211_hw *hw,struct ieee80211_sta *sta,int id) {
+    struct ieee80211_twt_setup arg={};
+    struct ieee80211_twt_params *p=arg.params;
+    p->req_type=IEEE80211_TWT_REQTYPE_IMPLICIT | le16_encode_bits(id&1 ? TWT_SETUP_CMD_REQUEST : TWT_SETUP_CMD_DEMAND,IEEE80211_TWT_REQTYPE_SETUP_CMD);
+    p->mantissa=20000+id;
+    p->min_twt_dur=@CHIP@_MIN_TWT_DUR;
+    @chip@_mac_add_twt_setup(hw,sta,&arg);
+    return FIELD_GET(IEEE80211_TWT_REQTYPE_SETUP_CMD,p->req_type)==TWT_SETUP_CMD_ACCEPT;
+}
+static void check(struct @chip@_dev *d,u16 bits,int live) {
+    assert(d->twt.table_mask==bits && d->firmware==bits);
+    assert(d->twt.n_agrt==__builtin_popcount(bits));
+    int n=0;
+    for (struct list_head *p=d->twt_list.next;p!=&d->twt_list;p=p->next) {
+        assert(++n <= 16 && p->prev->next==p && p->next->prev==p);
+    }
+    assert(n==live);
+}
+#if FIXED
+struct seq_file {struct @chip@_dev *private;int count;};
+#define dev_get_drvdata(data) (data)
+#define seq_puts(s,msg) lockdep_assert_held(&(s)->private->mt76.mutex)
+#define seq_putc(s,c) lockdep_assert_held(&(s)->private->mt76.mutex)
+static void seq_printf(struct seq_file *s, const char *fmt, ...) {
+    lockdep_assert_held(&s->private->mt76.mutex);
+    assert(++s->count<=16);
+}
+@stats@
+static pthread_barrier_t barrier;
+static void *dump(void *arg) {
+    struct seq_file s={.private=arg};
+    for(int i=0;i<512;i++) {
+        s.count=0;
+        pthread_barrier_wait(&barrier);
+        assert(@chip@_twt_stats(&s,NULL)==0);
+        assert(s.count==0 || s.count==1);
+        pthread_barrier_wait(&barrier);
+    }
+    return NULL;
+}
+#endif
+int main(void) {
+    struct @chip@_dev device={},other={};
+    struct ieee80211_hw phy[3]={{&device},{&device},{&other}};
+    struct ieee80211_sta s[5]={};
+    struct ieee80211_vif v={};
+    for (int j=0;j<5;j++) s[j].drv_priv->vif=v.drv_priv;
+    INIT_LIST_HEAD(&device.twt_list);
+    INIT_LIST_HEAD(&other.twt_list);
+    assert(!pthread_mutex_init(&device.mt76.mutex,NULL));
+    assert(!pthread_mutex_init(&other.mt76.mutex,NULL));
+    assert(add(&phy[2],s+4,0));
+    device.fail_add=true;
+    assert(!add(&phy[0],s,0));
+    check(&device,0,0);
+    device.fail_add=false;
+#if IS7996
+    s->mlo=true;
+    assert(!add(&phy[1],s,0));
+    s->mlo=false;
+    s->drv_priv->deflink.wcid.link_id=1;
+    assert(!add(&phy[1],s,0));
+    s->drv_priv->deflink.wcid.link_id=0;
+    v.drv_priv->deflink.no_phy=true;
+    assert(!add(&phy[1],s,0));
+    v.drv_priv->deflink.no_phy=false;
+    check(&device,0,0);
+#endif
+    for (int j=0;j<16;j++) assert(add(phy+(j&1),s+(j&1),j/2));
+    assert(!add(phy,s+2,0));
+    check(&device,0xffff,16);
+    device.fail_delete=true;
+    for (int j=0;j<8;j++) teardown(&device,s,j);
+    assert(mask(s)==0xff);
+    remove_peer(&device,s);
+    assert(!mask(s));
+    check(&device,0xffff,8);
+    assert(!add(phy,s+2,0));
+    full_reset(&device,10);
+    if (!FIXED) {
+        assert(!device.twt.table_mask && !device.twt.n_agrt && device.firmware==0xffff);
+        assert(!mask(s+1) && device.twt_list.next==&device.twt_list);
+        printf("@chip@ baseline reproduced: failed restart reopened 16 occupied firmware slots\n");
+        return 0;
+    }
+    check(&device,0xffff,0);
+    assert(!mask(s+1) && !add(phy,s+2,0));
+    full_reset(&device,9);
+    check(&device,0,0);
+    device.fail_delete=false;
+    for (int j=0;j<16;j++) assert(add(phy+(j&1),s+(j&1),j/2));
+    teardown(&device,s,3);
+    check(&device,0xffbf,15);
+    assert(add(phy,s+2,3));
+    check(&device,0xffff,16);
+    full_reset(&device,0);
+    check(&device,0,0);
+    assert(!mask(s) && !mask(s+1) && !mask(s+2));
+    assert(add(phy+1,s+3,0));
+    int requests = device.delete_count;
+    for (int j=0;j<3;j++) for(int i=0;i<8;i++) teardown(&device,s+j,i);
+    assert(device.delete_count==requests);
+    check(&device,1,1);
+    assert(add(phy,s+3,1));
+    teardown(&device,s+3,0);
+    check(&device,2,1);
+    full_reset(&device,10);
+    check(&device,2,0);
+    assert(!mask(s+3));
+    assert(add(phy,s,0));
+    check(&device,3,1);
+    full_reset(&device,0);
+    full_reset(&device,0);
+    check(&device,0,0);
+    check(&other,1,1);
+#if FIXED
+    pthread_t reader;
+    assert(!pthread_barrier_init(&barrier,NULL,2));
+    assert(!pthread_create(&reader,NULL,dump,&device));
+    for (int i=0;i<512;i++) {
+        assert(add(&phy[i&1],s+(i&1),0));
+        pthread_barrier_wait(&barrier);
+        full_reset(&device,0);
+        pthread_barrier_wait(&barrier);
+        check(&device,0,0);
+    }
+    assert(!pthread_join(reader,NULL));
+    assert(!pthread_barrier_destroy(&barrier));
+    check(&other,1,1);
+#endif
+    printf("@chip@ patched PASS: deletion failure, ten failed restarts, retry success, 16-slot reuse, sparse reservations, two PHYs, late teardown, other chip, repeated reset, 512 concurrent stats reads\n");
+    return 0;
+}

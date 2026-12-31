@@ -34,6 +34,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
@@ -261,8 +262,18 @@ static void nnp_q0_reclaim_locked(struct nnp_priv *priv)
 		      0xffffU;
 	u16 delta = hw_done - priv->q0_tx_done_hw;
 
-	if (delta > priv->q0_tx_pending)
+	/* Preserve the modulo-16-bit observation before the existing clamp.
+	 * A backwards step alone cannot distinguish a wrap from a device reset.
+	 */
+	priv->q0_stats.done_delta += delta;
+	if (hw_done < priv->q0_tx_done_hw)
+		priv->q0_stats.done_wraps++;
+	if (delta > priv->q0_tx_pending) {
+		priv->q0_stats.excess_events++;
+		priv->q0_stats.excess += delta - priv->q0_tx_pending;
 		delta = priv->q0_tx_pending;
+	}
+	priv->q0_stats.reclaimed += delta;
 	priv->q0_tx_done_hw = hw_done;
 	priv->q0_tx_pending -= delta;
 }
@@ -289,6 +300,7 @@ int nnp_idm_q0_xmit_omci(struct nnp_priv *priv, const u8 *wire_in,
 	spin_lock_irqsave(&priv->q0_tx_lock, flags);
 	nnp_q0_reclaim_locked(priv);
 	if (priv->q0_tx_pending >= NNP_IDM_Q0_SLOTS) {
+		priv->q0_stats.full++;
 		spin_unlock_irqrestore(&priv->q0_tx_lock, flags);
 		return -ENOSPC;
 	}
@@ -345,6 +357,7 @@ int nnp_idm_q0_xmit_epon_oam(struct nnp_priv *priv, const u8 *oam_frame,
 	spin_lock_irqsave(&priv->q0_tx_lock, flags);
 	nnp_q0_reclaim_locked(priv);
 	if (priv->q0_tx_pending >= NNP_IDM_Q0_SLOTS) {
+		priv->q0_stats.full++;
 		spin_unlock_irqrestore(&priv->q0_tx_lock, flags);
 		return -ENOSPC;
 	}
@@ -536,6 +549,8 @@ static int nnp_idm_rings_prepare(struct nnp_priv *priv)
 		0xffffU;
 	priv->q0_tx_prod = priv->q0_tx_done_hw & (NNP_IDM_TX_DEPTH - 1U);
 	priv->q0_tx_pending = 0U;
+	/* Probe only, before IRQ registration. PON reregistration keeps Q0. */
+	priv->q0_stats.epoch = get_jiffies_64();
 
 	nnp_rx_dma_ht_build(priv);
 	for (i = 0U; i < NNP_IDM_RX_BUF_COUNT; ++i)

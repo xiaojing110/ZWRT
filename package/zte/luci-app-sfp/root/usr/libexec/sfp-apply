@@ -101,9 +101,9 @@ apply_one_inner() {
 
 		# In 2.5G RJ45 copper mode, never disable RTL8221B autonegotiation.
 		if [ "$cur_media" = "rj45" ]; then
-			et_out="$(ethtool "$ifname" 2>/dev/null)" || return 0
-			if printf '%s\n' "$et_out" | grep -q 'Auto-negotiation: No'; then
-				ethtool -s "$ifname" autoneg on >/dev/null 2>&1 || true
+			et_out="$(ethtool "$ifname" 2>/dev/null)" || return 1
+			if printf '%s\n' "$et_out" | grep -Eq 'Auto-negotiation: (No|off)'; then
+				ethtool -s "$ifname" autoneg on >/dev/null 2>&1 || return 1
 			fi
 			return 0
 		fi

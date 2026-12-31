@@ -600,12 +600,18 @@ dedup_rule:
 	return n;
 }
 
-static void add_resolved_flow(struct zte_pon_flow *flows, uint32_t *cnt,
+struct resolved_count {
+	uint32_t kept;
+	bool truncated;
+};
+
+static void add_resolved_flow(struct zte_pon_flow *flows,
+			      struct resolved_count *cnt,
 			      struct zte_pon_flow f)
 {
 	uint32_t i;
 
-	for (i = 0; i < *cnt; i++) {
+	for (i = 0; i < cnt->kept; i++) {
 		if (flows[i].multicast == f.multicast &&
 		    flows[i].alloc_id == f.alloc_id &&
 		    flows[i].gem_id == f.gem_id &&
@@ -617,8 +623,10 @@ static void add_resolved_flow(struct zte_pon_flow *flows, uint32_t *cnt,
 			return;
 		}
 	}
-	if (*cnt < ZTE_PON_MAX_FLOWS)
-		flows[(*cnt)++] = f;
+	if (cnt->kept < ZTE_PON_MAX_FLOWS)
+		flows[cnt->kept++] = f;
+	else
+		cnt->truncated = true;
 }
 
 struct mc_iwtp_entry {
@@ -750,7 +758,8 @@ static bool has_mc_flow_for_ani(const struct zte_pon_flow *flows, uint32_t cnt,
 }
 
 static void emit_mc_mvlan_flow(const struct zte_pond_ctx *ctx,
-			       struct zte_pon_flow *out_flows, uint32_t *nflows,
+			       struct zte_pon_flow *out_flows,
+			       struct resolved_count *nflows,
 			       uint16_t gem, uint16_t mvlan,
 			       const struct mc_prof_info *prof,
 			       const struct bridge_171_map *b171, size_t nb171,
@@ -819,7 +828,7 @@ static void emit_mc_mvlan_flow(const struct zte_pond_ctx *ctx,
 	}
 
 	if (f.vlan_act == ZTE_PON_VLAN_PASS &&
-	    has_mc_flow_for_ani(out_flows, *nflows, gem, mvlan))
+	    has_mc_flow_for_ani(out_flows, nflows->kept, gem, mvlan))
 		return;
 	add_resolved_flow(out_flows, nflows, f);
 }
@@ -1057,7 +1066,7 @@ void zte_omci_resolve_flows(struct zte_pond_ctx *ctx)
 	size_t nbp = 0;
 
 	struct zte_pon_flow out_flows[ZTE_PON_MAX_FLOWS];
-	uint32_t nflows = 0;
+	struct resolved_count nflows = { 0 };
 	size_t i, j, k;
 
 	ctx->tcont_count = 0;
@@ -1850,7 +1859,7 @@ void zte_omci_resolve_flows(struct zte_pond_ctx *ctx)
 	}
 
 	/* Pure L3 / VEIP direct GEM IWTP without MAC Bridge */
-	if (nflows == 0U) {
+	if (nflows.kept == 0U) {
 		size_t x;
 
 		for (x = 0; x < niwtp; x++) {
@@ -1974,13 +1983,19 @@ void zte_omci_resolve_flows(struct zte_pond_ctx *ctx)
 		}
 	}
 
-	memcpy(ctx->flows, out_flows, nflows * sizeof(out_flows[0]));
-	ctx->flow_count = nflows;
+	/* Warn once per overflow episode, after merging duplicate rules. */
+	if (nflows.truncated && (!ctx->flow_truncated || !ctx->flow_count))
+		zte_pond_log_event_prio(ctx, LOG_WARNING, "datapath",
+				       "OMCI flow limit (%u) exceeded, extra flows omitted",
+				       (unsigned int)ZTE_PON_MAX_FLOWS);
+	ctx->flow_truncated = nflows.truncated;
+	memcpy(ctx->flows, out_flows, nflows.kept * sizeof(out_flows[0]));
+	ctx->flow_count = nflows.kept;
 	ctx->active_alloc_id = 0;
 	ctx->active_gem_id = 0;
 	ctx->service_ready = false;
 
-	for (i = 0; i < nflows; i++) {
+	for (i = 0; i < nflows.kept; i++) {
 		if (!out_flows[i].multicast) {
 			if (!ctx->active_gem_id) {
 				ctx->active_alloc_id = out_flows[i].alloc_id;
@@ -1998,7 +2013,7 @@ void zte_omci_resolve_flows(struct zte_pond_ctx *ctx)
 
 	zte_pond_log_event(ctx, "datapath",
 			   "Solved %u flow(s) (tcont=%zu ctp=%zu iwtp=%zu mc=%zu map=%zu bp=%zu ready=%u)",
-			   (unsigned int)nflows, ntcont, nctp, niwtp, nmc, nmapper, nbp,
+			   (unsigned int)nflows.kept, ntcont, nctp, niwtp, nmc, nmapper, nbp,
 			   ctx->service_ready ? 1U : 0U);
 }
 

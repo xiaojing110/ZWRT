@@ -1778,6 +1778,7 @@ collect_mihomo_local_dns_names() {
 		_iface_lo=0
 		_notiface_lo=0
 		_loop_upstream=0
+		_same_port=0
 		_raw_locals=""
 		_raw_domains=""
 
@@ -1820,6 +1821,14 @@ collect_mihomo_local_dns_names() {
 				*/*) _srv="${_srv##*/}" ;;
 			esac
 			_srv="${_srv%%@*}"
+			# Mihomo listens on all addresses. A LAN address or another
+			# loopback alias on this port can also point back to Prism.
+			case "$_srv" in
+				*'#'*)
+					if [ "${_srv##*#}" -eq "$CFG_DNS_PORT" ] 2>/dev/null; then
+						_same_port=1
+					fi ;;
+			esac
 			case "$_srv" in
 				"127.0.0.1#${CFG_DNS_PORT}"|"::1#${CFG_DNS_PORT}"|"localhost#${CFG_DNS_PORT}")
 					_loop_upstream=1 ;;
@@ -1924,6 +1933,12 @@ collect_mihomo_local_dns_names() {
 				if (!covered) print d
 			}
 		}' | LC_ALL=C sort -u
+
+		# Keep the existing patterns for Fake-IP and the main resolver.
+		# A dnsmasq forward back to Prism must not gain a DIRECT lookup.
+		if [ "${1:-}" = "--check-direct" ] && [ "$_same_port" = "1" ]; then
+			exit 1
+		fi
 	)
 }
 
@@ -2188,8 +2203,10 @@ EOF
 		fi
 	fi
 
-	local local_dns_names="" local_dns_name
-	local_dns_names="$(collect_mihomo_local_dns_names)"
+	local local_dns_names="" local_dns_name follow_local_policy=0
+	if local_dns_names="$(collect_mihomo_local_dns_names --check-direct)" && [ -n "$local_dns_names" ]; then
+		follow_local_policy=1
+	fi
 
 	printf '  fake-ip-filter:\n' >> "$out"
 	YAML_OUT_TARGET="$out"
@@ -2228,6 +2245,11 @@ EOF
 		config_list_foreach config cn_dns append_yaml_list_item "$out"
 	else
 		printf '    - "223.5.5.5"\n    - "119.29.29.29"\n' >> "$out"
+	fi
+
+	# DIRECT can resolve a cached LAN name again after the initial lookup.
+	if [ "$follow_local_policy" = "1" ]; then
+		printf '  direct-nameserver-follow-policy: true\n' >> "$out"
 	fi
 
 	printf '  nameserver:\n' >> "$out"

@@ -1,0 +1,59 @@
+Subject: [PATCH] wifi: mt76: keep TWT slots reserved if firmware restart fails
+
+Removing a station can leave an agreement counted after a failed MCU
+delete. Detach all peer flows on full reset as before, but don't make
+those table slots available for reuse until the firmware has actually
+restarted. Both steps run under the device mutex.
+
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1557,8 +1557,13 @@
+ 			break;
+ 	}
+ 
+-	if (i == 10)
++	if (i == 10) {
+ 		dev_err(dev->mt76.dev, "chip full reset failed\n");
++	} else {
++		/* Only a successful restart releases firmware TWT slots. */
++		dev->twt.table_mask = 0;
++		dev->twt.n_agrt = 0;
++	}
+ 
+ 	if (dev->rdd2_phy)
+ 		cfg80211_background_cac_abort(dev->rdd2_phy->mt76->hw->wiphy);
+@@ -1589,8 +1594,6 @@
+ 		msta->twt.flowid_mask &= ~BIT(flow->id);
+ 		list_del_init(&flow->list);
+ 	}
+-	dev->twt.table_mask = 0;
+-	dev->twt.n_agrt = 0;
+ 
+ 	mt7915_global_wcid_init(dev);
+ 	dev->recovery.hw_full_reset = false;
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -2849,8 +2849,13 @@
+ 			break;
+ 	}
+ 
+-	if (i == 10)
++	if (i == 10) {
+ 		dev_err(dev->mt76.dev, "chip full reset failed\n");
++	} else {
++		/* Only a successful restart releases firmware TWT slots. */
++		dev->twt.table_mask = 0;
++		dev->twt.n_agrt = 0;
++	}
+ 
+ 	if (dev->rdd2_phy)
+ 		cfg80211_background_cac_abort(dev->rdd2_phy->mt76->hw->wiphy);
+@@ -2886,8 +2891,6 @@
+ 			   msta_link->twt.flowid_mask & ~BIT(flow->id));
+ 		list_del_init(&flow->list);
+ 	}
+-	dev->twt.table_mask = 0;
+-	dev->twt.n_agrt = 0;
+ 	dev->twt.btwt_mask = 0;
+ 	memset(dev->epcs_slot, 0, sizeof(dev->epcs_slot));
+ 

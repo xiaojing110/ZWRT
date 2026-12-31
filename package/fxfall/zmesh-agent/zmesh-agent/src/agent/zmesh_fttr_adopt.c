@@ -457,9 +457,15 @@ bool zmesh_fttr_should_yield(const struct zmesh_fttr_adopt_ctx *fc,
 
 	/* 1. Explicit user-disabled zmesh ALWAYS yields (even if previously adopted) */
 	if (read_mesh_option(fc, "user_disabled", en, sizeof(en)) &&
-	    strcmp(en, "1") == 0) {
+	    zmesh_uci_opt_true(en)) {
 		if (reason_out && reason_sz > 0U)
 			(void)snprintf(reason_out, reason_sz, "local zmesh user_disabled=1");
+		return true;
+	}
+	if (read_mesh_option(fc, "agent_disabled", en, sizeof(en)) &&
+	    zmesh_uci_opt_true(en)) {
+		if (reason_out && reason_sz > 0U)
+			(void)snprintf(reason_out, reason_sz, "local zmesh agent_disabled=1");
 		return true;
 	}
 	/*
@@ -596,12 +602,6 @@ static bool uci_false(const char *v)
 {
 	return strcmp(v, "0") == 0 || strcasecmp(v, "no") == 0 || strcasecmp(v, "off") == 0 ||
 	       strcasecmp(v, "false") == 0 || strcasecmp(v, "disabled") == 0;
-}
-
-static bool uci_true(const char *v)
-{
-	return strcmp(v, "1") == 0 || strcasecmp(v, "yes") == 0 || strcasecmp(v, "on") == 0 ||
-	       strcasecmp(v, "true") == 0 || strcasecmp(v, "enabled") == 0;
 }
 
 static void uci_unquote(char *s)
@@ -777,7 +777,7 @@ static bool scan_net_config(const struct zmesh_fttr_adopt_ctx *fc, const char *d
 			else if (strcmp(t2, "ifname") == 0)
 				(void)snprintf(difname, sizeof(difname), "%.31s", rest);
 			else if ((strcmp(t2, "zte_pon_mgmt") == 0 ||
-				  strcmp(t2, "zte_fttr_mgmt") == 0) && uci_true(rest))
+				  strcmp(t2, "zte_fttr_mgmt") == 0) && zmesh_uci_opt_true(rest))
 				dev_mgmt = true;
 			continue;
 		}
@@ -791,10 +791,10 @@ static bool scan_net_config(const struct zmesh_fttr_adopt_ctx *fc, const char *d
 		else if ((strcmp(t2, "auto") == 0 || strcmp(t2, "defaultroute") == 0) &&
 			 uci_false(rest))
 			cur->off = true;
-		else if (strcmp(t2, "disabled") == 0 && uci_true(rest))
+		else if (strcmp(t2, "disabled") == 0 && zmesh_uci_opt_true(rest))
 			cur->off = true;
 		else if ((strcmp(t2, "zte_pon_mgmt") == 0 ||
-			  strcmp(t2, "zte_fttr_mgmt") == 0) && uci_true(rest))
+			  strcmp(t2, "zte_fttr_mgmt") == 0) && zmesh_uci_opt_true(rest))
 			cur->mgmt = true;
 	}
 	fclose(fp);
@@ -844,7 +844,7 @@ bool zmesh_fttr_check_l2(const struct zmesh_fttr_adopt_ctx *fc,
 		return false;
 	}
 	if (read_mesh_option(fc, "user_disabled", val, sizeof(val)) &&
-	    strcmp(val, "1") == 0) {
+	    zmesh_uci_opt_true(val)) {
 		if (reason_out && reason_sz > 0U)
 			(void)snprintf(reason_out, reason_sz, "user_disabled=1");
 		return false;

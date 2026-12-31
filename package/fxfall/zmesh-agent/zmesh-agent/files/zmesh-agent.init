@@ -26,23 +26,31 @@ recover_pending_net_adopt() {
 	/usr/bin/zte-pondctl reload >/dev/null 2>&1 || true
 }
 
+# Keep these spellings in sync with zmesh_uci_opt_true(), including when
+# auto_adopt_fttr=0 skips the daemon's FTTR checks.
+zmesh_agent_flag_true() {
+	case "$1" in
+		1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]|[Ee][Nn][Aa][Bb][Ll][Ee][Dd]) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
 start_service() {
 	[ -x "$PROG" ] || return 0
 
 	# Crash-safe recovery if power was cut mid-adoption before 2PC confirm
 	recover_pending_net_adopt
 
-	# Mandatory-on by default for zero-touch automatic networking;
-	# yield if prplmesh is explicitly active or agent_disabled/user_disabled='1'.
+	# Check each disable flag in zmesh first, using zte_mesh only as a fallback.
 	local agent_disabled user_disabled bridge backend fttr_opt udp_port
 	# Only yield when prplmesh is actually installed; stale UCI config in overlay must not disable zmesh-agent.
 	[ -x /etc/init.d/prplmesh ] && [ "$(uci -q get prplmesh.config.enabled 2>/dev/null || echo 0)" = "1" ] && return 0
 	agent_disabled=$(uci -q get zmesh.global.agent_disabled 2>/dev/null)
 	[ -n "$agent_disabled" ] || agent_disabled=$(uci -q get zte_mesh.global.agent_disabled 2>/dev/null)
-	[ "$agent_disabled" = "1" ] && return 0
+	zmesh_agent_flag_true "$agent_disabled" && return 0
 	user_disabled=$(uci -q get zmesh.global.user_disabled 2>/dev/null)
 	[ -n "$user_disabled" ] || user_disabled=$(uci -q get zte_mesh.global.user_disabled 2>/dev/null)
-	[ "$user_disabled" = "1" ] && return 0
+	zmesh_agent_flag_true "$user_disabled" && return 0
 
 	bridge=$(uci -q get zmesh.global.bridge 2>/dev/null)
 	[ -n "$bridge" ] || bridge="br-lan"

@@ -54,6 +54,7 @@ struct zmesh_tlv_index {
 };
 
 uint64_t zmesh_mono_ms(void);
+bool     zmesh_uci_opt_true(const char *s);
 void     zmesh_format_mac(const uint8_t mac[6], char out[18]);
 bool     zmesh_parse_mac(const char *str, uint8_t out[6]);
 bool     zmesh_mac_is_zero(const uint8_t mac[6]);
