@@ -1460,6 +1460,8 @@ int nnp_compile_sdt1_l2_fdb(const struct nnp_l2_fdb_spec *spec,
 	    spec->vlan_op > 3U || spec->iso_group4 > 0x0fU)
 		return -EINVAL;
 	if (spec->is_mc2uc) {
+		if (spec->push_comp_0703)
+			return -EINVAL;
 		if (!z_mac_is_non_bcast_mcast(spec->dmac))
 			return -EINVAL;
 		if (spec->mc2uc_rewrite_dmac &&
@@ -1489,6 +1491,7 @@ int nnp_compile_sdt1_l2_fdb(const struct nnp_l2_fdb_spec *spec,
 	     (spec->is_mc2uc ? NNP_NNP_SDT1_W0_IS_MC2UC : 0U) |
 	     ((spec->is_mc2uc && spec->mc2uc_rewrite_dmac) ?
 	      NNP_NNP_SDT1_W0_MC2UC_REWRITE : 0U) |
+	     (spec->push_comp_0703 ? NNP_NNP_SDT1_W0_PUSH_COMP_0703 : 0U) |
 	     NNP_FLOW_W0_SW_VALID;
 	w0 &= NNP_ZCAM_W0_HIT_SAFE_MASK;
 

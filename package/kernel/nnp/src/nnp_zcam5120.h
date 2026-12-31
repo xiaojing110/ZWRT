@@ -305,6 +305,8 @@ struct nnp_sqm_dscp_spec {
 #define NNP_WIRETAP_DEFAULT_TAG    0x00004001U /* Safe meta+60/meta+48 capture tag */
 #define NNP_WOE_BA_PUNT_MAGIC_HI   0x574f0000U /* "WO" << 16 | (tid3<<12) | wcid12 */
 
+#define NNP_NNP_SDT1_W0_PUSH_COMP_0703 (1U << 21)
+
 struct nnp_l2_fdb_spec {
 	uint8_t  dmac[6];
 	uint16_t vid12;          /* 0..4094 */
@@ -320,6 +322,7 @@ struct nnp_l2_fdb_spec {
 	bool     is_mc2uc;
 	bool     mc2uc_rewrite_dmac;
 	uint8_t  uc_dmac[6];
+	bool     push_comp_0703; /* Push 4B 0x0703 0x0000 outer tag on companion-LAN egress */
 };
 
 struct nnp_pppoe_sess_spec {

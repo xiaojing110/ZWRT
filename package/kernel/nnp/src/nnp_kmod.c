@@ -6405,6 +6405,11 @@ static bool nnp_owns_wired_lan_netdev(const struct nnp_priv *priv,
 			       NNP_DEFAULT_PRIMARY_HW_PORT;
 		return true;
 	}
+	if (priv->companion_port &&
+	    dev == READ_ONCE(priv->companion_lan_ndev)) {
+		*out_hw_port = nnp_effective_comp_hw_port(priv);
+		return true;
+	}
 	for (i = 0U; i < priv->ge_port_count; ++i) {
 		if (priv->ge_ports[i].active && priv->ge_ports[i].ndev == dev) {
 			*out_hw_port = priv->ge_ports[i].hw_port;
@@ -6430,6 +6435,7 @@ struct nnp_l2_fdb_event {
 	struct list_head node;
 	bool is_add;
 	bool any_port;
+	bool push_comp_0703;
 	u8   dmac[6];
 	u16  vid12;
 	u8   hw_port;
@@ -6448,6 +6454,14 @@ static int nnp_kmod_find_primary_br_rcu(const struct nnp_kmod_priv *vpriv)
 		br = netdev_master_upper_dev_get_rcu(ndev);
 		if (br && netif_is_bridge_master(br))
 			return br->ifindex;
+	}
+	if (priv->companion_port) {
+		ndev = READ_ONCE(priv->companion_lan_ndev);
+		if (ndev && netif_is_bridge_port(ndev)) {
+			br = netdev_master_upper_dev_get_rcu(ndev);
+			if (br && netif_is_bridge_master(br))
+				return br->ifindex;
+		}
 	}
 	for (i = 0U; i < priv->ge_port_count; ++i) {
 		if (!priv->ge_ports[i].active || !priv->ge_ports[i].ndev)
@@ -6478,6 +6492,12 @@ static bool nnp_kmod_br_has_wired_lan_rcu(const struct nnp_kmod_priv *vpriv,
 	if (ndev && netif_is_bridge_port(ndev) &&
 	    netdev_master_upper_dev_get_rcu(ndev) == br)
 		return true;
+	if (priv->companion_port) {
+		ndev = READ_ONCE(priv->companion_lan_ndev);
+		if (ndev && netif_is_bridge_port(ndev) &&
+		    netdev_master_upper_dev_get_rcu(ndev) == br)
+			return true;
+	}
 	for (i = 0U; i < priv->ge_port_count; ++i) {
 		if (!priv->ge_ports[i].active || !priv->ge_ports[i].ndev)
 			continue;
@@ -6639,20 +6659,54 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 	if (br_changed)
 		nnp_l2_fdb_flush_all_locked(vpriv);
 	rcu_read_lock();
-	ndev = READ_ONCE(priv->primary_ndev);
-	if (ndev) {
-		u8 hp = priv->primary_hw_port ?
+	{
+		u8 primary_hp = priv->primary_hw_port ?
 			priv->primary_hw_port : NNP_DEFAULT_PRIMARY_HW_PORT;
-		bool en = false;
+		u8 comp_hp = priv->companion_port ?
+			nnp_effective_comp_hw_port(priv) : 0U;
+		bool primary_en = false;
+		bool comp_lan_en = false;
+		bool has_comp_lan = false;
 
-		if (br_ifidx > 0 && netif_is_bridge_port(ndev)) {
+		ndev = READ_ONCE(priv->primary_ndev);
+		if (ndev && br_ifidx > 0 && netif_is_bridge_port(ndev)) {
 			struct net_device *br =
 				netdev_master_upper_dev_get_rcu(ndev);
 
-			en = (br && br->ifindex == br_ifidx);
+			primary_en = (br && br->ifindex == br_ifidx);
+		}
+		if (priv->companion_port) {
+			struct net_device *cndev =
+				READ_ONCE(priv->companion_lan_ndev);
+
+			has_comp_lan = (cndev != NULL);
+			if (cndev && br_ifidx > 0 &&
+			    netif_is_bridge_port(cndev)) {
+				struct net_device *br =
+					netdev_master_upper_dev_get_rcu(cndev);
+
+				comp_lan_en = (br && br->ifindex == br_ifidx);
+			}
 		}
 		rcu_read_unlock();
-		(void)nnp_drv_set_port_l2_bridge_enable(drv, hp, en);
+		if (priv->companion_port && comp_hp == primary_hp) {
+			bool l2_en = primary_en || comp_lan_en;
+
+			(void)nnp_drv_set_port_l2_bridge_enable(
+				drv, primary_hp, l2_en);
+			(void)nnp_drv_set_port_comp_lan_0703_enable(
+				drv, primary_hp, comp_lan_en && !primary_en);
+		} else {
+			if (ndev)
+				(void)nnp_drv_set_port_l2_bridge_enable(
+					drv, primary_hp, primary_en);
+			if (has_comp_lan) {
+				(void)nnp_drv_set_port_l2_bridge_enable(
+					drv, comp_hp, comp_lan_en);
+				(void)nnp_drv_set_port_comp_lan_0703_enable(
+					drv, comp_hp, comp_lan_en);
+			}
+		}
 		rcu_read_lock();
 	}
 	for (i = 0U; i < priv->ge_port_count; ++i) {
@@ -6797,6 +6851,7 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 	spec.tm_qid3 = 0U;
 	spec.vlan_op = 0U;
 	spec.static_pin = false;
+	spec.push_comp_0703 = ev->push_comp_0703;
 
 	if (ev->is_add) {
 		int pbr = READ_ONCE(vpriv->l2_br_ifindex);
@@ -7134,6 +7189,8 @@ static int nnp_switchdev_event(struct notifier_block *nb,
 		return NOTIFY_DONE;
 	ev->is_add = !evict_only && (event == SWITCHDEV_FDB_ADD_TO_DEVICE);
 	ev->any_port = evict_only;
+	ev->push_comp_0703 = !evict_only && vpriv->base.companion_port &&
+			     dev == READ_ONCE(vpriv->base.companion_lan_ndev);
 	memcpy(ev->dmac, fdb_info->addr, 6U);
 	ev->vid12 = vid12;
 	ev->hw_port = hw_port;
@@ -7183,6 +7240,8 @@ static int nnp_switchdev_blocking_event(struct notifier_block *nb,
 				SWITCHDEV_OBJ_PORT_MDB(obj_info->obj);
 			bool is_wired = nnp_owns_wired_lan_netdev(&vpriv->base,
 								  dev, &hw_port) &&
+					!(vpriv->base.companion_port &&
+					  dev == READ_ONCE(vpriv->base.companion_lan_ndev)) &&
 					hw_port < 64U;
 			bool is_non_wired = false;
 			bool is_add = (event == SWITCHDEV_PORT_OBJ_ADD);

@@ -755,7 +755,7 @@ int nnp_drv_configure_port_attrs(struct nnp_driver *drv, uint8_t hw_port,
 		flags16 &= (uint16_t)(~NNP_SDT0_W1_FLAG_NAT66_MODE);
 	epoch16 = (uint16_t)(drv_le16(&drv->sdt0_mgr.rows[hw_port][14]) + 1U);
 
-	/* Preserve `word2[19:16]` (`roam_gen4`), `word2[23:22]` (`woe_chip_mode2`), `word2[25:24]` (`xlate_en`), & `word2[28:26]` (`tnl_rss/l2_bridge/non_ip_deny`) */
+	/* Preserve `word2[19:16]` (`roam_gen4`), `word2[23:22]` (`woe_chip_mode2`), `word2[25:24]` (`xlate_en`), & `word2[29:26]` (`tnl_rss/l2_bridge/non_ip_deny/comp_lan_0703`) */
 	{
 		const uint32_t preserve_w2 = NNP_NNP_SDT0_W2_ROAM_GEN4_MASK |
 					     NNP_XLATE_SDT0_W2_FTTR_PHYS_PORT_MASK |
@@ -764,7 +764,8 @@ int nnp_drv_configure_port_attrs(struct nnp_driver *drv, uint8_t hw_port,
 					     NNP_XLATE_SDT0_W2_XLATE_MASK |
 					     NNP_XLATE_SDT0_W2_TNL_RSS_EN |
 					     NNP_XLATE_SDT0_W2_L2_BRIDGE_EN |
-					     NNP_XLATE_SDT0_W2_L2_NON_IP_DENY;
+					     NNP_XLATE_SDT0_W2_L2_NON_IP_DENY |
+					     NNP_XLATE_SDT0_W2_COMP_LAN_0703;
 		uint32_t old_w2 = drv_le32(&drv->sdt0_mgr.rows[hw_port][8]);
 		uint32_t eff_w2 = (old_w2 & preserve_w2) |
 				  (default_policer_id & ~preserve_w2);
@@ -945,6 +946,14 @@ int nnp_drv_set_port_l2_bridge_enable(struct nnp_driver *drv, uint8_t hw_port,
 				  NNP_XLATE_SDT0_W2_L2_NON_IP_DENY;
 
 	return drv_sdt0_update_w2_bits(drv, hw_port, mask, set_m);
+}
+
+int nnp_drv_set_port_comp_lan_0703_enable(struct nnp_driver *drv,
+					  uint8_t hw_port, bool enable)
+{
+	return drv_sdt0_update_w2_bits(
+		drv, hw_port, NNP_XLATE_SDT0_W2_COMP_LAN_0703,
+		enable ? NNP_XLATE_SDT0_W2_COMP_LAN_0703 : 0U);
 }
 
 int nnp_drv_set_port_tnl_rss_enable(struct nnp_driver *drv, uint8_t hw_port,

@@ -45,6 +45,7 @@
 	(NNP_XLATE_SDT0_W2_XLATE46_EN | NNP_XLATE_SDT0_W2_XLATE64_EN)
 #define NNP_XLATE_SDT0_W2_L2_BRIDGE_EN  (1U << 27) /* SDT0.word2[27]: L3-miss L2 bridge */
 #define NNP_XLATE_SDT0_W2_L2_NON_IP_DENY (1U << 28) /* SDT0.word2[28]: unbridged non-IP punt */
+#define NNP_XLATE_SDT0_W2_COMP_LAN_0703  (1U << 29) /* SDT0.word2[29]: ZX279201 0x0703 L2 bridge */
 #define NNP_XLATE_SDT0_W2_FTTR_PHYS_PORT_SHIFT 12U
 #define NNP_XLATE_SDT0_W2_FTTR_PHYS_PORT_MASK  (0x0fU << 12)
 #define NNP_XLATE_SDT0_W2_FTTR_COMPANION_0702  (1U << 31) /* SDT0.word2[31]: ZX279201A 0x0702 FTTR decap/encap */
@@ -287,6 +288,8 @@ int nnp_drv_set_port_xlate_enable(struct nnp_driver *drv, uint8_t hw_port,
 				     bool xlate46_en, bool xlate64_en);
 int nnp_drv_set_port_l2_bridge_enable(struct nnp_driver *drv, uint8_t hw_port,
 				      bool enable);
+int nnp_drv_set_port_comp_lan_0703_enable(struct nnp_driver *drv,
+					  uint8_t hw_port, bool enable);
 int nnp_drv_set_port_tnl_rss_enable(struct nnp_driver *drv, uint8_t hw_port,
 				    bool enable);
 
