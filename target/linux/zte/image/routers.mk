@@ -6,15 +6,15 @@
 
 ZTE_SR1010_COMMON_PACKAGES := \
 	zte-fwslot \
-	npu-qos sqm-npu-policy luci-app-zte-sqm luci-i18n-zte-sqm-zh-cn \
+	npu-qos luci-app-zte-sqm luci-i18n-zte-sqm-zh-cn \
 	kmod-gpio-button-hotplug kmod-zte-rtl8372n \
-	kmod-usb-core kmod-usb-storage kmod-usb-storage-uas kmod-loop \
-	dnsmasq-full ip-full firewall4 nftables-json iperf3 \
-	luci-base luci-mod-admin-full luci-app-firewall luci-theme-bootstrap luci-theme-design \
-	luci-proto-ipv6 luci-proto-ppp ppp ppp-mod-pppoe \
+	kmod-usb-storage-uas kmod-loop \
+	dnsmasq-full ip-full firewall4 iperf3 \
+	luci-theme-design \
+	ppp ppp-mod-pppoe \
 	odhcp6c odhcpd-ipv6only \
-	uhttpd uhttpd-mod-ubus uhttpd-mod-ucode openssh-sftp-server \
-	e2fsprogs f2fsck mkf2fs losetup automount
+	openssh-sftp-server \
+	f2fsck mkf2fs losetup automount
 
 define Device/zte_zxslc-sr1010
   DEVICE_VENDOR := ZTE
@@ -44,7 +44,7 @@ define Device/zte_zxslc-sr1010-max
   KERNEL_INITRAMFS = kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd
   KERNEL_SIZE := 14848k
   DEVICE_PACKAGES := $(ZTE_SR1010_COMMON_PACKAGES) \
-	mtd ubi-utils nand-utils
+	ubi-utils nand-utils
   IMAGES := sysupgrade.bin
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef

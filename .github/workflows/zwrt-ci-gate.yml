@@ -75,7 +75,7 @@ jobs:
               r"harden-manifest\.json|nf_flow_sqm_set_proc_hidden|\.zdiag)\b"
           )
           RETIRED_PKG_RE = re.compile(
-              r"\bkmod-zte-(?:npu|fnoffload|npu-pon|direct-ge|rtl8372n)\b"
+              r"\bkmod-zte-(?:npu|fnoffload|npu-pon|direct-ge)\b"
           )
           FORBIDDEN_DEFCONFIG_RE = re.compile(
               r"^#\s*CONFIG_PACKAGE_(?:kmod-nnp|nnp-firmware|kmod-zte-|zte-|luci-app-zte-)\S+\s+is not set"

@@ -5,7 +5,7 @@ PKG_VERSION:=2.0.0
 PKG_RELEASE:=9
 
 LUCI_TITLE:=LuCI Support for FlowProxy
-LUCI_DEPENDS:=+luci-base +rpcd +ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus +nftables +ip-full +iputils-arping +curl +jsonfilter
+LUCI_DEPENDS:=+luci-base +nftables +ip-full +iputils-arping +curl +jsonfilter
 
 define Package/$(PKG_NAME)/conffiles
 /etc/config/flowproxy

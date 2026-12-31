@@ -12,6 +12,7 @@ define Device/zte_g1615-cmcc-nowifi
   DEVICE_VARIANT := NoWiFi
   DEVICE_DTS := zx279133-zte-g1615-cmcc-nowifi
   KERNEL_SIZE := 16384k
+  DEVICE_PACKAGES := $(filter-out $(ZTE_ONU_USB_PACKAGES),$(ZTE_ONU_COMMON_PACKAGES))
   SUPPORTED_DEVICES := zte,g1615-cmcc zte,zxhn-g1615-cmcc
 endef
 TARGET_DEVICES += zte_g1615-cmcc-nowifi

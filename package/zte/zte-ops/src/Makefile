@@ -15,7 +15,7 @@ OPS_OBJS := \
 all: zte-ops
 
 zte-ops: $(OPS_OBJS)
-	$(LD_CC) $(LDFLAGS) -o $@ $(OPS_OBJS) -lztecore -lubus -lubox -lm
+	$(LD_CC) $(LDFLAGS) -o $@ $(OPS_OBJS) -lztecore -lm
 
 %.o: %.c ops_common.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<

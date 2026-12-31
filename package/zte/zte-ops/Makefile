@@ -13,7 +13,7 @@ define Package/zte-ops
   SECTION:=net
   CATEGORY:=Network
   TITLE:=ZWRT read-only diagnostics for ZX279133/ZX279132
-  DEPENDS:=@TARGET_zte +zte-core +libubus +libubox
+  DEPENDS:=@TARGET_zte +zte-core
 endef
 
 define Package/zte-ops/description
