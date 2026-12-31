@@ -99,6 +99,8 @@ static unsigned int sim_relight_sched;
 static const char *sim_led_path;
 static bool sim_led_auto;
 static bool sim_led_manual;
+static unsigned int sim_led_manual_calls;
+static unsigned int sim_led_auto_calls;
 static bool sim_muted;
 
 static struct {
@@ -188,11 +190,13 @@ static int sim_access(const char *path, int mode)
 
 bool fttr_g301_auto_olt_led(void)
 {
+	sim_led_auto_calls++;
 	return sim_led_auto;
 }
 
 bool fttr_g301_olt_led_manual_assigned(void)
 {
+	sim_led_manual_calls++;
 	return sim_led_manual;
 }
 
@@ -576,6 +580,12 @@ static void reset_sim_hw(void)
 	sim_lease_calls = 0;
 	sim_last_datapath_mask = 0;
 	sim_relight_sched = 0;
+	sim_led_path = NULL;
+	sim_led_auto = false;
+	sim_led_manual = false;
+	sim_led_manual_calls = 0;
+	sim_led_auto_calls = 0;
+	sim_muted = false;
 
 	ctx.periph_fd = -1;
 	ctx.omci_sock = 9;
@@ -879,9 +889,13 @@ static void test_online_leds(void)
 
 	sim_led_auto = false;
 	sim_led_manual = true;
+	sim_led_manual_calls = 0;
+	sim_led_auto_calls = 0;
 	sim_led_path = "/sys/class/leds/green:olt/brightness";
 	write_host_file("brightness", "?");
 	check_led('?');
+	assert(sim_led_manual_calls == 1U);
+	assert(sim_led_auto_calls == 0U);
 	sim_led_manual = false;
 	check_led('1');
 	sim_muted = true;

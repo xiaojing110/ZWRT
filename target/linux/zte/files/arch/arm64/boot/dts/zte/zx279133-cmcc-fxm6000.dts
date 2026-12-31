@@ -222,7 +222,7 @@
 	};
 
 	/*
-	 * Virtual 185.375 MiB UBI spanning the reclaimed OEM kernel0 slot and
+	 * Virtual 185.375 MiB UBI spanning the reclaimed kernel0 slot and
 	 * the merged phoneapp/osgi/plugin region (same zxboot-ubi scheme as
 	 * STAR SG350H / CMDC HX5-9saLite / Skyworth SK-D840N).
 	 * Boot-mode gated via zxic,boot-ctrl (0x10e10170 [1:0]):
@@ -555,7 +555,7 @@
 			};
 
 			/*
-			 * Merged OEM phoneapp0/1 (4M) + osgi0/1 (90M) +
+			 * Merged phoneapp0/1 (4M) + osgi0/1 (90M) +
 			 * plugin_data (59.375M) = 153.375 MiB contiguous span.
 			 */
 			ubiconcat1: partition@5c00000 {

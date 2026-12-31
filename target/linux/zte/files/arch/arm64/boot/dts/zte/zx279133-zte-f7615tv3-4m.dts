@@ -291,9 +291,8 @@
 			 * all 23 MiB factory/boot/BOSA/WLAN calibration
 			 * partitions (0x00000000..0x01700000) and the trailing
 			 * 1 MiB SPI-NAND BBT region (0x0ff00000..0x10000000)
-			 * read-only, reclaiming the firmware/app slots minus
-			 * + osgi1 (50M) + osgi2 (50M) + plugin_data (53M) minus
-			 * 1 MiB BBT guard = 232 MiB (0x01700000..0x0ff00000):
+			 * read-only, reclaiming the 232 MiB usable flash span
+			 * (0x01700000..0x0ff00000) for:
 			 *  - kernel (16 MiB  @ 0x01700000): bare FIT (.itb)
 			 *  - ubi    (216 MiB @ 0x02700000): dynamic ubi0:rootfs + ubi0:rootfs_data
 			 *

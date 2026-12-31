@@ -2,11 +2,8 @@
 /*
  * Dedicated ZX279132 Device Tree for CMDC HX5-FM1Pro (vid=155, project-132SG).
  *
- * Hardware wiring matches the OEM 4.19 kernel vid=155 table
- * (g7612_gpio_map_tbl_si / U-Boot 0x80f08, same board as zte_hx5_fm1pro;
- * U-Boot slot[155] @ 0x7fc18 is a stale G7610 table). Kept separate from
- * zte_hx5_fm1pro strictly for the Syzygy M6.17-OPEN prod-single-104 flash
- * layout:
+ * Board hardware wiring matches sibling zte_hx5_fm1pro (vid=155). Kept
+ * separate strictly for the Syzygy M6.17-OPEN prod-single-104 flash layout:
  *  - Wi-Fi: MT7976CN + MT7916AN AX3000 DBDC on dual-HIF PCIe0 (14c3:7906) +
  *    PCIe1 (14c3:790a) with WOE offload (woe_ddr_reserved 32 MiB @ 0x93000000),
  *    PERST# = gpio1.9, 1.8V = gpio2.3, 1.0V = gpio3.0, 3.3V = gpio3.6 (pulsed
@@ -16,8 +13,7 @@
  *      xgpon-apd-gpios = gpio0.3 (active-high, PON_POWER_ON) with zte,pri-i2c
  *      for lazy probe (patch 738), avoiding cold-boot hangs when fiber is
  *      plugged in. gpio2.4 is left untouched (RTL8221B PHY reset).
- *  - Front UI LEDs verified via 39-trial single-GPIO blind tests (#519) and
- *    matching g7612_gpio_map_tbl_si:
+ *  - Front UI LEDs verified via 39-trial single-GPIO blind tests (#519):
  *      led-power = gpio3.2, led-lan1 = gpio2.5, led-usb = gpio4.1,
  *      led-wps = gpio2.6, led-wlan = gpio2.15, led-olt = gpio0.6.
  */
@@ -339,9 +335,8 @@
 };
 
 /*
- * Wi-Fi PERST# (gpio1.9), 1.8V (gpio2.3), and 1.0V (gpio3.0) rail enables,
- * matching OEM 4.19 kernel g7612_gpio_map_tbl_si. spifc-shared 3.3V (gpio3.6)
- * is pulsed by &spifc above instead of hogged.
+ * Wi-Fi PERST# (gpio1.9), 1.8V (gpio2.3), and 1.0V (gpio3.0) rail enables.
+ * spifc-shared 3.3V (gpio3.6) is pulsed by &spifc above instead of hogged.
  */
 &gpio1 {
 	wifi-perst-hog {
