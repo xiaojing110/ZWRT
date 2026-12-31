@@ -61,18 +61,18 @@ run_dry_sim() {
 		croot="$sim/$chip"
 		rm -rf "$croot"
 		mkdir -p "$croot/lib/firmware/nnp/$chip" "$croot/sys/kernel/debug/nnp" "$croot/tmp"
-		cp -pf "$repo_root/npu-sdk/dist/v2/$chip/nnp.bin" "$croot/lib/firmware/nnp/$chip/"
-		cp -pf "$repo_root/npu-sdk/dist/v2/$chip/nnp-probe-v2.bin" "$croot/lib/firmware/nnp/$chip/"
-		cp -pf "$repo_root/npu-sdk/dist/v2/$chip/nnp-probe-v2-golden.json" "$croot/lib/firmware/nnp/$chip/"
+		cp -pf "$repo_root/npu-sdk/dist/v2-xlate-mc/$chip/nnp.bin" "$croot/lib/firmware/nnp/$chip/"
+		cp -pf "$repo_root/npu-sdk/dist/v2-xlate-mc/$chip/nnp-probe-v2-xlate.bin" "$croot/lib/firmware/nnp/$chip/"
+		cp -pf "$repo_root/npu-sdk/dist/v2-xlate-mc/$chip/nnp-probe-v2-xlate-golden.json" "$croot/lib/firmware/nnp/$chip/"
 		printf 'fw_loaded=1 probe_mode=1 iram_rt=0\n' > "$croot/sys/kernel/debug/nnp/status"
-		printf 'manifest_loaded=1 tables=15 gates=12\n' > "$croot/sys/kernel/debug/nnp/tables"
+		printf 'manifest_loaded=1 tables=21 gates=12\n' > "$croot/sys/kernel/debug/nnp/tables"
 		printf 'chip=%s bmu_free=8160 pon_runt_tx_140=0\n' "$chip" > "$croot/sys/kernel/debug/nnp/hw_snapshot"
 		: > "$croot/sys/kernel/debug/nnp/ctl"
 
 		sh "$0" --root-prefix "$croot" --chip "$chip" --runner "$runner" \
-			--observed "$croot/lib/firmware/nnp/$chip/nnp-probe-v2-golden.json" \
+			--observed "$croot/lib/firmware/nnp/$chip/nnp-probe-v2-xlate-golden.json" \
 			--out-dir "$croot/tmp/report"
-		grep -q "load_probe_fw nnp/$chip/nnp-probe-v2.bin" "$croot/sys/kernel/debug/nnp/ctl"
+		grep -q "load_probe_fw nnp/$chip/nnp-probe-v2-xlate.bin" "$croot/sys/kernel/debug/nnp/ctl"
 		grep -q "load_fw nnp/$chip/nnp.bin" "$croot/sys/kernel/debug/nnp/ctl"
 	done
 	echo "[PASS] run_silicon_probes.sh dry-run simulation (ZX279133 8/8 + ZX279132 8/8 + production restore)"
@@ -99,8 +99,8 @@ else
 fi
 
 [ -n "$PROBE_BIN" ] || PROBE_BIN="${ROOT_PREFIX}/usr/sbin/nnp-probe-runner"
-[ -n "$PROBE_FW" ] || PROBE_FW="${ROOT_PREFIX}/lib/firmware/nnp/${CHIP}/nnp-probe-nnp.bin"
-[ -n "$GOLDEN_JSON" ] || GOLDEN_JSON="${ROOT_PREFIX}/lib/firmware/nnp/${CHIP}/nnp-probe-nnp-golden.json"
+[ -n "$PROBE_FW" ] || PROBE_FW="${ROOT_PREFIX}/lib/firmware/nnp/${CHIP}/nnp-probe-v2-xlate.bin"
+[ -n "$GOLDEN_JSON" ] || GOLDEN_JSON="${ROOT_PREFIX}/lib/firmware/nnp/${CHIP}/nnp-probe-v2-xlate-golden.json"
 DBG_DIR="${ROOT_PREFIX}/sys/kernel/debug/nnp"
 
 mkdir -p "$OUT_DIR"
@@ -112,7 +112,7 @@ rc=0
 cat "$OUT_DIR/01_verify_probe_fw.txt"
 [ "$rc" -eq 0 ] || exit "$rc"
 
-echo "=== [2/4] Loading nnp-probe-nnp.bin via Controlled debugfs Transaction ==="
+echo "=== [2/4] Loading nnp-probe-v2-xlate.bin via Controlled debugfs Transaction ==="
 if [ ! -w "$DBG_DIR/ctl" ]; then
 	echo "[FAIL] Writable debugfs control node missing: $DBG_DIR/ctl" >&2
 	exit 1
@@ -129,7 +129,7 @@ restore_prod_fw() {
 }
 trap restore_prod_fw EXIT INT TERM
 
-printf 'load_probe_fw nnp/%s/nnp-probe-nnp.bin\n' "$CHIP" >> "$DBG_DIR/ctl"
+printf 'load_probe_fw nnp/%s/nnp-probe-v2-xlate.bin\n' "$CHIP" >> "$DBG_DIR/ctl"
 "$PROBE_BIN" dump-diag --debugfs-dir "$DBG_DIR" --out "$OUT_DIR/02_probe_loaded_diag.txt"
 
 echo "=== [3/4] Executing PROBE-01..08 & Comparing Against W1 13-Field Golden Standard ==="

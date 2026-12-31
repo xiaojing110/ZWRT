@@ -164,7 +164,7 @@ static void nnp_xlate_age_work_fn(struct work_struct *work)
 
 	mutex_lock(&vpriv->base.datapath_lock);
 	if (st->age_armed && vpriv->v2_drv && vpriv->v2_drv->fw_loaded &&
-	    vpriv->v2_drv->manifest.hdr.abi_minor >= NNP_ABI_MINOR_XLATE) {
+	    vpriv->v2_drv->manifest.hdr.abi_minor == NNP_ABI_MINOR) {
 		if (st->mgr.active_pairs > 0U) {
 			u32 ka = 0U, ev = 0U;
 
@@ -204,7 +204,7 @@ int nnp_xlate_offload_init(struct nnp_kmod_priv *vpriv)
 	vpriv->xlate_offload = st;
 
 	if (vpriv->v2_drv && vpriv->v2_drv->fw_loaded &&
-	    vpriv->v2_drv->manifest.hdr.abi_minor >= NNP_ABI_MINOR_XLATE) {
+	    vpriv->v2_drv->manifest.hdr.abi_minor == NNP_ABI_MINOR) {
 		st->age_armed = true;
 		schedule_delayed_work(&st->age_work,
 				      msecs_to_jiffies(st->sweep_period_ms));
@@ -252,7 +252,7 @@ void nnp_xlate_offload_on_fw_reload(struct nnp_kmod_priv *vpriv)
 	nnp_xlate_attach_ddr_ops(st);
 	WRITE_ONCE(vpriv->xlate_active_pairs, 0U);
 	if (vpriv->v2_drv && vpriv->v2_drv->fw_loaded &&
-	    vpriv->v2_drv->manifest.hdr.abi_minor >= NNP_ABI_MINOR_XLATE)
+	    vpriv->v2_drv->manifest.hdr.abi_minor == NNP_ABI_MINOR)
 		want_arm = true;
 
 	st->age_armed = want_arm;

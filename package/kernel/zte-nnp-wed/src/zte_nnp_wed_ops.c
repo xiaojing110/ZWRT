@@ -153,11 +153,26 @@ static int zte_nnp_wed_attach(struct mtk_wed_device *dev) __releases(RCU)
 			struct zte_nnp_woe_band_ctx *bc = &w->bands[b];
 			u16 ts = 0U, tc = 0U;
 
-			ret = zte_nnp_woe_alloc_band_tokens(w->active_prof, b,
+			ret = zte_nnp_woe_alloc_band_tokens(w->active_prof,
+							    w->is_zx279132, b,
 							    &ts, &tc);
 			if (ret) {
 				mutex_unlock(&w->lease_lock);
 				goto err_release_claim;
+			}
+			if (!w->is_zx279132) {
+				u32 pool_bytes = (u32)tc *
+						 ZTE_NNP_WOE_TX_SLOT_BYTES;
+				u32 pool_end = w->ledger.base_pa +
+					       ZTE_NNP_WOE_TX_POOL_TOTAL_BYTES;
+
+				if (w->ledger.bands[b].tx_pool_pa + pool_bytes >
+				    pool_end) {
+					mutex_unlock(&w->lease_lock);
+					ret = -ERANGE;
+					goto err_release_claim;
+				}
+				w->ledger.bands[b].tx_pool_bytes = pool_bytes;
 			}
 			bc->wed = dev;
 			bc->chip_gen = chip_gen;
@@ -945,6 +960,12 @@ int zte_nnp_wed_rx_punt_dispatch(u8 hw_vport, struct sk_buff *skb, void *ctx)
 			parsed = true;
 
 			if (is_reo_trap) {
+				w->rx_reo_flag_cnt[reo_flag]++;
+				if (reo_flag == 1U)
+					w->rx_reo_pf_cnt[(dw3 >> 8) & 0x3U]++;
+				w->rx_reo_last_dw0 = dw0;
+				w->rx_reo_last_dw3 = dw3;
+				w->rx_reo_last_dw4 = dw4;
 				skip_recycle = ((dw0 & 0x3U) == 2U);
 				if (dw4 & BIT(18)) {
 					/* HW-reorder BAR trap: recycle slab PA and drop */
@@ -966,6 +987,8 @@ int zte_nnp_wed_rx_punt_dispatch(u8 hw_vport, struct sk_buff *skb, void *ctx)
 						schedule_work(&w->ba_downgrade_work);
 					}
 				}
+			} else {
+				w->rx_reo_trap_0x63++;
 			}
 			w->rx_reo_trap_ok++;
 		} else if ((has_pm && trap_type == 0x62U) && skb->len >= 16U) {

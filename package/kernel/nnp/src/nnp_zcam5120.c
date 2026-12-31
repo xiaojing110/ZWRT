@@ -703,9 +703,7 @@ int nnp_zcam5120_delete(struct nnp_zcam5120_ledger *ledger,
 
 static bool z_is_legal_dst_port(uint8_t dst_port6)
 {
-	return (dst_port6 >= 1U && dst_port6 <= 6U) ||
-	       (dst_port6 >= NNP_WOE_MIN_VPORT &&
-		dst_port6 <= NNP_WOE_MAX_VPORT);
+	return nnp_fw_is_legal_dst_port(dst_port6);
 }
 
 int nnp_compile_sdt4_nh(uint16_t nh_idx9, const struct nnp_nh_spec *spec,
@@ -755,27 +753,13 @@ int nnp_compile_sdt4_nh(uint16_t nh_idx9, const struct nnp_nh_spec *spec,
 		return rc;
 	memcpy(out_key_rw4, rw_tmp, 4U);
 
-	w0 = ((uint32_t)spec->dst_port6 & NNP_NH_W0_PORT_MASK) |
-	     (spec->rewrite_mac ? NNP_NH_W0_REWRITE_MAC : 0U) |
-	     ((spec->vlan_op == 1U) ? NNP_NH_W0_VLAN_PUSH : 0U) |
-	     ((spec->vlan_op == 2U) ? NNP_NH_W0_VLAN_POP : 0U) |
-	     ((spec->vlan_op == 3U) ? NNP_NH_W0_VLAN_MANGLE : 0U) |
-	     (spec->pppoe_push ? NNP_NH_W0_PPPOE_PUSH : 0U) |
-	     (spec->qinq_push ? NNP_NH_W0_QINQ_PUSH : 0U) |
-	     NNP_NH_W0_SW_VALID;
-	if (spec->pon_uplink) {
-		w0 |= NNP_NH_W0_PON_UPLINK |
-		      (((uint32_t)spec->pon_qid9 & 0x01ffU) <<
-		       NNP_NH_W0_PON_QID9_SHIFT);
-	} else if (spec->woe_routed) {
-		w0 |= NNP_NH_W0_WOE_ROUTED |
-		      (spec->woe_use_dscp_tid ? NNP_NH_W0_WOE_USE_DSCP_TID : 0U) |
-		      (((uint32_t)spec->woe_default_tid3 & 7U) <<
-		       NNP_NH_W0_WOE_DEF_TID3_SHIFT) |
-		      ((uint32_t)spec->woe_ba_mask8 <<
-		       NNP_NH_W0_WOE_BA_MASK8_SHIFT);
-	}
-	w0 &= NNP_ZCAM_W0_HIT_SAFE_MASK;
+	w0 = nnp_fw_nh_w0_encode(spec->dst_port6, spec->rewrite_mac,
+				 spec->vlan_op == 1U, spec->vlan_op == 2U,
+				 spec->vlan_op == 3U, spec->pppoe_push,
+				 spec->qinq_push, spec->pon_uplink,
+				 spec->pon_qid9, spec->woe_routed,
+				 spec->woe_use_dscp_tid,
+				 spec->woe_default_tid3, spec->woe_ba_mask8);
 
 	mtu = spec->mtu16 ? spec->mtu16 : (spec->pppoe_push ? 1492U : 1500U);
 	memset(&v, 0, sizeof(v));
@@ -962,20 +946,9 @@ static uint32_t z_build_flow_w0(uint8_t dst_port6, bool flag_a, bool flag_b,
 				uint16_t nh_idx9, bool wiretap_mirror,
 				uint8_t active_gen4)
 {
-	uint32_t w0 = ((uint32_t)dst_port6 & NNP_FLOW_W0_PORT_MASK) |
-		      (flag_a ? NNP_FLOW_W0_DNAT_OR_HOPDEC : 0U) |
-		      (flag_b ? NNP_FLOW_W0_SNAT_OR_PPPOE : 0U) |
-		      (((uint32_t)tm_qid3 & 7U) << NNP_FLOW_W0_QID_SHIFT) |
-		      (((uint32_t)vlan_op & 3U) << NNP_FLOW_W0_VLAN_OP_SHIFT) |
-		      ((nh_idx9 != 0U) ? NNP_FLOW_W0_HAS_NH : 0U) |
-		      (((uint32_t)nh_idx9 & NNP_FLOW_W0_NH9_MASK) <<
-		       NNP_FLOW_W0_NH9_SHIFT) |
-		      (wiretap_mirror ? NNP_FLOW_W0_WIRETAP_MIRROR : 0U) |
-		      (((uint32_t)active_gen4 & 0x0fU) <<
-		       NNP_FLOW_W0_GEN4_SHIFT) |
-		      NNP_FLOW_W0_SW_VALID;
-
-	return w0 & NNP_ZCAM_W0_HIT_SAFE_MASK;
+	return nnp_fw_flow_w0_encode(dst_port6, flag_a, flag_b, tm_qid3,
+				     vlan_op, nh_idx9, wiretap_mirror,
+				     active_gen4);
 }
 
 int nnp_compile_sdt2_ipv4(const struct nnp_ipv4_flow_spec *spec,
@@ -1270,17 +1243,9 @@ int nnp_compile_sdt14_acl(const struct nnp_acl_rule_spec *spec,
 		return rc;
 	memcpy(out_key_rw16, rw_tmp, 16U);
 
-	w0 = ((uint32_t)spec->action & NNP_ACL_W0_ACTION_MASK) |
-	     (spec->remark_dscp ? NNP_ACL_W0_REMARK_EN : 0U) |
-	     (spec->enable_plcr ? NNP_ACL_W0_PLCR_EN : 0U) |
-	     (((uint32_t)spec->drop_reason4 & 0x0fU) <<
-	      NNP_ACL_W0_REASON4_SHIFT) |
-	     (((uint32_t)spec->new_dscp6 & 0x3fU) <<
-	      NNP_ACL_W0_NEW_DSCP6_SHIFT) |
-	     (((uint32_t)spec->cpu_queue4 & 0x0fU) <<
-	      NNP_ACL_W0_CPU_Q4_SHIFT) |
-	     NNP_ACL_W0_SW_VALID;
-	w0 &= NNP_ZCAM_W0_HIT_SAFE_MASK; /* FG-107: ZCAM HIT BIT(31)==0! */
+	w0 = nnp_fw_sdt14_acl_w0_encode(spec->action, spec->remark_dscp,
+					spec->enable_plcr, spec->drop_reason4,
+					spec->new_dscp6, spec->cpu_queue4);
 
 	w1 = ((uint32_t)spec->redirect_port6 & 0x3fU) |
 	     (((uint32_t)spec->redirect_qid9 & 0x01ffU) << 6) |
@@ -1309,11 +1274,8 @@ int nnp_compile_sdt7_ddos_reason(const struct nnp_ddos_reason_spec *spec,
 		return -EINVAL;
 
 	/* FG-105: SMMU0 ERAM HIT sets BIT(31) = 1 */
-	w0 = NNP_DDOS_W0_ERAM_HIT |
-	     ((uint32_t)spec->action_kind2 & NNP_DDOS_W0_ACT2_MASK) |
-	     (((uint32_t)spec->drop_reason4 & 0x0fU) <<
-	      NNP_DDOS_W0_DROP_R4_SHIFT) |
-	     (spec->enable_plcr ? NNP_DDOS_W0_PLCR_EN : 0U);
+	w0 = nnp_fw_sdt7_ddos_w0_encode(spec->action_kind2, spec->drop_reason4,
+					spec->enable_plcr);
 	w1 = spec->enable_plcr ? ((uint32_t)spec->plcr_meter12 & 0x0fffU) : 0U;
 
 	memset(out_row16, 0, 16U);
@@ -1338,13 +1300,11 @@ int nnp_compile_sdt11_sqm_dscp(const struct nnp_sqm_dscp_spec *spec,
 		return -EINVAL;
 
 	/* FG-105: SMMU0 ERAM HIT sets BIT(31) = 1 */
-	w0 = NNP_SQM_W0_ERAM_HIT |
-	     (spec->remark_dscp ? NNP_SQM_W0_REMARK_DSCP : 0U) |
-	     (spec->override_qid ? NNP_SQM_W0_OVERRIDE_QID : 0U) |
-	     (spec->enable_plcr ? NNP_SQM_W0_PLCR_EN : 0U) |
-	     (spec->override_pon_gem ? NNP_SQM_W0_PON_GEM_OVRD : 0U) |
-	     (((uint32_t)(spec->remark_dscp ? spec->new_dscp6 : spec->dscp6) &
-	       0x3fU) << NNP_SQM_W0_NEW_DSCP6_SHIFT);
+	w0 = nnp_fw_sdt11_sqm_w0_encode(spec->remark_dscp, spec->override_qid,
+					spec->enable_plcr,
+					spec->override_pon_gem,
+					spec->remark_dscp ? spec->new_dscp6 :
+							    spec->dscp6);
 	w1 = ((uint32_t)spec->qid9 & 0x01ffU) |
 	     (((uint32_t)spec->plcr_meter12 & 0x0fffU) << 16);
 	w2 = (uint32_t)spec->pon_gem16;
@@ -1481,19 +1441,11 @@ int nnp_compile_sdt1_l2_fdb(const struct nnp_l2_fdb_spec *spec,
 		return rc;
 	memcpy(out_key_rw8, rw_tmp, 8U);
 
-	w0 = ((uint32_t)spec->dst_port6 & 0x3fU) |
-	     (((uint32_t)spec->tm_qid3 & 7U) << 8) |
-	     (((uint32_t)spec->vlan_op & 3U) << 11) |
-	     (spec->static_pin ? (1U << 13) : 0U) |
-	     (spec->dst_isolated ? NNP_NNP_SDT1_W0_DST_ISOLATED : 0U) |
-	     (((uint32_t)spec->iso_group4 & 0x0fU) <<
-	      NNP_NNP_SDT1_W0_ISO_GROUP4_SHIFT) |
-	     (spec->is_mc2uc ? NNP_NNP_SDT1_W0_IS_MC2UC : 0U) |
-	     ((spec->is_mc2uc && spec->mc2uc_rewrite_dmac) ?
-	      NNP_NNP_SDT1_W0_MC2UC_REWRITE : 0U) |
-	     (spec->push_comp_0703 ? NNP_NNP_SDT1_W0_PUSH_COMP_0703 : 0U) |
-	     NNP_FLOW_W0_SW_VALID;
-	w0 &= NNP_ZCAM_W0_HIT_SAFE_MASK;
+	w0 = nnp_fw_sdt1_w0_encode(spec->dst_port6, spec->tm_qid3,
+				   spec->vlan_op, spec->static_pin,
+				   spec->dst_isolated, spec->iso_group4,
+				   spec->is_mc2uc, spec->mc2uc_rewrite_dmac,
+				   spec->push_comp_0703);
 
 	memset(&v, 0, sizeof(v));
 	v.dst_port_qid_flags31 = z_le32_mem(w0);

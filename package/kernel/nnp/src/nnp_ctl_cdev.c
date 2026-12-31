@@ -35,7 +35,6 @@
 
 #include "nnp_kmod.h"
 #include "nnp_pon_hw.h"
-#include "nnp_base_hw_abi.h"
 #include "nnp_ext_api.h"
 #include "nnp_uapi.h"
 #include "nnp_ext_internal.h"
@@ -1038,12 +1037,18 @@ static long nnp_ctl_qos_op(struct nnp_ctl_state *ctl, void __user *argp)
 		mutex_lock(&priv->datapath_lock);
 		if (port_ok && hw_port >= NNP_TM_UNI_HW_PORT_MIN &&
 		    hw_port <= NNP_TM_UNI_HW_PORT_MAX) {
-			if (req->queue == 0xffU)
-				hw_rc = nnp_tm_configure_port_shaper_locked(
-					priv, hw_port, req->rate_kbps);
-			else if (req->queue < 8U)
-				hw_rc = nnp_tm_configure_queue_shaper_locked(
-					priv, hw_port, req->queue, req->rate_kbps, 0U);
+			if (req->queue == 0xffU) {
+				hw_rc = nnp_tm_configure_port_shaper_cap_locked(
+					priv, hw_port, req->rate_kbps,
+					req->cap_raw);
+				if (!hw_rc)
+					priv->ssch_port_user_override[hw_port - 1U] =
+						(req->rate_kbps != 0U);
+			} else if (req->queue < 8U) {
+				hw_rc = nnp_tm_configure_queue_shaper_cap_locked(
+					priv, hw_port, req->queue,
+					req->rate_kbps, 0U, req->cap_raw);
+			}
 		}
 		mutex_unlock(&priv->datapath_lock);
 
@@ -1074,12 +1079,14 @@ static long nnp_ctl_qos_op(struct nnp_ctl_state *ctl, void __user *argp)
 		mutex_lock(&priv->datapath_lock);
 		if (port_ok && hw_port >= NNP_TM_UNI_HW_PORT_MIN &&
 		    hw_port <= NNP_TM_UNI_HW_PORT_MAX) {
-			if (req->queue == 0xffU)
-				(void)nnp_tm_configure_port_shaper_locked(
-					priv, hw_port, 0U);
-			else if (req->queue < 8U)
-				(void)nnp_tm_configure_queue_shaper_locked(
-					priv, hw_port, req->queue, 0U, 0U);
+			if (req->queue == 0xffU) {
+				priv->ssch_port_user_override[hw_port - 1U] = false;
+				(void)nnp_tm_configure_port_shaper_cap_locked(
+					priv, hw_port, 0U, 0U);
+			} else if (req->queue < 8U) {
+				(void)nnp_tm_configure_queue_shaper_cap_locked(
+					priv, hw_port, req->queue, 0U, 0U, 0U);
+			}
 		}
 		mutex_unlock(&priv->datapath_lock);
 		break;
@@ -2631,8 +2638,9 @@ static int nnp_dbg_tm_show(struct seq_file *m, void *v)
 			   zx279133_nppt_rate_get());
 	}
 	for (p = 0U; p < NNP_TM_UNI_HW_PORT_MAX; ++p) {
-		seq_printf(m, "  uni_port[%u]: port_rate_kbps=%u sp_mask=0x%02x\n",
+		seq_printf(m, "  uni_port[%u]: port_rate_kbps=%u cap_raw=%u sp_mask=0x%02x\n",
 			   p, priv->ssch_port_rate_kbps[p],
+			   priv->ssch_port_cap_raw[p],
 			   priv->ssch_port_sp_mask[p]);
 	}
 	return 0;

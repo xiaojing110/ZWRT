@@ -64,8 +64,8 @@ struct sim_band {
 	uint16_t tok_start;
 	uint16_t tok_count;
 	uint32_t pool_pa;
-	uint8_t  tok_state[ZTE_NNP_WOE_TX_BAND_SLOTS];
-	uint32_t tok_pa[ZTE_NNP_WOE_TX_BAND_SLOTS];
+	uint8_t  tok_state[ZTE_NNP_WOE_TX_BAND_SLOTS_MAX];
+	uint32_t tok_pa[ZTE_NNP_WOE_TX_BAND_SLOTS_MAX];
 	uint32_t tok_free;
 	uint32_t tok_inflight;
 	uint32_t tok_quarantined;

@@ -665,26 +665,27 @@ static int nnp_napi_poll_group(struct nnp_priv *priv,
 						/* Intercept in-kernel `PROBE-08` `Q5` punt */
 						if (unlikely(nnp_try_capture_probe_punt(
 								     vpriv, (u8)q,
-								     (u16)(w1 & 0x3fffU), m3)))
+								     (u16)nnp_fw_idm_desc_len(w1),
+								     m3)))
 							goto repost_rx_buf;
 
-						/* Intercept WOE raw 802.11 (`WRXE` 0x57525845) & ZX132/ZX133 Q16..23 Reorder / 0x62 / 0x63 / Q15 13B / vport 49..54 RX punts */
+						/* Intercept WOE raw 802.11 (`WRXE` 0x57525845) & Q16..23 Reorder / WED traps / vport 49..54 RX punts */
 						if (unlikely(m3 == 0x57525845U ||
 							     (!rx_info.is_woe_ba_warmup &&
 							      ((priv->is_zx279132 &&
-								(((w1 >> 16) & 0x3fU) == 49U ||
-								 ((w1 >> 16) & 0x3fU) == 50U)) ||
+								(nnp_fw_idm_desc_src_port(w1) == NNP_FW_WOE_VPORT_2G4 ||
+								 nnp_fw_idm_desc_src_port(w1) == NNP_FW_WOE_VPORT_5G)) ||
 							       (nnp_wifi_rx_punt_active(vpriv) &&
 								(is_reo_trap ||
 								 q >= 16U ||
-								 (q == 11U &&
-								  (((w1 >> 16) & 0x3fU) >= 16U) &&
-								  (trap_type == 0x62U ||
-								   trap_type == 0x63U)) ||
-								 (((w1 >> 16) & 0x3fU) >= 49U &&
-								  ((w1 >> 16) & 0x3fU) <= 54U))))))) {
-							u16 rlen = (u16)(w1 & 0x3fffU);
-							u8 hw_port = (u8)((w1 >> 16) & 0x3fU);
+								 (q == NNP_FW_WED_TRAP_IDM_Q &&
+								  (nnp_fw_idm_desc_src_port(w1) >= NNP_FW_WIFI_132_RX_VPORT_BASE) &&
+								  (trap_type == NNP_FW_WED_TRAP_RX ||
+								   trap_type == NNP_FW_WED_TRAP_COMP)) ||
+								 (nnp_fw_idm_desc_src_port(w1) >= NNP_FW_WOE_VPORT_2G4 &&
+								  nnp_fw_idm_desc_src_port(w1) <= 54U))))))) {
+							u16 rlen = (u16)nnp_fw_idm_desc_len(w1);
+							u8 hw_port = nnp_fw_idm_desc_src_port(w1);
 
 							if (rlen >= 12U &&
 							    rlen <= NNP_RX_BUF_BYTES) {
@@ -3897,10 +3898,84 @@ static bool nnp_is_internal_ge_phy(const struct phy_device *phydev)
 	       oui != 0x67c9dc00U && oui != 0x01410c00U && oui != 0x03a2a400U;
 }
 
+static void nnp_companion_pace_work_fn(struct work_struct *work)
+{
+	struct nnp_priv *priv =
+		container_of(work, struct nnp_priv, companion_pace_work);
+	struct net_device *fdev, *mdev;
+	u8 ssch_port;
+	bool link, fttr_active;
+	int speed;
+	u32 rate_kbps = 0U, cap_raw = 0U;
+
+	if (!priv->companion_port || priv->comp_own_xmac || !priv->hw_ready)
+		return;
+	if (priv->primary_hw_port < NNP_TM_UNI_HW_PORT_MIN ||
+	    priv->primary_hw_port > NNP_TM_UNI_HW_PORT_MAX)
+		return;
+
+	ssch_port = (u8)(priv->primary_hw_port - 1U);
+	mutex_lock(&priv->datapath_lock);
+	if (priv->ssch_port_user_override[ssch_port]) {
+		mutex_unlock(&priv->datapath_lock);
+		return;
+	}
+
+	fdev = READ_ONCE(priv->companion_fttr_ndev);
+	mdev = READ_ONCE(priv->companion_miniolt_ndev);
+	fttr_active = (fdev && netif_running(fdev)) ||
+		      (mdev && netif_running(mdev));
+	link = READ_ONCE(priv->companion_lan_link);
+	speed = READ_ONCE(priv->companion_lan_speed);
+
+	/*
+	 * Pace the 10GBASE-R companion trunk to match the negotiated external
+	 * RJ45 link rate with a compact burst bucket so hardware-offload bursts
+	 * do not overrun the companion bridge's 10G->2.5G/1G/100M egress FIFO.
+	 * Release the shaper automatically whenever FTTR/mini-OLT is active.
+	 */
+	if (!fttr_active && link && speed > 0 && speed < SPEED_10000) {
+		switch (speed) {
+		case SPEED_2500:
+			rate_kbps = 2480000U;
+			cap_raw = 16384U;
+			break;
+		case SPEED_1000:
+			rate_kbps = 990000U;
+			cap_raw = 16384U;
+			break;
+		case SPEED_100:
+			rate_kbps = 99000U;
+			cap_raw = 8192U;
+			break;
+		default:
+			rate_kbps = 9900U;
+			cap_raw = 4096U;
+			break;
+		}
+	}
+
+	if (rate_kbps != priv->ssch_port_rate_kbps[ssch_port] ||
+	    cap_raw != priv->ssch_port_cap_raw[ssch_port])
+		(void)nnp_tm_configure_port_shaper_cap_locked(
+			priv, priv->primary_hw_port, rate_kbps, cap_raw);
+	mutex_unlock(&priv->datapath_lock);
+}
+
 static void nnp_companion_lan_adjust_link(struct net_device *ndev)
 {
-	if (ndev->phydev)
-		phy_print_status(ndev->phydev);
+	struct nnp_netdev_priv *np = netdev_priv(ndev);
+	struct nnp_priv *priv = np->core;
+	struct phy_device *phydev = ndev->phydev;
+
+	if (!phydev)
+		return;
+	phy_print_status(phydev);
+	if (priv->companion_port && !priv->comp_own_xmac) {
+		WRITE_ONCE(priv->companion_lan_link, !!phydev->link);
+		WRITE_ONCE(priv->companion_lan_speed, phydev->speed);
+		schedule_work(&priv->companion_pace_work);
+	}
 }
 
 static int nnp_netdev_open(struct net_device *ndev)
@@ -3956,6 +4031,8 @@ static int nnp_netdev_open(struct net_device *ndev)
 				netif_carrier_on(ndev);
 		} else if (np->companion_tpid != 0U) {
 			netif_carrier_on(ndev);
+			if (priv->companion_port && !priv->comp_own_xmac)
+				schedule_work(&priv->companion_pace_work);
 		}
 	} else {
 		for (i = 0U; i < priv->ge_port_count; ++i) {
@@ -4009,6 +4086,15 @@ static int nnp_netdev_stop(struct net_device *ndev)
 			phy_stop(ndev->phydev);
 			phy_disconnect(ndev->phydev);
 			priv->companion_lan_phydev = NULL;
+		}
+		if (priv->companion_port && !priv->comp_own_xmac) {
+			if (np->companion_tpid == 0x0703U) {
+				WRITE_ONCE(priv->companion_lan_link, false);
+				WRITE_ONCE(priv->companion_lan_speed,
+					   SPEED_UNKNOWN);
+			}
+			if (np->companion_tpid != 0U)
+				schedule_work(&priv->companion_pace_work);
 		}
 		if (priv->xmac_open_refs > 0U && --priv->xmac_open_refs == 0U)
 			nnp_xmac_stop(priv);
@@ -4610,11 +4696,16 @@ static int nnp_dbg_status_show(struct seq_file *m, void *unused)
 		if (!woe_cnt && wa_en)
 			woe_cnt = wa_peers ? wa_peers : 1U;
 		seq_printf(m,
-			   "fw_loaded=%u hw_ready=%u probe_mode=%u path=%s toggles=%u acl=%u ddos=%u sqm=%u plcr=%u l2=%u ppp=%u vxlan=%u tap=%u woe=%u fakeip=%u rx_ok=%llu tx_ok=%llu omci_rx=%llu omci_tx=%llu\n",
+			   "fw_loaded=%u hw_ready=%u probe_mode=%u path=%s abi=%u.%u spec_hash64=0x%016llx toggles=%u acl=%u ddos=%u sqm=%u plcr=%u l2=%u ppp=%u vxlan=%u tap=%u woe=%u fakeip=%u rx_ok=%llu tx_ok=%llu omci_rx=%llu omci_tx=%llu\n",
 			   vpriv->v2_drv->fw_loaded ? 1U : 0U,
 			   priv->hw_ready ? 1U : 0U,
 			   vpriv->v2_drv->is_probe_mode ? 1U : 0U,
 			   vpriv->active_fw_path[0] ? vpriv->active_fw_path : "<none>",
+			   vpriv->v2_drv->manifest.hdr.abi_major,
+			   vpriv->v2_drv->manifest.hdr.abi_minor,
+			   vpriv->v2_drv->manifest.has_abi_spec_hash64 ?
+				(unsigned long long)vpriv->v2_drv->manifest.abi_spec_hash64 :
+				0ULL,
 			   vpriv->v2_drv->sdt0_toggle_commits,
 			   vpriv->v2_drv->acl_rules_installed,
 			   vpriv->v2_drv->ddos_reasons_configured,
@@ -7644,6 +7735,7 @@ static int nnp_plat_probe(struct platform_device *pdev)
 	mutex_init(&priv->xmac_lock);
 	mutex_init(&priv->datapath_lock);
 	mutex_init(&priv->np_ind_lock);
+	INIT_WORK(&priv->companion_pace_work, nnp_companion_pace_work_fn);
 	spin_lock_init(&priv->gate_lock);
 	spin_lock_init(&priv->tx_lock);
 	spin_lock_init(&priv->q0_tx_lock);
@@ -8103,6 +8195,7 @@ err_napi:
 		}
 		unregister_netdev(ndev);
 	}
+	cancel_work_sync(&priv->companion_pace_work);
 	nnp_comp_xmac_remove_cleanup(priv);
 	nnp_xmac_remove_cleanup(priv);
 err_free_ndev:
@@ -8240,6 +8333,7 @@ static void nnp_remove(struct platform_device *pdev)
 	}
 	if (priv->primary_ndev)
 		unregister_netdev(priv->primary_ndev);
+	cancel_work_sync(&priv->companion_pace_work);
 
 	mutex_lock(&priv->datapath_lock);
 	nnp_drv_shutdown(vpriv->v2_drv);

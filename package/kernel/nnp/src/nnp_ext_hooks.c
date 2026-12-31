@@ -1187,7 +1187,7 @@ static int nnp_ext_hw_install_spa_prog_locked(struct nnp_ext_mgr *mgr,
 	struct nnp_priv *priv = &mgr->vpriv->base;
 	unsigned long start_blk;
 	u64 all_ports = sp->pass1_ports_mask | sp->pass2_ports_mask;
-	u32 attr22, spa49_val = 0U;
+	u32 attr22, pass1_attr, spa49_val = 0U;
 	u16 alloc_slots, num_blks, alloc_pc, pass2_pc, off;
 	unsigned int p;
 	int ret;
@@ -1229,6 +1229,13 @@ static int nnp_ext_hw_install_spa_prog_locked(struct nnp_ext_mgr *mgr,
 
 	memset(sp->orig_spa, 0, sizeof(sp->orig_spa));
 	attr22 = priv->is_zx279132 ? 0U : 0x00c00000U;
+	/*
+	 * Pass 1 ingress (SPA[49..54]) carries raw wireless RX descriptors
+	 * rather than Ethernet headers; use the raw-descriptor attribute
+	 * BIT(15) on ZX279133 instead of Ethernet HW parser attr22, keeping
+	 * ZX279132 at 0U.
+	 */
+	pass1_attr = priv->is_zx279132 ? 0U : BIT(15);
 
 	/* Step 2: Save original SPA entries & self-discover Pass 2 entry PC from SPA[49] */
 	mutex_lock(&priv->np_ind_lock);
@@ -1279,7 +1286,7 @@ static int nnp_ext_hw_install_spa_prog_locked(struct nnp_ext_mgr *mgr,
 
 		if (!(sp->pass1_ports_mask & BIT_ULL(p)))
 			continue;
-		cur = (sp->orig_spa[p] & ~0x00ffffffU) | attr22 |
+		cur = (sp->orig_spa[p] & ~0x00ffffffU) | pass1_attr |
 		      (((u32)alloc_pc & 0x3fffU) << 1) | BIT(0);
 		ret = nnp_spa_indirect_write(priv, p, 0U, cur);
 		if (ret)

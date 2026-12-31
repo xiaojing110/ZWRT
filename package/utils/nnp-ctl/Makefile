@@ -33,9 +33,8 @@ endef
 
 NNP_CORE_DIR:=$(TOPDIR)/package/kernel/nnp/src
 NNP_CORE_HEADERS:= \
-	nnp_base_hw_abi.h \
-	nnp_gen_hw_abi.h \
-	nnp_xlate_hw_abi.h \
+	nnp_abi.h \
+	nnp_fw_hal.h \
 	nnp_drv_core.h \
 	nnp_manifest.h \
 	nnp_probe.h \

@@ -504,6 +504,7 @@
 	fixed-link {
 		speed = <10000>;
 		full-duplex;
+		asym-pause;
 	};
 
 	ge-ports {

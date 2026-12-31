@@ -892,7 +892,8 @@ static int drv_sdt0_update_w2_bits(struct nnp_driver *drv, uint8_t hw_port,
 	    (uint32_t)hw_port >= drv->manifest.hdr.sdt0_eram_depth ||
 	    !drv->sdt0_mgr.seeded[hw_port])
 		return -EINVAL;
-	if (drv->manifest.hdr.abi_minor < NNP_ABI_MINOR_XLATE)
+	if (!nnp_fw_manifest_ver_is_abi24(drv->manifest.hdr.abi_major,
+					  drv->manifest.hdr.abi_minor))
 		return -EOPNOTSUPP;
 
 	old_w2 = drv_le32(&drv->sdt0_mgr.rows[hw_port][8]);
@@ -930,8 +931,8 @@ static int drv_sdt0_update_w2_bits(struct nnp_driver *drv, uint8_t hw_port,
 int nnp_drv_set_port_xlate_enable(struct nnp_driver *drv, uint8_t hw_port,
 				     bool xlate46_en, bool xlate64_en)
 {
-	uint32_t set_m = (xlate46_en ? NNP_XLATE_SDT0_W2_XLATE46_EN : 0U) |
-			 (xlate64_en ? NNP_XLATE_SDT0_W2_XLATE64_EN : 0U);
+	uint32_t set_m = nnp_fw_pack_sdt0_w2_xlate46_en(xlate46_en ? 1U : 0U) |
+			 nnp_fw_pack_sdt0_w2_xlate64_en(xlate64_en ? 1U : 0U);
 
 	return drv_sdt0_update_w2_bits(drv, hw_port,
 				       NNP_XLATE_SDT0_W2_XLATE_MASK, set_m);
@@ -940,10 +941,10 @@ int nnp_drv_set_port_xlate_enable(struct nnp_driver *drv, uint8_t hw_port,
 int nnp_drv_set_port_l2_bridge_enable(struct nnp_driver *drv, uint8_t hw_port,
 				      bool enable)
 {
-	uint32_t mask = NNP_XLATE_SDT0_W2_L2_BRIDGE_EN |
-			NNP_XLATE_SDT0_W2_L2_NON_IP_DENY;
-	uint32_t set_m = enable ? NNP_XLATE_SDT0_W2_L2_BRIDGE_EN :
-				  NNP_XLATE_SDT0_W2_L2_NON_IP_DENY;
+	uint32_t mask = NNP_FW_BF_SDT0_W2_L2_BRIDGE_EN_MASK |
+			NNP_FW_BF_SDT0_W2_L2_NON_IP_DENY_MASK;
+	uint32_t set_m = enable ? nnp_fw_pack_sdt0_w2_l2_bridge_en(1U) :
+				  nnp_fw_pack_sdt0_w2_l2_non_ip_deny(1U);
 
 	return drv_sdt0_update_w2_bits(drv, hw_port, mask, set_m);
 }
@@ -952,8 +953,8 @@ int nnp_drv_set_port_comp_lan_0703_enable(struct nnp_driver *drv,
 					  uint8_t hw_port, bool enable)
 {
 	return drv_sdt0_update_w2_bits(
-		drv, hw_port, NNP_XLATE_SDT0_W2_COMP_LAN_0703,
-		enable ? NNP_XLATE_SDT0_W2_COMP_LAN_0703 : 0U);
+		drv, hw_port, NNP_FW_BF_SDT0_W2_COMP_LAN_0703_MASK,
+		nnp_fw_pack_sdt0_w2_comp_lan_0703(enable ? 1U : 0U));
 }
 
 int nnp_drv_set_port_tnl_rss_enable(struct nnp_driver *drv, uint8_t hw_port,
@@ -2695,16 +2696,15 @@ int nnp_drv_set_port_fttr_roam(struct nnp_driver *drv, uint8_t hw_port,
 int nnp_drv_set_port_fttr_companion(struct nnp_driver *drv, uint8_t hw_port,
 				    bool enable, uint8_t phys_port4)
 {
-	uint32_t mask = NNP_XLATE_SDT0_W2_FTTR_COMPANION_0702 |
-			NNP_XLATE_SDT0_W2_FTTR_PHYS_PORT_MASK;
+	uint32_t mask = NNP_FW_BF_SDT0_W2_FTTR_COMPANION_0702_MASK |
+			NNP_FW_BF_SDT0_W2_FTTR_PHYS_PORT_MASK;
 	uint32_t set_m = 0U;
 
 	if (phys_port4 > 0x0fU)
 		return -EINVAL;
 	if (enable)
-		set_m = NNP_XLATE_SDT0_W2_FTTR_COMPANION_0702 |
-			(((uint32_t)phys_port4 & 0x0fU) <<
-			 NNP_XLATE_SDT0_W2_FTTR_PHYS_PORT_SHIFT);
+		set_m = nnp_fw_pack_sdt0_w2_fttr_companion_0702(1U) |
+			nnp_fw_pack_sdt0_w2_fttr_phys_port((uint32_t)phys_port4);
 	return drv_sdt0_update_w2_bits(drv, hw_port, mask, set_m);
 }
 
@@ -3182,7 +3182,6 @@ static bool drv_sim_s2_l2_or_woe(const struct nnp_driver *drv,
 	*out_dst_iso_grp = 0U;
 
 	if (is_mcast && !is_bcast &&
-	    drv->manifest.hdr.abi_minor >= NNP_ABI_MINOR_NNP &&
 	    drv_is_linklocal_ctrl_mcast(pkt)) {
 		*io_r28 = (*io_r28 & ~(3U << 18)) |
 			  ((uint32_t)NNP_ACT_PUNT_CPU << 18);
@@ -3285,8 +3284,7 @@ static bool drv_sim_s2_l2_or_woe(const struct nnp_driver *drv,
 		}
 	}
 
-	if (is_mcast && !is_bcast &&
-	    drv->manifest.hdr.abi_minor >= NNP_ABI_MINOR_NNP) {
+	if (is_mcast && !is_bcast) {
 		*io_r28 = (*io_r28 & ~(3U << 18)) |
 			  ((uint32_t)NNP_ACT_PUNT_CPU << 18);
 		*io_r29 = (*io_r29 & ~(0x01ffU << 12)) |
@@ -3403,7 +3401,7 @@ int nnp_drv_sim_fastpath_eval(const struct nnp_driver *drv,
 		return -EINVAL;
 
 	memset(out, 0, sizeof(*out));
-	is_nnp = (drv->manifest.hdr.abi_minor >= NNP_ABI_MINOR_NNP);
+	is_nnp = true;
 
 	/* Stage S0: Single CSE `SDT 0` ERAM lookup (`eram_lookups = 1`) */
 	sdt0_row = drv->sdt0_mgr.rows[pkt->in_port6];

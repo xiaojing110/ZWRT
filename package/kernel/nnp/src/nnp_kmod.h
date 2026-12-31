@@ -454,8 +454,8 @@ struct nnp_ft_state {
 	u64 stat_hw_errors;
 
 	/* Disjoint 128-profile `SDT 26` PLCR shared pool (`705..736`, pid `65..96`) */
-#define NNP_FLOW_PLCR_BASE   705U
-#define NNP_FLOW_PLCR_COUNT  32U
+#define NNP_FLOW_PLCR_BASE   NNP_FW_FLOW_PLCR_BASE
+#define NNP_FLOW_PLCR_COUNT  (NNP_FW_FLOW_PLCR_MAX - NNP_FW_FLOW_PLCR_BASE + 1U)
 	struct {
 		u32 refs;
 		u32 cir_kbps;

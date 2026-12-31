@@ -45,15 +45,15 @@
 #define NNP_SQM_W0_PON_GEM_OVRD    (1U << 3)
 #define NNP_SQM_W0_NEW_DSCP6_SHIFT 8U
 
-/* `SDT 26` trTCM PLCR: `ppu_clk / 2` (`344.064 MHz` on ZX279133 stock, `500 MHz` on ZX279132 stock) */
-#define NNP_PLCR_CLK_HZ            344064000ULL
-#define NNP_PLCR_CLK_HZ_132        500000000ULL /* pon_core (1000 MHz) / 2 at stock */
-#define NNP_PLCR_CLK_HZ_132_OC1500 750000000ULL /* pon_core (1500 MHz) / 2 at 1.5 GHz OC */
-#define NNP_PLCR_TICK_DIV          62500ULL    /* Matches NNP_PLCR_DEFAULT_DIV (0x280018) */
+/* `SDT 26` trTCM PLCR: `ppu_clk / 2` (`344.064 MHz` on ZX279133 nominal, `500 MHz` on ZX279132 nominal) */
+#define NNP_PLCR_CLK_HZ            NNP_FW_PLCR_CLK_HZ_133
+#define NNP_PLCR_CLK_HZ_132        NNP_FW_PLCR_CLK_HZ_132 /* pon_core (1000 MHz) / 2 nominal */
+#define NNP_PLCR_CLK_HZ_132_OC1500 NNP_FW_PLCR_CLK_HZ_132_OC1500 /* pon_core (1500 MHz) / 2 at 1.5 GHz OC */
+#define NNP_PLCR_TICK_DIV          NNP_FW_PLCR_TICK_DIV /* Matches NNP_PLCR_DEFAULT_DIV (0x280018) */
 #define NNP_PLCR_RATE_DENOM        2752512ULL  /* (344,064,000 * 8) / 1000 */
 #define NNP_PLCR_RATE_DENOM_132    4000000ULL  /* (500,000,000 * 8) / 1000 */
-#define NNP_PLCR_TOKENS21_MAX      0x001fffffU /* 21-bit token rate ceiling */
-#define NNP_PLCR_BURST24_MAX       0x00ffffffU /* 24-bit burst byte ceiling */
+#define NNP_PLCR_TOKENS21_MAX      NNP_FW_PLCR_TOKENS21_MAX /* 21-bit token rate ceiling */
+#define NNP_PLCR_BURST24_MAX       NNP_FW_PLCR_BURST24_MAX /* 24-bit burst byte ceiling */
 
 struct nnp_zcam_coord {
 	uint8_t  zblock;     /* 0..3 (even: poly 0x1021, odd: poly 0x8005) */

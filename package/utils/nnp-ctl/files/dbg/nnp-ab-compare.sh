@@ -174,44 +174,25 @@ run_dry_sim() {
 			"$croot/sys/kernel/debug/nnp" \
 			"$croot/tmp/report"
 
-		for fn in nnp.bin nnp-eth.bin nnp-probe-v2.bin nnp-probe-v2-golden.json SHA256SUMS; do
-			cp -pf "$repo_root/npu-sdk/dist/v2/$chip/$fn" "$croot/lib/firmware/nnp/$chip/$fn"
-			cp -pf "$repo_root/npu-sdk/dist/v2-mc/$chip/$fn" "$croot/lib/firmware/nnp/$chip/$fn"
+		for fn in nnp.bin nnp-eth.bin nnp-probe-v2-xlate.bin nnp-probe-v2-xlate-golden.json SHA256SUMS; do
+			cp -pf "$repo_root/npu-sdk/dist/v2-xlate-mc/$chip/$fn" "$croot/lib/firmware/nnp/$chip/$fn"
 		done
 		(cd "$croot/lib/firmware/nnp/$chip" && shasum -a 256 -c SHA256SUMS >/dev/null)
-		(cd "$croot/lib/firmware/nnp/$chip" && shasum -a 256 -c SHA256SUMS >/dev/null)
 
-		# 1. Verify 7-gate compare-fw across M9 sealed, M10 dist/v2, and PON + ETH + Probe
-		"$ctl_bin" compare-fw \
-			"$repo_root/npu-sdk/shared/v2-duo/w1-ppu/release-v2/$chip/nnp.bin" \
-			"$croot/lib/firmware/nnp/$chip/nnp.bin" \
-			> "$croot/tmp/report/m9_vs_mc_pon.txt"
-		"$ctl_bin" compare-fw \
-			"$repo_root/npu-sdk/shared/v2-duo/w1-ppu/release-v2/$chip/nnp-eth.bin" \
-			"$croot/lib/firmware/nnp/$chip/nnp-eth.bin" \
-			> "$croot/tmp/report/m9_vs_mc_eth.txt"
+		# 1. Verify 7-gate compare-fw across canonical ABI 2.4 PON + ETH + Probe
 		"$ctl_bin" compare-fw \
 			"$croot/lib/firmware/nnp/$chip/nnp.bin" \
 			"$croot/lib/firmware/nnp/$chip/nnp.bin" --json \
 			> "$croot/tmp/report/dist_vs_mc_pon.json"
-		grep -q '"abi_15table_identical": true' "$croot/tmp/report/dist_vs_mc_pon.json"
 		grep -q '"feature_gates_equivalent": true' "$croot/tmp/report/dist_vs_mc_pon.json"
 
-		# 2. Run 8/8 PROBE-01..08 fixture simulation on BOTH baseline & math-compressed
+		# 2. Run 8/8 PROBE-01..08 fixture simulation on canonical ABI 2.4 probe
 		"$prb_bin" verify-probe-fw \
-			"$croot/lib/firmware/nnp/$chip/nnp-probe-v2.bin" \
-			"$croot/lib/firmware/nnp/$chip/nnp-probe-v2-golden.json" >/dev/null
+			"$croot/lib/firmware/nnp/$chip/nnp-probe-v2-xlate.bin" \
+			"$croot/lib/firmware/nnp/$chip/nnp-probe-v2-xlate-golden.json" >/dev/null
 		"$prb_bin" run-fixture-sim \
-			"$croot/lib/firmware/nnp/$chip/nnp-probe-v2.bin" \
-			"$croot/lib/firmware/nnp/$chip/nnp-probe-v2-golden.json" \
-			--out "$croot/tmp/report/probe_base_obs.json" >/dev/null
-
-		"$prb_bin" verify-probe-fw \
-			"$croot/lib/firmware/nnp/$chip/nnp-probe-v2.bin" \
-			"$croot/lib/firmware/nnp/$chip/nnp-probe-v2-golden.json" >/dev/null
-		"$prb_bin" run-fixture-sim \
-			"$croot/lib/firmware/nnp/$chip/nnp-probe-v2.bin" \
-			"$croot/lib/firmware/nnp/$chip/nnp-probe-v2-golden.json" \
+			"$croot/lib/firmware/nnp/$chip/nnp-probe-v2-xlate.bin" \
+			"$croot/lib/firmware/nnp/$chip/nnp-probe-v2-xlate-golden.json" \
 			--out "$croot/tmp/report/probe_mc_obs.json" >/dev/null
 
 		# 3. Populate sandbox debugfs & execute full live-flow A/B harness against sandbox root

@@ -74,9 +74,24 @@ static int zte_wed_status_show(struct seq_file *m, void *v)
 	seq_printf(m, "plcr_upd=%llu fdb_touch=%llu wired_press=%u\n",
 		   w->plcr_updates, w->fdb_touches,
 		   READ_ONCE(w->wired_pressure_lvl));
-	seq_printf(m, "rx_reo_trap_ok=%llu rx_reo_bar_drops=%llu rx_reo_flag9=%llu rx_bad_pa=%llu\n",
-		   w->rx_reo_trap_ok, w->rx_reo_bar_drops,
+	seq_printf(m, "rx_reo_trap_ok=%llu rx_reo_trap_0x63=%llu rx_reo_bar_drops=%llu rx_reo_flag9=%llu rx_bad_pa=%llu\n",
+		   w->rx_reo_trap_ok, w->rx_reo_trap_0x63, w->rx_reo_bar_drops,
 		   w->rx_reo_flag9_downgrades, w->rx_bad_pa_drops);
+	{
+		unsigned int rf;
+
+		seq_puts(m, "rx_reo_flags=");
+		for (rf = 0U; rf < 16U; ++rf) {
+			if (w->rx_reo_flag_cnt[rf])
+				seq_printf(m, "%u:%llu,", rf, w->rx_reo_flag_cnt[rf]);
+		}
+		seq_printf(m, " last=0x%08x/0x%08x/0x%08x\n",
+			   w->rx_reo_last_dw0, w->rx_reo_last_dw3,
+			   w->rx_reo_last_dw4);
+		seq_printf(m, "rx_reo_f1_pf=s:%llu,l:%llu,m:%llu,f:%llu\n",
+			   w->rx_reo_pf_cnt[0], w->rx_reo_pf_cnt[1],
+			   w->rx_reo_pf_cnt[2], w->rx_reo_pf_cnt[3]);
+	}
 	{
 		unsigned long bar_flags;
 		u64 bar_q, bar_coal, bar_supp, bar_ovf;

@@ -9,7 +9,7 @@
  *   2. `SDT0` ERAM `word0[23:0]` Transactional Atomic `feature_mask` Hot-Switch (`word1..3`
  *      preserved + reverse-word `0x48024 + 4*(3-i)` SMMU0 readback check + multi-port
  *      dry-run precheck & `-EIO` reverse rollback, 0 IRAM writes, 0 drops);
- *   3. Single-Source `nnp_gen_hw_abi.h` Zero-Drift Schema & Provenance Lock;
+ *   3. Single-Source `nnp_abi.h` Zero-Drift Schema & Provenance Lock;
  *   4. Strict 3-Subsystem Isolation (`nnp_pon_ctx`, `nnp_flow_offload` + M3 Dual-Stack /
  *      ACL / DDoS / SQM / 344.064 MHz PLCR, `nnp_netdev`).
  *
@@ -42,16 +42,16 @@
 #define NNP_SDT0_W1_FLAG_FTTR_ROAM_EN   (1U << 13) /* word1[29] */
 #define NNP_SDT0_W1_FLAG_UDP6_ZERO_DROP (1U << 14) /* word1[30] */
 #define NNP_XLATE_SDT0_W2_XLATE_MASK    \
-	(NNP_XLATE_SDT0_W2_XLATE46_EN | NNP_XLATE_SDT0_W2_XLATE64_EN)
-#define NNP_XLATE_SDT0_W2_L2_BRIDGE_EN  (1U << 27) /* SDT0.word2[27]: L3-miss L2 bridge */
-#define NNP_XLATE_SDT0_W2_L2_NON_IP_DENY (1U << 28) /* SDT0.word2[28]: unbridged non-IP punt */
-#define NNP_XLATE_SDT0_W2_COMP_LAN_0703  (1U << 29) /* SDT0.word2[29]: ZX279201 0x0703 L2 bridge */
-#define NNP_XLATE_SDT0_W2_FTTR_PHYS_PORT_SHIFT 12U
-#define NNP_XLATE_SDT0_W2_FTTR_PHYS_PORT_MASK  (0x0fU << 12)
-#define NNP_XLATE_SDT0_W2_FTTR_COMPANION_0702  (1U << 31) /* SDT0.word2[31]: ZX279201A 0x0702 FTTR decap/encap */
+	(NNP_FW_BF_SDT0_W2_XLATE46_EN_MASK | NNP_FW_BF_SDT0_W2_XLATE64_EN_MASK)
+#define NNP_XLATE_SDT0_W2_L2_BRIDGE_EN  NNP_FW_BF_SDT0_W2_L2_BRIDGE_EN_MASK /* SDT0.word2[27]: L3-miss L2 bridge */
+#define NNP_XLATE_SDT0_W2_L2_NON_IP_DENY NNP_FW_BF_SDT0_W2_L2_NON_IP_DENY_MASK /* SDT0.word2[28]: unbridged non-IP punt */
+#define NNP_XLATE_SDT0_W2_COMP_LAN_0703  NNP_FW_BF_SDT0_W2_COMP_LAN_0703_MASK /* SDT0.word2[29]: companion 0x0703 L2 bridge */
+#define NNP_XLATE_SDT0_W2_FTTR_PHYS_PORT_SHIFT NNP_FW_BF_SDT0_W2_FTTR_PHYS_PORT_LSB
+#define NNP_XLATE_SDT0_W2_FTTR_PHYS_PORT_MASK  NNP_FW_BF_SDT0_W2_FTTR_PHYS_PORT_MASK
+#define NNP_XLATE_SDT0_W2_FTTR_COMPANION_0702  NNP_FW_BF_SDT0_W2_FTTR_COMPANION_0702_MASK /* SDT0.word2[31]: companion 0x0702 FTTR */
 
-#define NNP_NNP_DROP_REASON_BRIDGE_ISO     9U
-#define NNP_NNP_DROP_REASON_UDP6_ZERO_CSUM 11U
+#define NNP_NNP_DROP_REASON_BRIDGE_ISO     NNP_FW_DROP_REASON_BRIDGE_ISO
+#define NNP_NNP_DROP_REASON_UDP6_ZERO_CSUM NNP_FW_DROP_REASON_UDP6_ZERO_CSUM
 
 enum nnp_fw_image_kind {
 	NNP_FW_KIND_UNKNOWN        = 0,

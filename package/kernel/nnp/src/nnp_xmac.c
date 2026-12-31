@@ -21,8 +21,8 @@
 #include <linux/property.h>
 #include <linux/rtnetlink.h>
 #include <linux/string.h>
-#include "nnp_base_hw_abi.h"
 #include "nnp_drv.h"
+#include "nnp_abi.h"
 
 #define NNP_XPCS_VR_MII_DIG_CTRL1	0x8000U
 #define NNP_XPCS_VR_MII_AN_CTRL	0x8001U

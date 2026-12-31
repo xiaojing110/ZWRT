@@ -119,15 +119,18 @@ static void zte_rx_sync_hw_consumed_locked(struct zte_nnp_woe_band_ctx *bc,
 		return;
 
 	if (!full_sweep && w->regs) {
+		u32 raw_hw_rd = 0U;
+
 		if (!w->is_zx279132) {
-			hw_rd = (u16)(readl(w->regs +
-					    ZX133_WOE_RX_DESC_Q_RD(bc->hw_ring_idx)) %
-				      depth);
+			raw_hw_rd = readl(w->regs +
+					  ZX133_WOE_RX_DESC_Q_RD(bc->hw_ring_idx));
+			hw_rd = (u16)(raw_hw_rd % depth);
 		} else {
 			u32 cbase = (u32)bc->band_idx * ZX132_WOE_CORE_STRIDE;
 
-			hw_rd = (u16)(readl(w->regs + cbase +
-					    ZX132_WOE_RX_DESC_Q_RD) % depth);
+			raw_hw_rd = readl(w->regs + cbase +
+					  ZX132_WOE_RX_DESC_Q_RD);
+			hw_rd = (u16)(raw_hw_rd % depth);
 		}
 
 		for (steps = 0U; bc->rx_sync_idx != hw_rd && steps < depth;
@@ -154,7 +157,10 @@ static void zte_rx_sync_hw_consumed_locked(struct zte_nnp_woe_band_ctx *bc,
 				   cpu_to_le32(ZTE_WFDMA_CTL_DMA_DONE));
 			bc->rx_sync_idx = (u16)((idx + 1U) % depth);
 		}
-		if (w->is_zx279132) {
+		if (!w->is_zx279132) {
+			writel(raw_hw_rd,
+			       w->regs + ZX133_WOE_RX_CPU_RD_SOFT(bc->hw_ring_idx));
+		} else {
 			u32 cbase = (u32)bc->band_idx * ZX132_WOE_CORE_STRIDE;
 
 			writel((u32)hw_rd,
@@ -302,6 +308,11 @@ static u32 zte_rx_forward_didx_locked(struct zte_nnp_woe_band_ctx *bc)
 		bc->rx_didx_fwd += moved;
 		wmb();
 		if (!w->is_zx279132) {
+			u32 hw_rd = readl(w->regs +
+					  ZX133_WOE_RX_DESC_Q_RD(bc->hw_ring_idx));
+
+			writel(hw_rd,
+			       w->regs + ZX133_WOE_RX_CPU_RD_SOFT(bc->hw_ring_idx));
 			writel((u32)wr,
 			       w->regs + ZX133_WOE_RX_DESC_Q_WR(bc->hw_ring_idx));
 		} else {
@@ -390,7 +401,7 @@ int zte_nnp_woe_rx_band_seed(struct zte_nnp_woe_band_ctx *bc)
 		 */
 		if (!w->is_zx279132) {
 			writel(0U,
-			       w->regs + ZX133_WOE_RX_DESC_Q_RD(bc->hw_ring_idx));
+			       w->regs + ZX133_WOE_RX_CPU_RD_SOFT(bc->hw_ring_idx));
 			writel(0U,
 			       w->regs + ZX133_WOE_RX_DESC_Q_WR(bc->hw_ring_idx));
 		} else {

@@ -594,8 +594,14 @@ struct nnp_priv {
 	struct net_device *pon_ndev;
 	struct nnp_pon_ctx *pon;
 	u32 ssch_port_rate_kbps[NNP_TM_UNI_HW_PORT_MAX];
+	u32 ssch_port_cap_raw[NNP_TM_UNI_HW_PORT_MAX];
+	bool ssch_port_user_override[NNP_TM_UNI_HW_PORT_MAX];
 	u32 ssch_queue_rate_kbps[NNP_TM_UNI_HW_PORT_MAX * NNP_SSCH_QUEUES_PER_PORT];
+	u32 ssch_queue_cap_raw[NNP_TM_UNI_HW_PORT_MAX * NNP_SSCH_QUEUES_PER_PORT];
 	u8 ssch_port_sp_mask[NNP_TM_UNI_HW_PORT_MAX];
+	struct work_struct companion_pace_work;
+	bool companion_lan_link;
+	int companion_lan_speed;
 	struct notifier_block oc_nb;
 	bool oc_nb_registered;
 	u32 fw_crc32;
@@ -770,10 +776,17 @@ int nnp_format_hwdump_v1_json(const struct nnp_hw_snapshot *snap,
 			       size_t out_cap);
 extern const struct ethtool_ops nnp_ethtool_ops;
 
+int nnp_tm_configure_port_shaper_cap_locked(struct nnp_priv *priv,
+					     u8 uni_hw_port, u32 rate_kbps,
+					     u32 cap_raw);
 int nnp_tm_configure_port_shaper_locked(struct nnp_priv *priv, u8 uni_hw_port,
 					 u32 rate_kbps);
 int nnp_tm_configure_port_shaper(struct nnp_priv *priv, u8 uni_hw_port,
 				  u32 rate_kbps);
+int nnp_tm_configure_queue_shaper_cap_locked(struct nnp_priv *priv,
+					      u8 uni_hw_port, u8 qid,
+					      u32 rate_kbps, u16 dwrr_weight,
+					      u32 cap_raw);
 int nnp_tm_configure_queue_shaper_locked(struct nnp_priv *priv,
 					  u8 uni_hw_port, u8 qid,
 					  u32 rate_kbps, u16 dwrr_weight);

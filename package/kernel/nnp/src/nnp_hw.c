@@ -3149,8 +3149,19 @@ static void nnp_tm_read_ssch_clock_params(struct nnp_priv *priv,
 	*out_clk_hz = tm_hz ? tm_hz : 307200000U;
 }
 
-int nnp_tm_configure_port_shaper_locked(struct nnp_priv *priv, u8 uni_hw_port,
-					 u32 rate_kbps)
+#define NNP_SSCH_MIN_CAP_BYTES 4096U
+
+static u32 nnp_tm_resolve_max_bkt(u32 rate_kbps, u32 default_bkt, u32 cap_raw)
+{
+	if (rate_kbps == 0U || cap_raw == 0U)
+		return default_bkt;
+	return clamp_t(u32, cap_raw, NNP_SSCH_MIN_CAP_BYTES,
+		       NNP_SSCH_UNSHAPED_MAX);
+}
+
+int nnp_tm_configure_port_shaper_cap_locked(struct nnp_priv *priv,
+					     u8 uni_hw_port, u32 rate_kbps,
+					     u32 cap_raw)
 {
 	u8 ssch_port = 0U;
 	u32 spend, fticks, clk_hz, fill = 0U, max_bkt = 0U;
@@ -3170,6 +3181,7 @@ int nnp_tm_configure_port_shaper_locked(struct nnp_priv *priv, u8 uni_hw_port,
 	ret = nnp_tm_compile_ssch_shaper_kbps(rate_kbps, spend, clk_hz, fticks,
 					      &fill, &max_bkt);
 	if (!ret) {
+		max_bkt = nnp_tm_resolve_max_bkt(rate_kbps, max_bkt, cap_raw);
 		/* Quiesce port shaper bit before replacing indirect RAM */
 		writel(readl(priv->nppt_base + NNP_SSCH_CFG) & ~BIT(ssch_port + 2U),
 		       priv->nppt_base + NNP_SSCH_CFG);
@@ -3179,11 +3191,20 @@ int nnp_tm_configure_port_shaper_locked(struct nnp_priv *priv, u8 uni_hw_port,
 		ret = nnp_ssch_ind_write(priv, 2, ssch_port, max_bkt);
 	if (!ret) {
 		priv->ssch_port_rate_kbps[ssch_port] = rate_kbps;
+		priv->ssch_port_cap_raw[ssch_port] =
+			(rate_kbps != 0U) ? cap_raw : 0U;
 		nnp_tm_sync_ssch_shaper_enable_locked(priv);
 	}
 	nnp_nppt_gate_put(priv, gate);
 	mutex_unlock(&priv->np_ind_lock);
 	return ret;
+}
+
+int nnp_tm_configure_port_shaper_locked(struct nnp_priv *priv, u8 uni_hw_port,
+					 u32 rate_kbps)
+{
+	return nnp_tm_configure_port_shaper_cap_locked(priv, uni_hw_port,
+							rate_kbps, 0U);
 }
 
 int nnp_tm_configure_port_shaper(struct nnp_priv *priv, u8 uni_hw_port,
@@ -3200,9 +3221,10 @@ int nnp_tm_configure_port_shaper(struct nnp_priv *priv, u8 uni_hw_port,
 	return ret;
 }
 
-int nnp_tm_configure_queue_shaper_locked(struct nnp_priv *priv,
-					  u8 uni_hw_port, u8 qid,
-					  u32 rate_kbps, u16 dwrr_weight)
+int nnp_tm_configure_queue_shaper_cap_locked(struct nnp_priv *priv,
+					      u8 uni_hw_port, u8 qid,
+					      u32 rate_kbps, u16 dwrr_weight,
+					      u32 cap_raw)
 {
 	u8 qidx = 0U;
 	u32 spend, fticks, clk_hz, fill = 0U, max_bkt = 0U;
@@ -3221,6 +3243,8 @@ int nnp_tm_configure_queue_shaper_locked(struct nnp_priv *priv,
 	nnp_tm_read_ssch_clock_params(priv, &spend, &fticks, &clk_hz);
 	ret = nnp_tm_compile_ssch_shaper_kbps(rate_kbps, spend, clk_hz, fticks,
 					      &fill, &max_bkt);
+	if (!ret)
+		max_bkt = nnp_tm_resolve_max_bkt(rate_kbps, max_bkt, cap_raw);
 	if (!ret && dwrr_weight != 0U)
 		ret = nnp_ssch_ind_write(priv, 0, qidx, (u32)dwrr_weight);
 	if (!ret)
@@ -3229,11 +3253,22 @@ int nnp_tm_configure_queue_shaper_locked(struct nnp_priv *priv,
 		ret = nnp_ssch_ind_write(priv, 4, qidx, max_bkt);
 	if (!ret) {
 		priv->ssch_queue_rate_kbps[qidx] = rate_kbps;
+		priv->ssch_queue_cap_raw[qidx] =
+			(rate_kbps != 0U) ? cap_raw : 0U;
 		nnp_tm_sync_ssch_shaper_enable_locked(priv);
 	}
 	nnp_nppt_gate_put(priv, gate);
 	mutex_unlock(&priv->np_ind_lock);
 	return ret;
+}
+
+int nnp_tm_configure_queue_shaper_locked(struct nnp_priv *priv,
+					  u8 uni_hw_port, u8 qid,
+					  u32 rate_kbps, u16 dwrr_weight)
+{
+	return nnp_tm_configure_queue_shaper_cap_locked(priv, uni_hw_port, qid,
+							 rate_kbps, dwrr_weight,
+							 0U);
 }
 
 int nnp_tm_configure_queue_shaper(struct nnp_priv *priv, u8 uni_hw_port,
@@ -3322,6 +3357,9 @@ void nnp_oc_recalibrate(struct nnp_priv *priv)
 			if (!nnp_tm_compile_ssch_shaper_kbps(kbps, spend, clk_hz,
 							     fticks, &fill,
 							     &max_bkt)) {
+				max_bkt = nnp_tm_resolve_max_bkt(
+					kbps, max_bkt,
+					priv->ssch_port_cap_raw[i]);
 				nnp_ssch_ind_write(priv, 1, (u8)i, fill);
 				nnp_ssch_ind_write(priv, 2, (u8)i, max_bkt);
 			}
@@ -3336,6 +3374,9 @@ void nnp_oc_recalibrate(struct nnp_priv *priv)
 			if (!nnp_tm_compile_ssch_shaper_kbps(kbps, spend, clk_hz,
 							     fticks, &fill,
 							     &max_bkt)) {
+				max_bkt = nnp_tm_resolve_max_bkt(
+					kbps, max_bkt,
+					priv->ssch_queue_cap_raw[i]);
 				nnp_ssch_ind_write(priv, 3, (u8)i, fill);
 				nnp_ssch_ind_write(priv, 4, (u8)i, max_bkt);
 			}

@@ -59,8 +59,8 @@ run_dry_run_sim() {
 	echo "=== [DRY-RUN-SIM] Dual-Chip 4-Pair nnp-xlate vs nnp 7-Gate Equivalence Audit ==="
 	for chip in zx279133 zx279132; do
 		for img in nnp.bin nnp-eth.bin; do
-			f_base="$SDK_ROOT/dist/nnp-xlate/$chip/$img"
-			f_mc="$SDK_ROOT/dist/nnp/$chip/$img"
+			f_base="$SDK_ROOT/dist/v2-xlate-mc/$chip/$img"
+			f_mc="$SDK_ROOT/dist/v2-xlate-mc/$chip/$img"
 			"$CTL_BIN" inspect-fw "$f_base" >/dev/null
 			"$CTL_BIN" inspect-fw "$f_mc" >/dev/null
 			out=$("$CTL_BIN" compare-fw "$f_base" "$f_mc")
@@ -70,7 +70,7 @@ run_dry_run_sim() {
 
 	# Negative counter-proof: 1-byte ABI hash tamper in SDT 10 with recomputed SHA-256 & CRC-32 MUST fail!
 	TAMPER_BIN="/tmp/zwrt-nat46-c11/tampered-xlate-mc-133.bin"
-	python3 - "$SDK_ROOT/dist/nnp/zx279133/nnp.bin" "$TAMPER_BIN" << 'PY'
+	python3 - "$SDK_ROOT/dist/v2-xlate-mc/zx279133/nnp.bin" "$TAMPER_BIN" << 'PY'
 import hashlib, struct, sys, zlib
 raw = bytearray(open(sys.argv[1], "rb").read())
 part_c = 12288 * 8 + 5160

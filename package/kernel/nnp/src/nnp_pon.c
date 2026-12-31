@@ -60,15 +60,12 @@ int nnp_pon_resolve_hw_port(uint8_t primary_hw_port, uint8_t *out_pon_hw_port)
 int nnp_pon_encode_itu_tx_meta4(uint8_t tcont, uint8_t qid, uint16_t gem_id,
 				uint32_t *out_meta4)
 {
-	uint32_t qid9;
-
 	if (!out_meta4)
 		return -EINVAL;
 	if (tcont >= 64U || qid >= 8U)
 		return -ERANGE;
 
-	qid9 = (((uint32_t)tcont << 3) | (uint32_t)qid) & 0x1ffU;
-	*out_meta4 = NNP_PON_TX_META4_EN | (qid9 << 16) | (uint32_t)gem_id;
+	*out_meta4 = nnp_fw_pon_tx_meta4(tcont, qid, gem_id);
 	return 0;
 }
 

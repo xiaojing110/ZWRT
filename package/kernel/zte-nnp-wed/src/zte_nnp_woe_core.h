@@ -136,10 +136,10 @@ struct zte_nnp_woe_band_ctx {
 	spinlock_t tx_lock;
 
 	/* M3 Per-Band TX Token Conservation Ledger (`EQ2`) */
-	u8  tok_state[ZTE_NNP_WOE_TX_BAND_SLOTS];
-	u32 tok_slot_pa[ZTE_NNP_WOE_TX_BAND_SLOTS];
+	u8  tok_state[ZTE_NNP_WOE_TX_BAND_SLOTS_MAX];
+	u32 tok_slot_pa[ZTE_NNP_WOE_TX_BAND_SLOTS_MAX];
 	u16 tok_ring_shadow[ZTE_NNP_WOE_TX_BAND_SLOTS];
-	u16 defer_fifo[ZTE_NNP_WOE_TX_BAND_SLOTS];
+	u16 defer_fifo[ZTE_NNP_WOE_TX_BAND_SLOTS_MAX];
 	u16 defer_head;
 	u16 defer_tail;
 	u16 defer_pending;
@@ -273,8 +273,14 @@ struct zte_nnp_woe_dev {
 	u32  ext_rx_spa_handle;
 	bool ext_rx_spa_active;
 	u64  rx_reo_trap_ok;
+	u64  rx_reo_trap_0x63;
 	u64  rx_reo_bar_drops;
 	u64  rx_reo_flag9_downgrades;
+	u64  rx_reo_flag_cnt[16];
+	u64  rx_reo_pf_cnt[4];
+	u32  rx_reo_last_dw0;
+	u32  rx_reo_last_dw3;
+	u32  rx_reo_last_dw4;
 	spinlock_t ba_downgrade_lock;
 	u8   ba_downgrade_mask[NNP_WIFI_MAX_WCID];
 	struct work_struct ba_downgrade_work;
@@ -347,7 +353,8 @@ int zte_nnp_woe_slice_ddr_ledger(phys_addr_t ddr_phys, size_t ddr_size,
 int zte_nnp_woe_resolve_pcie_bar0_bus(struct pci_dev *pdev, bool is_zx279132,
 				      u32 *out_bus_addr);
 
-int zte_nnp_woe_alloc_band_tokens(enum zte_nnp_woe_profile prof, u8 band_idx,
+int zte_nnp_woe_alloc_band_tokens(enum zte_nnp_woe_profile prof,
+				  bool is_zx279132, u8 band_idx,
 				  u16 *out_tok_start, u16 *out_tok_count);
 
 void zte_nnp_woe_hw_program_desc_mode(struct zte_nnp_woe_dev *w, u8 desc_mode);

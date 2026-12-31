@@ -247,7 +247,7 @@ int zte_nnp_woe_slice_ddr_ledger(phys_addr_t ddr_phys, size_t ddr_size,
 			br->tx_pool_pa       = base32 + pool_off;
 			br->tx_pool_bytes    = ZTE_NNP_WOE_TX_BAND_POOL_BYTES;
 			br->buf_ring_pa      = base32 + buf_off;
-			br->tok_ring_pa      = base32 + ring_off + ZTE_NNP_WOE_BAND_TOK_RING_OFF;
+			br->tok_ring_pa      = base32 + ring_off + ZTE_NNP_WOE_133_BAND_TOK_RING_OFF;
 			br->cpu_dmad_pa      = base32 + ring_off + ZTE_NNP_WOE_BAND_CPU_DMAD_OFF;
 			br->ext_dmad_pa      = base32 + ring_off + ZTE_NNP_WOE_BAND_EXT_DMAD_OFF;
 			br->txd_ring_pa      = base32 + ring_off + ZTE_NNP_WOE_BAND_TXD_RING_OFF;
@@ -256,7 +256,7 @@ int zte_nnp_woe_slice_ddr_ledger(phys_addr_t ddr_phys, size_t ddr_size,
 			if (ddr_va) {
 				br->tx_pool_va       = ddr_va + pool_off;
 				br->buf_ring_va      = ddr_va + buf_off;
-				br->tok_ring_va      = ddr_va + ring_off + ZTE_NNP_WOE_BAND_TOK_RING_OFF;
+				br->tok_ring_va      = ddr_va + ring_off + ZTE_NNP_WOE_133_BAND_TOK_RING_OFF;
 				br->cpu_dmad_va      = ddr_va + ring_off + ZTE_NNP_WOE_BAND_CPU_DMAD_OFF;
 				br->ext_dmad_va      = ddr_va + ring_off + ZTE_NNP_WOE_BAND_EXT_DMAD_OFF;
 				br->txd_ring_va      = ddr_va + ring_off + ZTE_NNP_WOE_BAND_TXD_RING_OFF;
@@ -378,7 +378,8 @@ int zte_nnp_woe_resolve_pcie_bar0_bus(struct pci_dev *pdev, bool is_zx279132,
 	return 0;
 }
 
-int zte_nnp_woe_alloc_band_tokens(enum zte_nnp_woe_profile prof, u8 band_idx,
+int zte_nnp_woe_alloc_band_tokens(enum zte_nnp_woe_profile prof,
+				  bool is_zx279132, u8 band_idx,
 				  u16 *out_tok_start, u16 *out_tok_count)
 {
 	if (!out_tok_start || !out_tok_count)
@@ -387,13 +388,21 @@ int zte_nnp_woe_alloc_band_tokens(enum zte_nnp_woe_profile prof, u8 band_idx,
 	switch (prof) {
 	case ZTE_WOE_PROF_MTK_CONNAC2:
 		if (band_idx == 0U) {
-			*out_tok_start = ZTE_NNP_CONNAC2_B0_TOK_START;
-			*out_tok_count = ZTE_NNP_CONNAC2_B0_TOK_COUNT;
+			*out_tok_start = is_zx279132 ?
+				ZTE_NNP_CONNAC2_B0_TOK_START :
+				ZTE_NNP_133_CONNAC2_B0_TOK_START;
+			*out_tok_count = is_zx279132 ?
+				ZTE_NNP_CONNAC2_B0_TOK_COUNT :
+				ZTE_NNP_133_CONNAC2_B0_TOK_COUNT;
 			return 0;
 		}
 		if (band_idx == 1U) {
-			*out_tok_start = ZTE_NNP_CONNAC2_B1_TOK_START;
-			*out_tok_count = ZTE_NNP_CONNAC2_B1_TOK_COUNT;
+			*out_tok_start = is_zx279132 ?
+				ZTE_NNP_CONNAC2_B1_TOK_START :
+				ZTE_NNP_133_CONNAC2_B1_TOK_START;
+			*out_tok_count = is_zx279132 ?
+				ZTE_NNP_CONNAC2_B1_TOK_COUNT :
+				ZTE_NNP_133_CONNAC2_B1_TOK_COUNT;
 			return 0;
 		}
 		return -ERANGE;
@@ -668,9 +677,7 @@ void zte_nnp_woe_hw_band_apply_rings(struct zte_nnp_woe_band_ctx *b)
 
 			writel(br->tok_ring_pa,
 			       w->regs + ZX133_WOE_TX_TOK_RING_BASE(bi));
-			writel((b->token_count > 0U &&
-				b->token_count <= ZTE_NNP_WOE_RING_DEPTH_MAX) ?
-			       (u32)b->token_count : ZTE_NNP_WOE_RING_DEPTH_MAX,
+			writel(ZTE_NNP_WOE_133_TOK_RING_DEPTH,
 			       w->regs + ZX133_WOE_TX_TOK_RING_DEPTH(bi));
 			writel(0xf0U, w->regs + ZX133_WOE_TX_TOK_AEPT_THD(bi));
 			writel(0xe1U -

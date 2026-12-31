@@ -11,8 +11,8 @@
  *     `TX_TOK_RING` = `__le16` (1:1 slot pairing `slot = tok - token_start`).
  *   - `HAL-03`: `ZX279132` `CPU_DMAD` strictly enforces Lockstep `WR == RD`.
  *   - `CP-M7-05`: Hardware `TOK_RING_DEPTH` and software `tok_prod` uniformly wrap
- *     at `ZTE_NNP_WOE_RING_DEPTH_MAX (2048)` across both 2-band (`2048`) and 3-band
- *     (`1024/1536/1536`) profiles so `TOK_RING_RD` and `tok_prod` never desynchronize.
+ *     at power-of-2 depth (`4096` on `ZX279133`, `2048` on `ZX279132`) across all
+ *     2-band and 3-band profiles so `TOK_RING_RD` and `tok_prod` never desynchronize.
  *   - `FG-NNP-WED-09` & `EQ2`: 4-state per-token ledger (`FREE`, `INFLIGHT_WFDMA`,
  *     `DEFERRED_TXFREE`, `QUARANTINED`) handles 40%+ out-of-order `TXFREE` arriving
  *     ahead of `TKPLA` DMA writes in `O(1)` with zero double-free or token leak.
@@ -30,7 +30,8 @@
 
 #include "zte_nnp_woe_core.h"
 
-#define ZTE_TOK_RING_MASK	(ZTE_NNP_WOE_RING_DEPTH_MAX - 1U)
+#define ZTE_132_TOK_RING_MASK	(ZTE_NNP_WOE_RING_DEPTH_MAX - 1U)
+#define ZTE_133_TOK_RING_MASK	(ZTE_NNP_WOE_133_TOK_RING_DEPTH - 1U)
 
 static inline void zte_woe_write_be32(void __iomem *base, u32 idx, u32 cpu_val)
 {
@@ -93,10 +94,10 @@ static void zte_woe_133_stage_one_tok_locked(struct zte_nnp_woe_band_ctx *bc,
 {
 	struct zte_nnp_woe_dev *w = bc->parent;
 	const struct zte_nnp_woe_band_rings *br = &w->ledger.bands[bc->band_idx];
-	u16 tok_idx = bc->tok_prod & ZTE_TOK_RING_MASK;
+	u16 tok_idx = bc->tok_prod & ZTE_133_TOK_RING_MASK;
 
 	zte_woe_write_be16(br->tok_ring_va, tok_idx, token_id);
-	bc->tok_prod = (u16)((bc->tok_prod + 1U) & ZTE_TOK_RING_MASK);
+	bc->tok_prod = (u16)((bc->tok_prod + 1U) & ZTE_133_TOK_RING_MASK);
 	*tok_dirty = true;
 }
 
@@ -122,30 +123,30 @@ static void zte_woe_133_stage_pair_locked(struct zte_nnp_woe_band_ctx *bc,
 	*bp_dirty = true;
 
 	/* Re-sample hardware RD only if the cached snapshot appears full. */
-	if (((bc->tok_prod + 1U) & ZTE_TOK_RING_MASK) == hw_rd) {
+	if (((bc->tok_prod + 1U) & ZTE_133_TOK_RING_MASK) == hw_rd) {
 		hw_rd = (u16)(readl(w->regs +
 				    ZX133_WOE_TX_TOK_RING_RD(bc->band_idx)) &
-			      ZTE_TOK_RING_MASK);
+			      ZTE_133_TOK_RING_MASK);
 		*hw_rd_io = hw_rd;
 	}
 
-	/* Flush 2048th reserve token first if hardware RD has advanced */
+	/* Flush reserve token first if hardware RD has advanced */
 	if (bc->has_rsv_pair &&
-	    ((bc->tok_prod + 1U) & ZTE_TOK_RING_MASK) != hw_rd) {
+	    ((bc->tok_prod + 1U) & ZTE_133_TOK_RING_MASK) != hw_rd) {
 		u16 rtok = bc->rsv_tok;
 
 		bc->has_rsv_pair = false;
 		bc->rsv_tok = 0U;
 		zte_woe_133_stage_one_tok_locked(bc, rtok, tok_dirty);
-		if (((bc->tok_prod + 1U) & ZTE_TOK_RING_MASK) == hw_rd) {
+		if (((bc->tok_prod + 1U) & ZTE_133_TOK_RING_MASK) == hw_rd) {
 			hw_rd = (u16)(readl(w->regs +
 					    ZX133_WOE_TX_TOK_RING_RD(bc->band_idx)) &
-				      ZTE_TOK_RING_MASK);
+				      ZTE_133_TOK_RING_MASK);
 			*hw_rd_io = hw_rd;
 		}
 	}
 
-	if (((bc->tok_prod + 1U) & ZTE_TOK_RING_MASK) != hw_rd) {
+	if (((bc->tok_prod + 1U) & ZTE_133_TOK_RING_MASK) != hw_rd) {
 		zte_woe_133_stage_one_tok_locked(bc, token_id, tok_dirty);
 	} else {
 		bc->has_rsv_pair = true;
@@ -179,7 +180,7 @@ static void zte_woe_133_recycle_pair_locked(struct zte_nnp_woe_band_ctx *bc,
 	struct zte_nnp_woe_dev *w = bc->parent;
 	u16 hw_rd = (u16)(readl(w->regs +
 				ZX133_WOE_TX_TOK_RING_RD(bc->band_idx)) &
-			  ZTE_TOK_RING_MASK);
+			  ZTE_133_TOK_RING_MASK);
 	bool bp_dirty = false, tok_dirty = false;
 
 	zte_woe_133_stage_pair_locked(bc, token_id, slot_pa, &hw_rd,
@@ -197,7 +198,7 @@ static void zte_woe_132_sync_dispatched_locked(struct zte_nnp_woe_band_ctx *bc)
 	if (!bc->token_count)
 		return;
 	hw_rd = (u16)(readl(w->regs + cbase + ZX132_WOE_TX_TOK_RING_RD) &
-		      ZTE_TOK_RING_MASK);
+		      ZTE_132_TOK_RING_MASK);
 	cur = bc->zx132_tok_dispatched;
 	while (cur != hw_rd) {
 		u16 tok = bc->tok_ring_shadow[cur];
@@ -213,7 +214,7 @@ static void zte_woe_132_sync_dispatched_locked(struct zte_nnp_woe_band_ctx *bc)
 				bc->tok_inflight++;
 			}
 		}
-		cur = (u16)((cur + 1U) & ZTE_TOK_RING_MASK);
+		cur = (u16)((cur + 1U) & ZTE_132_TOK_RING_MASK);
 	}
 	bc->zx132_tok_dispatched = hw_rd;
 }
@@ -251,32 +252,32 @@ static void zte_woe_132_stage_pair_locked(struct zte_nnp_woe_band_ctx *bc,
 	const struct zte_nnp_woe_band_rings *br = &w->ledger.bands[bc->band_idx];
 
 	if (bc->has_rsv_pair &&
-	    ((bc->tok_prod + 1U) & ZTE_TOK_RING_MASK) != hw_rd) {
+	    ((bc->tok_prod + 1U) & ZTE_132_TOK_RING_MASK) != hw_rd) {
 		u16 rtok = bc->rsv_tok;
 		u32 rpa = bc->rsv_pa;
-		u16 slot = bc->tok_prod & ZTE_TOK_RING_MASK;
+		u16 slot = bc->tok_prod & ZTE_132_TOK_RING_MASK;
 
 		bc->has_rsv_pair = false;
 		bc->rsv_tok = 0U;
 		bc->rsv_pa = 0U;
 		zte_woe_write_le32(br->buf_ring_va,
-				   bc->buf_prod & ZTE_TOK_RING_MASK, rpa);
+				   bc->buf_prod & ZTE_132_TOK_RING_MASK, rpa);
 		zte_woe_write_le16(br->tok_ring_va, slot, rtok);
 		bc->tok_ring_shadow[slot] = rtok;
-		bc->buf_prod = (u16)((bc->buf_prod + 1U) & ZTE_TOK_RING_MASK);
-		bc->tok_prod = (u16)((bc->tok_prod + 1U) & ZTE_TOK_RING_MASK);
+		bc->buf_prod = (u16)((bc->buf_prod + 1U) & ZTE_132_TOK_RING_MASK);
+		bc->tok_prod = (u16)((bc->tok_prod + 1U) & ZTE_132_TOK_RING_MASK);
 		(*pushed)++;
 	}
 
-	if (((bc->tok_prod + 1U) & ZTE_TOK_RING_MASK) != hw_rd) {
-		u16 slot = bc->tok_prod & ZTE_TOK_RING_MASK;
+	if (((bc->tok_prod + 1U) & ZTE_132_TOK_RING_MASK) != hw_rd) {
+		u16 slot = bc->tok_prod & ZTE_132_TOK_RING_MASK;
 
 		zte_woe_write_le32(br->buf_ring_va,
-				   bc->buf_prod & ZTE_TOK_RING_MASK, slot_pa);
+				   bc->buf_prod & ZTE_132_TOK_RING_MASK, slot_pa);
 		zte_woe_write_le16(br->tok_ring_va, slot, token_id);
 		bc->tok_ring_shadow[slot] = token_id;
-		bc->buf_prod = (u16)((bc->buf_prod + 1U) & ZTE_TOK_RING_MASK);
-		bc->tok_prod = (u16)((bc->tok_prod + 1U) & ZTE_TOK_RING_MASK);
+		bc->buf_prod = (u16)((bc->buf_prod + 1U) & ZTE_132_TOK_RING_MASK);
+		bc->tok_prod = (u16)((bc->tok_prod + 1U) & ZTE_132_TOK_RING_MASK);
 		(*pushed)++;
 	} else {
 		bc->has_rsv_pair = true;
@@ -303,7 +304,7 @@ static void zte_woe_132_recycle_pair_locked(struct zte_nnp_woe_band_ctx *bc,
 	struct zte_nnp_woe_dev *w = bc->parent;
 	u32 cbase = (u32)bc->band_idx * ZX132_WOE_CORE_STRIDE;
 	u16 hw_rd = (u16)(readl(w->regs + cbase + ZX132_WOE_TX_TOK_RING_RD) &
-		      ZTE_TOK_RING_MASK);
+		      ZTE_132_TOK_RING_MASK);
 	u32 pushed = 0U;
 
 	zte_woe_132_stage_pair_locked(bc, token_id, slot_pa, hw_rd, &pushed);
@@ -320,12 +321,18 @@ int zte_nnp_woe_tx_band_seed(struct zte_nnp_woe_band_ctx *bc)
 
 	if (!bc || !bc->parent || !bc->parent->regs ||
 	    bc->token_count == 0U ||
-	    bc->token_count > ZTE_NNP_WOE_TX_BAND_SLOTS)
+	    bc->token_count > (bc->parent->is_zx279132 ?
+			       ZTE_NNP_WOE_TX_BAND_SLOTS :
+			       ZTE_NNP_WOE_TX_BAND_SLOTS_MAX))
 		return -EINVAL;
 	w = bc->parent;
 	br = &w->ledger.bands[bc->band_idx];
 	if (!br->buf_ring_va || !br->tok_ring_va || !br->cpu_dmad_va)
 		return -ENOMEM;
+	if (!w->is_zx279132 &&
+	    ((u32)bc->token_count * ZTE_NNP_WOE_TX_SLOT_BYTES > br->tx_pool_bytes ||
+	     bc->token_count >= ZTE_NNP_WOE_133_BUF_RING_DEPTH))
+		return -ERANGE;
 
 	spin_lock_irqsave(&bc->tx_lock, flags);
 	memset(bc->tok_state, ZTE_TOK_FREE, sizeof(bc->tok_state));
@@ -348,7 +355,10 @@ int zte_nnp_woe_tx_band_seed(struct zte_nnp_woe_band_ctx *bc)
 	memset_io(br->buf_ring_va, 0,
 		  w->is_zx279132 ? (ZTE_NNP_WOE_RING_DEPTH_MAX * sizeof(u32)) :
 				   ZTE_NNP_WOE_133_BUF_RING_BYTES);
-	memset_io(br->tok_ring_va, 0, ZTE_NNP_WOE_RING_DEPTH_MAX * sizeof(u16));
+	memset_io(br->tok_ring_va, 0,
+		  (w->is_zx279132 ? ZTE_NNP_WOE_RING_DEPTH_MAX :
+				    ZTE_NNP_WOE_133_TOK_RING_DEPTH) *
+		  sizeof(u16));
 	memset_io(br->cpu_dmad_va, 0,
 		  ZTE_NNP_WOE_CPU_DMAD_DEPTH * sizeof(struct zte_nnp_wfdma_desc));
 	if (br->txd_ring_va)
@@ -357,14 +367,16 @@ int zte_nnp_woe_tx_band_seed(struct zte_nnp_woe_band_ctx *bc)
 			  (w->is_zx279132 ? 80U : ZTE_NNP_WOE_MTK_TXD_BYTES));
 
 	if (!w->is_zx279132) {
-		for (i = 0U; i < ZTE_NNP_WOE_TX_BAND_SLOTS; ++i) {
+		u32 buf_slots = bc->token_count;
+
+		for (i = 0U; i < buf_slots; ++i) {
 			u32 pa = br->tx_pool_pa + i * ZTE_NNP_WOE_TX_SLOT_BYTES;
 
 			zte_woe_write_be32(br->buf_ring_va, i, pa);
 		}
-		writel(ZTE_NNP_WOE_RING_DEPTH_MAX,
+		writel(ZTE_NNP_WOE_133_TOK_RING_DEPTH,
 		       w->regs + ZX133_WOE_TX_TOK_RING_DEPTH(bc->band_idx));
-		if (bc->token_count == ZTE_NNP_WOE_RING_DEPTH_MAX) {
+		if (bc->token_count == ZTE_NNP_WOE_133_TOK_RING_DEPTH) {
 			for (i = 0U; i < bc->token_count - 1U; ++i)
 				zte_woe_write_be16(br->tok_ring_va, i,
 						   (u16)(bc->token_start + i));
@@ -377,10 +389,10 @@ int zte_nnp_woe_tx_band_seed(struct zte_nnp_woe_band_ctx *bc)
 						   (u16)(bc->token_start + i));
 			bc->tok_prod = bc->token_count;
 		}
-		bc->buf_prod = (u16)(ZTE_NNP_WOE_TX_BAND_SLOTS - 1U);
+		bc->buf_prod = (u16)(buf_slots - 1U);
 		wmb();
 		(void)nnp_wifi_hw_bp_reset_band(bc->band_idx, 0U,
-						ZTE_NNP_WOE_TX_BAND_SLOTS - 1U);
+						buf_slots - 1U);
 		writel(0U, w->regs + ZX133_WOE_TX_TOK_RING_RD(bc->band_idx));
 		(void)readl(w->regs + ZX133_WOE_TOK_SYNC_BARRIER);
 		writel((u32)bc->tok_prod,
@@ -440,7 +452,7 @@ void zte_nnp_woe_tx_band_enter_ser(struct zte_nnp_woe_band_ctx *bc)
 	if (!bc)
 		return;
 	spin_lock_irqsave(&bc->tx_lock, flags);
-	for (i = 0U; i < bc->token_count && i < ZTE_NNP_WOE_TX_BAND_SLOTS; ++i) {
+	for (i = 0U; i < bc->token_count && i < ZTE_NNP_WOE_TX_BAND_SLOTS_MAX; ++i) {
 		if (bc->tok_state[i] == ZTE_TOK_INFLIGHT_WFDMA ||
 		    bc->tok_state[i] == ZTE_TOK_DEFERRED_TXFREE) {
 			bc->tok_state[i] = ZTE_TOK_QUARANTINED;
@@ -539,14 +551,14 @@ u32 zte_nnp_woe_tx_poll_tkpla(struct zte_nnp_woe_dev *w, u32 budget)
 					if (bc->defer_pending > 0U) {
 						bc->defer_head =
 							(u16)((bc->defer_head + 1U) %
-							      ZTE_NNP_WOE_TX_BAND_SLOTS);
+							      ZTE_NNP_WOE_TX_BAND_SLOTS_MAX);
 						bc->defer_pending--;
 					}
 					bc->tx_early_txfree_resolved++;
 					if (!band_rd_valid[band_idx]) {
 						band_hw_rd[band_idx] = (u16)(readl(
 							w->regs + ZX133_WOE_TX_TOK_RING_RD(band_idx)) &
-							ZTE_TOK_RING_MASK);
+							ZTE_133_TOK_RING_MASK);
 						band_rd_valid[band_idx] = true;
 					}
 					zte_woe_133_stage_pair_locked(
@@ -636,10 +648,10 @@ int zte_nnp_woe_txfree_token(struct zte_nnp_woe_dev *w, u16 token_id)
 			if (bc->tok_free > 0U)
 				bc->tok_free--;
 			bc->tok_inflight++;
-			if (bc->defer_pending < ZTE_NNP_WOE_TX_BAND_SLOTS) {
+			if (bc->defer_pending < ZTE_NNP_WOE_TX_BAND_SLOTS_MAX) {
 				bc->defer_fifo[bc->defer_tail] = token_id;
 				bc->defer_tail = (u16)((bc->defer_tail + 1U) %
-						       ZTE_NNP_WOE_TX_BAND_SLOTS);
+						       ZTE_NNP_WOE_TX_BAND_SLOTS_MAX);
 				bc->defer_pending++;
 			}
 			bc->tx_early_txfree_deferred++;
@@ -726,7 +738,7 @@ int zte_nnp_woe_txfree_batch(struct zte_nnp_woe_dev *w, const u16 *tokens,
 			zte_woe_132_sync_dispatched_locked(bc);
 			hw_rd = (u16)(readl(w->regs + cbase +
 					    ZX132_WOE_TX_TOK_RING_RD) &
-				      ZTE_TOK_RING_MASK);
+				      ZTE_132_TOK_RING_MASK);
 
 			for (k = idx; k < end; ++k) {
 				u16 tok = tokens[k];
@@ -764,7 +776,7 @@ int zte_nnp_woe_txfree_batch(struct zte_nnp_woe_dev *w, const u16 *tokens,
 		} else {
 			u16 hw_rd = (u16)(readl(w->regs +
 						ZX133_WOE_TX_TOK_RING_RD(bc->band_idx)) &
-					  ZTE_TOK_RING_MASK);
+					  ZTE_133_TOK_RING_MASK);
 			bool bp_dirty = false, tok_dirty = false;
 
 			for (k = idx; k < end; ++k) {
@@ -798,12 +810,12 @@ int zte_nnp_woe_txfree_batch(struct zte_nnp_woe_dev *w, const u16 *tokens,
 						bc->tok_free--;
 					bc->tok_inflight++;
 					if (bc->defer_pending <
-					    ZTE_NNP_WOE_TX_BAND_SLOTS) {
+					    ZTE_NNP_WOE_TX_BAND_SLOTS_MAX) {
 						bc->defer_fifo[bc->defer_tail] =
 							tok;
 						bc->defer_tail = (u16)(
 							(bc->defer_tail + 1U) %
-							ZTE_NNP_WOE_TX_BAND_SLOTS);
+							ZTE_NNP_WOE_TX_BAND_SLOTS_MAX);
 						bc->defer_pending++;
 					}
 					bc->tx_early_txfree_deferred++;

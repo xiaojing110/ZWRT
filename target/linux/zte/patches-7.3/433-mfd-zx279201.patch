@@ -96,7 +96,7 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
 +obj-$(CONFIG_MFD_ZX279201)		+= zx279201.o
 --- /dev/null
 +++ b/drivers/mfd/zx279201.c
-@@ -0,0 +1,2237 @@
+@@ -0,0 +1,2264 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Copyright (C) 2026 Enceka <enceka@yeah.net> */
 +#include <linux/atomic.h>
@@ -164,11 +164,15 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
 +#define ZX201_MAC_RX_CTRL	0x004
 +#define ZX201_MAC_FRAME_CFG	0x008
 +#define ZX201_MAC_FLOW_CTRL	0x070
++#define ZX201_MAC_RX_FLOW	0x090
 +#define ZX201_MAC_MODE_CFG	0x0a0
 +#define ZX201_MAC_DUPLEX	0x140
 +#define ZX201_MAC_MISC_CFG	0xd00
 +#define ZX201_MAC_ENABLE	BIT(0)
++#define ZX201_MAC_RFE		BIT(0)
 +#define ZX201_MAC_TFE		BIT(1)
++#define ZX201_MAC_PT_MASK	GENMASK(31, 16)
++#define ZX201_MAC_PAUSE_TIME	0xffffU
 +#define ZX201_MAC_TX_JABBER	BIT(16)
 +#define ZX201_MAC_SPEED_MASK	GENMASK(31, 29)
 +#define ZX201_MAC_HALF_DUPLEX	BIT(24)
@@ -879,9 +883,32 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
 +	ret = regmap_set_bits(map, base + ZX201_MAC_MISC_CFG, BIT(9));
 +	if (ret)
 +		return ret;
-+	if (base == ZX201_RJ45_MAC) {
-+		ret = regmap_set_bits(map, base + ZX201_MAC_FLOW_CTRL,
-+				      ZX201_MAC_TFE);
++	if (base == ZX201_INNERPORT_MAC) {
++		/*
++		 * Transmit 802.3x Pause toward the 10GBASE-R host MAC when
++		 * egress toward the 2.5G RJ45 MAC backs up; host MAC does not
++		 * transmit Pause toward this port.
++		 */
++		ret = regmap_write(map, base + ZX201_MAC_FLOW_CTRL,
++				   FIELD_PREP(ZX201_MAC_PT_MASK,
++					      ZX201_MAC_PAUSE_TIME) |
++				   ZX201_MAC_TFE);
++		if (ret)
++			return ret;
++		ret = regmap_write(map, base + ZX201_MAC_RX_FLOW, 0);
++		if (ret)
++			return ret;
++	} else if (base == ZX201_RJ45_MAC) {
++		/*
++		 * Obey 802.3x RX Pause from the external 2.5G PHY (e.g.
++		 * 2500BASE-X rate matching at 100M/1G) without transmitting
++		 * Pause frames out the RJ45 port by default.
++		 */
++		ret = regmap_write(map, base + ZX201_MAC_FLOW_CTRL, 0);
++		if (ret)
++			return ret;
++		ret = regmap_write(map, base + ZX201_MAC_RX_FLOW,
++				   ZX201_MAC_RFE);
 +		if (ret)
 +			return ret;
 +	}

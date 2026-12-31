@@ -1434,7 +1434,7 @@ xl_build_abi24_selftest_fw(uint16_t chip_id, size_t *out_len)
 	size_t part_a = (size_t)max_pc * 8U;
 	size_t part_b = is_132 ? NNP_PART_B_BYTES_ZX279132 :
 				 NNP_PART_B_BYTES_ZX279133;
-	size_t tlv1_len = 4U + (size_t)NNP_XLATE_CANONICAL_TABLE_COUNT * 32U;
+	size_t tlv1_len = 4U + (size_t)NNP_CANONICAL_TABLE_COUNT * 32U;
 	size_t tlv1_aln = (tlv1_len + 7U) & ~(size_t)7U;
 	size_t tlv4_len = 32U;
 	size_t tlv5_len = 11U * 8U;
@@ -1500,12 +1500,12 @@ xl_build_abi24_selftest_fw(uint16_t chip_id, size_t *out_len)
 	xl_put_le16(mf + off + 0U, NNP_TLV_LOGICAL_TABLES);
 	xl_put_le16(mf + off + 2U, NNP_TLV_FLAG_CRITICAL);
 	xl_put_le32(mf + off + 4U, (uint32_t)tlv1_len);
-	xl_put_le16(mf + off + 8U, NNP_XLATE_CANONICAL_TABLE_COUNT);
+	xl_put_le16(mf + off + 8U, NNP_CANONICAL_TABLE_COUNT);
 	xl_put_le16(mf + off + 10U, 0U);
 	off += 12U;
-	for (i = 0U; i < NNP_XLATE_CANONICAL_TABLE_COUNT; ++i) {
-		const struct nnp_xlate_abi_table_spec *s =
-			&NNP_XLATE_CANONICAL_TABLES[i];
+	for (i = 0U; i < NNP_CANONICAL_TABLE_COUNT; ++i) {
+		const struct nnp_abi_table_spec *s =
+			&NNP_CANONICAL_TABLES[i];
 
 		xl_put_le16(mf + off + 0x00U, s->logical_table_id);
 		mf[off + 0x02U] = s->hw_sdt_no;
@@ -1515,14 +1515,8 @@ xl_build_abi24_selftest_fw(uint16_t chip_id, size_t *out_len)
 		mf[off + 0x06U] = s->zcam_tid5;
 		mf[off + 0x07U] = is_132 ?
 			s->zcam_cell_mask5_132 : s->zcam_cell_mask5_133;
-		{
-			uint32_t boc = (s->storage_type == NNP_STORAGE_SE_PLCR) ?
-				(is_132 ? NNP_PLCR_BASE_BLK_132 :
-					  NNP_PLCR_BASE_BLK_133) :
-				(is_132 ? s->base_or_cap_132 : s->base_or_cap_133);
-
-			xl_put_le32(mf + off + 0x08U, boc);
-		}
+		xl_put_le32(mf + off + 0x08U,
+			    is_132 ? s->base_or_cap_132 : s->base_or_cap_133);
 		xl_put_le32(mf + off + 0x0cU, s->depth_entries);
 		xl_put_le64(mf + off + 0x10U, s->c11_abi_hash64);
 		off += 32U;
@@ -1532,7 +1526,7 @@ xl_build_abi24_selftest_fw(uint16_t chip_id, size_t *out_len)
 	xl_put_le16(mf + off + 0U, NNP_TLV_BUILD_PROVENANCE);
 	xl_put_le16(mf + off + 2U, 0U);
 	xl_put_le32(mf + off + 4U, (uint32_t)tlv4_len);
-	memcpy(mf + off + 8U, NNP_XLATE_C11_ABI_HEADER_SHA256, 32U);
+	memcpy(mf + off + 8U, NNP_C11_ABI_HEADER_SHA256, 32U);
 	off += 8U + tlv4_len;
 
 	xl_put_le16(mf + off + 0U, NNP_TLV_FEATURE_GATE_PCS);
@@ -1551,7 +1545,7 @@ xl_build_abi24_selftest_fw(uint16_t chip_id, size_t *out_len)
 
 	xl_put_le32(mf + 0x00U, NNP_MANIFEST_MAGIC_LE);
 	xl_put_le16(mf + 0x04U, NNP_ABI_MAJOR);
-	xl_put_le16(mf + 0x06U, NNP_ABI_MINOR_XLATE);
+	xl_put_le16(mf + 0x06U, NNP_ABI_MINOR);
 	xl_put_le16(mf + 0x08U, chip_id);
 	xl_put_le16(mf + 0x0aU, max_pc);
 	xl_put_le16(mf + 0x0cU, 420U);
@@ -1564,7 +1558,7 @@ xl_build_abi24_selftest_fw(uint16_t chip_id, size_t *out_len)
 	xl_put_le32(mf + 0x1cU, 64U);
 	xl_put_le32(mf + 0x20U, NNP_FEAT_ALL_12_MASK);
 	xl_put_le32(mf + 0x24U, NNP_FEAT_ALL_12_MASK);
-	xl_put_le16(mf + 0x28U, NNP_XLATE_CANONICAL_TABLE_COUNT);
+	xl_put_le16(mf + 0x28U, NNP_CANONICAL_TABLE_COUNT);
 	xl_put_le16(mf + 0x2aU, 3U);
 	xl_put_le32(mf + 0x2cU, 238U);
 	xl_put_le32(mf + 0x30U, (uint32_t)tlv_bytes);

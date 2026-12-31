@@ -1,20 +1,19 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Native NPU Programmable Microcode Offload (`nnp-selftest.sh` v3.1.0 Phase-2)
-# Preserves FG-079..FG-084 60s Dead-Man's Switch, firewall stop rule,
-# dynamic 19000000.ethernet handover, and 18-firmware dual-chip integrity check.
+# Native NPU Programmable Microcode Offload (`nnp-selftest.sh` v3.2.0 ABI 2.4)
+# Preserves 60s Dead-Man's Switch, dynamic 19000000.ethernet handover,
+# and dual-chip unified ABI 2.4 firmware integrity check (nnp.bin + nnp-eth.bin).
 set -eu
 
 CTL_BIN="${NNP_CTL_BIN:-nnp-ctl}"
 WATCHDOG_SEC="${NNP_WATCHDOG_SEC:-60}"
 DBG="${NNP_DBG_DIR:-/sys/kernel/debug/nnp}"
-FW_ROOT="${NNP_FW_ROOT:-/lib/firmware/zte}"
+FW_ROOT="${NNP_FW_ROOT:-/lib/firmware/nnp}"
 ALIVE_FLAG="${NNP_ALIVE_FLAG:-/tmp/nnp_alive_confirmed}"
 WD_PID_FILE="${NNP_WD_PID_FILE:-/tmp/nnp_watchdog.pid}"
 
-BASES="nnp.bin nat-nnp.bin pppoe-nnp.bin vxlan-nnp.bin ddos-nnp.bin wiretap-nnp.bin l2-nnp.bin"
-NNPS="nat.nnp pppoe.nnp vxlan.nnp ddos.nnp wiretap.nnp l2.nnp vlan.nnp sqm.nnp acl.nnp tun-fakeip.nnp woe.nnp"
+FW_BINS="nnp.bin nnp-eth.bin"
 
 resolve_nppt_pdev() {
 	for d in /sys/bus/platform/devices/*; do
@@ -46,8 +45,8 @@ rollback_legacy_now() {
 verify_chip_fw() {
 	chip="$1"
 	case "$chip" in
-	zx279133) chip_num="9133" ;;
-	zx279132) chip_num="9132" ;;
+	zx279133) chip_hex="0x9133" ;;
+	zx279132) chip_hex="0x9132" ;;
 	*)
 		echo "[ERR] unsupported chip '$chip' (expected zx279133 or zx279132)" >&2
 		return 2
@@ -63,13 +62,11 @@ verify_chip_fw() {
 		(cd "$cdir" && shasum -a 256 -c SHA256SUMS >/dev/null)
 	fi
 
-	for b in $BASES; do
-		"$CTL_BIN" verify-base "$cdir/$b" --chip "$chip_num" >/dev/null
+	for b in $FW_BINS; do
+		[ -f "$cdir/$b" ] || { echo "[ERR] missing firmware image: $cdir/$b" >&2; return 1; }
+		"$CTL_BIN" inspect-fw "$cdir/$b" --chip "$chip_hex" >/dev/null
 	done
-	for m in $NNPS; do
-		"$CTL_BIN" verify-nnp "$cdir/$m" --chip "$chip_num" >/dev/null
-	done
-	echo "[OK] $chip: 7 bases + 11 .nnp modules + SHA256SUMS verified."
+	echo "[OK] $chip: nnp.bin + nnp-eth.bin + SHA256SUMS verified."
 }
 
 arm_watchdog() {
@@ -100,12 +97,19 @@ case "${1:-}" in
 	exit 0
 	;;
 --dry-run)
-	"$CTL_BIN" selftest
+	"$CTL_BIN" --selftest
 	exit 0
 	;;
 --verify-fw)
 	target_chip="${2:-all}"
 	if [ "$target_chip" = "all" ]; then
+		if [ -f "$FW_ROOT/SHA256SUMS" ]; then
+			if command -v sha256sum >/dev/null 2>&1; then
+				(cd "$FW_ROOT" && sha256sum -c SHA256SUMS >/dev/null)
+			elif command -v shasum >/dev/null 2>&1; then
+				(cd "$FW_ROOT" && shasum -a 256 -c SHA256SUMS >/dev/null)
+			fi
+		fi
 		verify_chip_fw zx279133
 		verify_chip_fw zx279132
 	else

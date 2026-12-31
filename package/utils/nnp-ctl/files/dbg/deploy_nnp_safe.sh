@@ -601,8 +601,8 @@ EOF
 	if [ -x "$host_ctl" ]; then
 		cp -pf "$host_ctl" "$sim/usr/sbin/nnp-ctl"
 	fi
-	cp -pf "$repo_root/npu-sdk/dist/v2/zx279133/nnp.bin" "$sim/lib/firmware/nnp/zx279133/nnp.bin"
-	cp -pf "$repo_root/npu-sdk/dist/v2/zx279133/SHA256SUMS" "$sim/lib/firmware/zte/zx279133/SHA256SUMS"
+	cp -pf "$repo_root/npu-sdk/dist/v2-xlate-mc/zx279133/nnp.bin" "$sim/lib/firmware/nnp/zx279133/nnp.bin"
+	cp -pf "$repo_root/npu-sdk/dist/v2-xlate-mc/zx279133/SHA256SUMS" "$sim/lib/firmware/zte/zx279133/SHA256SUMS"
 
 	# 1. Cold-boot legacy (`npu.ko`) -> V2 cutover + failure auto-rollback back to legacy!
 	printf 'ACTIVE_KMOD=npu.ko\n' > "$sim/tmp/mock_kmod_state"

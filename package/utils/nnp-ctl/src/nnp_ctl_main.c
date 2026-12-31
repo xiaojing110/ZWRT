@@ -654,7 +654,7 @@ build_minimal_selftest_fw133(size_t *out_len)
 		mf[off + 0x04U] = s->key_bytes;
 		mf[off + 0x05U] = s->row_bytes;
 		mf[off + 0x06U] = s->zcam_tid5;
-		mf[off + 0x07U] = s->zcam_cell_mask5;
+		mf[off + 0x07U] = s->zcam_cell_mask5_133;
 		put_le32_u(mf + off + 0x08U, s->base_or_cap_133);
 		put_le32_u(mf + off + 0x0cU, s->depth_entries);
 		put_le64_u(mf + off + 0x10U, s->c11_abi_hash64);

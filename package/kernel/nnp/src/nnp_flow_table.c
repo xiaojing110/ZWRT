@@ -8,6 +8,7 @@
  * `nnp.ko`.
  */
 #include "nnp_flow_table.h"
+#include "nnp_fw_hal.h"
 
 #ifdef __KERNEL__
 #include <linux/string.h>
@@ -254,9 +255,10 @@ int nnp_idm_classify_rx_desc(uint32_t w1, uint32_t m3,
 		return -EINVAL;
 
 	memset(out, 0, sizeof(*out));
-	prim = (default_prim_port >= 1U && default_prim_port <= 6U) ?
+	prim = (default_prim_port >= 1U &&
+		default_prim_port <= NNP_FW_PON_UPLINK_HW_PORT) ?
 	       default_prim_port : 5U;
-	len = (uint16_t)(w1 & 0x3fffU);
+	len = (uint16_t)nnp_fw_idm_desc_len(w1);
 	m3_hi = (uint16_t)((m3 >> 16) & 0xffffU);
 	m3_lo = (uint16_t)(m3 & 0xffffU);
 
@@ -309,11 +311,12 @@ int nnp_idm_classify_rx_desc(uint32_t w1, uint32_t m3,
 		m3_carries_low_port = false;
 	}
 
-	port = (uint8_t)((w1 >> 16) & 0x3fU);
+	port = nnp_fw_idm_desc_src_port(w1);
 	if (port == 0U && m3_carries_low_port && (m3 & 0x3fU) != 0U)
 		port = (uint8_t)(m3 & 0x3fU);
-	if ((port < 1U || port > 6U) && !(port >= 16U && port <= 47U) &&
-	    !(port >= 49U && port <= 51U))
+	if ((port < 1U || port > NNP_FW_PON_UPLINK_HW_PORT) &&
+	    !(port >= NNP_FW_WIFI_132_RX_VPORT_BASE && port <= 47U) &&
+	    !(port >= NNP_FW_WOE_VPORT_2G4 && port <= NNP_FW_WOE_VPORT_6G))
 		port = prim;
 
 	sync64 = nnp_idm_dma_sync_len64(len, buf_cap);

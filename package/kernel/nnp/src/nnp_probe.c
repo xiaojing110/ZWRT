@@ -1059,7 +1059,8 @@ uint8_t *nnp_probe_build_synthetic_fw(uint16_t chip_id,
 		mf[off + 0x04U] = s->key_bytes;
 		mf[off + 0x05U] = s->row_bytes;
 		mf[off + 0x06U] = s->zcam_tid5;
-		mf[off + 0x07U] = s->zcam_cell_mask5;
+		mf[off + 0x07U] = is_132 ? s->zcam_cell_mask5_132 :
+					   s->zcam_cell_mask5_133;
 		pb_put_le32(mf + off + 0x08U, bc);
 		pb_put_le32(mf + off + 0x0cU, s->depth_entries);
 		pb_put_le64(mf + off + 0x10U, s->c11_abi_hash64);
