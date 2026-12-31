@@ -300,11 +300,65 @@ start_service() {
 	config_foreach start_extra extra
 }
 
+expand_cpulist() {
+	local list="$1" tok start end i
+	[ -n "$list" ] || return 0
+	for tok in $(printf '%s' "$list" | tr ',' ' '); do
+		case "$tok" in
+			*-*)
+				start="${tok%-*}"
+				end="${tok#*-}"
+				case "$start:$end" in
+					''|:*|*:*[!0-9]*|*[!0-9]*:*) continue ;;
+				esac
+				i="$start"
+				while [ "$i" -le "$end" ] 2>/dev/null; do
+					printf '%s ' "$i"
+					i=$((i + 1))
+				done
+				;;
+			''|*[!0-9]*)
+				;;
+			*)
+				printf '%s ' "$tok"
+				;;
+		esac
+	done
+}
+
+resolve_auto_cpu() {
+	local online_raw online_cpus="" rx_cpus="" irq aff c
+	[ -r /sys/devices/system/cpu/online ] || return 1
+	online_raw="$(cat /sys/devices/system/cpu/online 2>/dev/null)"
+	online_cpus="$(expand_cpulist "$online_raw")"
+	set -- $online_cpus
+	[ "$#" -ge 2 ] || return 1
+
+	for irq in $(awk -F: '/nnp.*rx|ppu.*rx|npu.*rx|zx27913[123].*rx|eth.*rx/ { gsub(/ /, "", $1); if ($1 ~ /^[0-9]+$/) print $1 }' /proc/interrupts 2>/dev/null); do
+		if [ -r "/proc/irq/$irq/smp_affinity_list" ]; then
+			aff="$(cat "/proc/irq/$irq/smp_affinity_list" 2>/dev/null)"
+			rx_cpus="$rx_cpus $(expand_cpulist "$aff")"
+		fi
+	done
+
+	if [ -n "$rx_cpus" ]; then
+		for c in $online_cpus; do
+			case " $rx_cpus " in
+				*" $c "*) ;;
+				*) printf '%s' "$c"; return 0 ;;
+			esac
+		done
+	fi
+
+	printf '%s' "$2"
+	return 0
+}
+
 start_main() {
 	local port bind_scope mcast_tok igmp_tok ucast_tok mcast_dev="" igmp_dev="" ucast_dev=""
 	local auto_mcast=0 auto_ucast=0 igmp_ver="0" eff_igmp_dev=""
 	local profile ring_kb precache_kb rcvbuf_kb max_cli drop_slow rejoin
-	local en_fcc def_fcc fcc_tmo en_rtsp rtsp_ua token bind_cpu
+	local en_fcc def_fcc fcc_tmo en_rtsp rtsp_ua token bind_cpu eff_cpu=""
 	local bind_addr="0.0.0.0" lan_ip iptv_ip pl_enabled=0
 
 	config_get port main port "4022"
@@ -326,7 +380,7 @@ start_main() {
 	config_get_bool en_rtsp main enable_rtsp 1
 	config_get rtsp_ua main rtsp_user_agent "Lavf/60.16.100"
 	config_get token main token ""
-	config_get bind_cpu main bind_cpu "0"
+	config_get bind_cpu main bind_cpu "auto"
 
 	if [ "$profile" = "4k_stable" ]; then
 		ring_kb=4096
@@ -434,10 +488,25 @@ start_main() {
 	[ -n "$rtsp_ua" ] && procd_append_param command -U "$rtsp_ua"
 	[ -n "$token" ] && procd_append_param command -k "$token"
 	case "$bind_cpu" in
-		cpu0) procd_append_param command -C 0 ;;
-		""|0) ;;
-		*) procd_append_param command -C "$bind_cpu" ;;
+		auto)
+			eff_cpu="$(resolve_auto_cpu || true)"
+			;;
+		""|0)
+			;;
+		cpu*[!0-9]*|cpu)
+			logger -t zte-iptv-msd -p daemon.warn "Ignoring invalid bind_cpu ($bind_cpu)"
+			;;
+		cpu[0-9]*)
+			eff_cpu="${bind_cpu#cpu}"
+			;;
+		*[!0-9]*)
+			logger -t zte-iptv-msd -p daemon.warn "Ignoring invalid bind_cpu ($bind_cpu)"
+			;;
+		[0-9]*)
+			eff_cpu="$bind_cpu"
+			;;
 	esac
+	[ -n "$eff_cpu" ] && procd_append_param command -C "$eff_cpu"
 
 	procd_set_param limits nofile="65535 65535"
 	procd_set_param respawn 3600 3 5

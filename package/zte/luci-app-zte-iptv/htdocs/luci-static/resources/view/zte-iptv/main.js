@@ -2395,12 +2395,15 @@ return view.extend({
 		o.datatype = 'range(0,3600)';
 		o.default = '0';
 
-		o = s.taboption('hub', form.ListValue, 'bind_cpu', _('CPU 核心亲和性绑定'));
-		o.value('0', _('自动均衡调度（默认）'));
+		o = s.taboption('hub', form.ListValue, 'bind_cpu', _('CPU 核心亲和性绑定'),
+			_('推荐“自动避开网卡 RX 中断核”，启动时自动读取网卡 RX IRQ 所在核并将转发进程绑定至空闲核，避免高码率 4K 组播下与网卡软中断同核争抢导致丢包。'));
+		o.value('auto', _('自动避开网卡 RX 中断核（推荐）'));
+		o.value('0', _('不绑定（系统自动调度）'));
+		o.value('cpu0', _('绑定至 CPU0'));
 		o.value('1', _('绑定至 CPU1'));
 		o.value('2', _('绑定至 CPU2'));
 		o.value('3', _('绑定至 CPU3'));
-		o.default = '0';
+		o.default = 'auto';
 
 		o = s.taboption('fcc_rtsp', form.Flag, 'enable_fcc', _('启用运营商 FCC 快速切台引擎'),
 			_('兼容电信/联通中兴与华为局端 FCC 协议 (RTCP PT=205 FMT=2/3/4/5)：换台瞬间先向局端拉取 I 帧单播流秒出画面，收到同步通知后无缝平滑切回组播流并去重。'));
