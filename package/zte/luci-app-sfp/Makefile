@@ -8,7 +8,7 @@ LUCI_DEPENDS:=+luci-base +ethtool @TARGET_zte @(TARGET_zte_zx279132_DEVICE_zte_g
 LUCI_PKGARCH:=all
 
 PKG_VERSION:=1.1.0
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 PKG_LICENSE:=GPL-2.0-only
 
 define Package/luci-app-sfp/conffiles

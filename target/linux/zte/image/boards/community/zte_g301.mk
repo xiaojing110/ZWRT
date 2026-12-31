@@ -19,6 +19,7 @@ define Device/zte_g301
 	zte-nnp-wed-diag \
 	wpad-openssl \
 	zte-wlan-caldata \
+	$(ZTE_WIFI_MESH_PACKAGES) \
 	kmod-zte-zx279132-fpga \
 	zte-fttrd \
 	luci-app-zte-fttr

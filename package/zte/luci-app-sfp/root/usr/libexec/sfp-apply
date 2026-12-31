@@ -101,6 +101,9 @@ apply_one_inner() {
 
 		# In 2.5G RJ45 copper mode, never disable RTL8221B autonegotiation.
 		if [ "$cur_media" = "rj45" ]; then
+			# When the interface is administratively down, the copper PHY is
+			# not attached to phylink yet; skip PCS-only ethtool -s (-EINVAL).
+			[ -e "/sys/class/net/$ifname/phydev" ] || return 0
 			et_out="$(ethtool "$ifname" 2>/dev/null)" || return 1
 			if printf '%s\n' "$et_out" | grep -Eq 'Auto-negotiation: (No|off)'; then
 				ethtool -s "$ifname" autoneg on >/dev/null 2>&1 || return 1
@@ -138,6 +141,18 @@ apply_one_inner() {
 	return "$rc"
 }
 
+acquire_lock_fd9() {
+	local tries=0
+
+	# BusyBox flock supports -x/-n but not util-linux -w/--timeout.
+	while ! flock -x -n 9 2>/dev/null; do
+		tries=$((tries + 1))
+		[ "$tries" -ge 10 ] && return 1
+		sleep 1
+	done
+	return 0
+}
+
 apply_one() {
 	local ifname="$1"
 	local mode="$2"
@@ -155,7 +170,7 @@ apply_one() {
 		mkdir -p /tmp/lock
 		lock_file="/tmp/lock/sfp-apply.${ifname}.lock"
 		(
-			flock -w 10 9 || exit 1
+			acquire_lock_fd9 || exit 1
 			apply_one_inner "$ifname" "$mode" "$media" "$is_boot"
 		) 9>"$lock_file"
 		rc=$?

@@ -98,6 +98,7 @@ static uint32_t sim_last_datapath_mask;
 static unsigned int sim_relight_sched;
 static const char *sim_led_path;
 static bool sim_led_auto;
+static bool sim_led_manual;
 static bool sim_muted;
 
 static struct {
@@ -188,6 +189,11 @@ static int sim_access(const char *path, int mode)
 bool fttr_g301_auto_olt_led(void)
 {
 	return sim_led_auto;
+}
+
+bool fttr_g301_olt_led_manual_assigned(void)
+{
+	return sim_led_manual;
 }
 
 static int sim_close(int fd)
@@ -872,7 +878,11 @@ static void test_online_leds(void)
 	ctx.laser_on = true;
 
 	sim_led_auto = false;
+	sim_led_manual = true;
 	sim_led_path = "/sys/class/leds/green:olt/brightness";
+	write_host_file("brightness", "?");
+	check_led('?');
+	sim_led_manual = false;
 	check_led('1');
 	sim_muted = true;
 	check_led('0');

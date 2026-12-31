@@ -2470,11 +2470,6 @@ int fpga132_olt_reboot_onu(struct fttr_ctx *ctx, uint8_t onu_id)
 
 void fpga132_led_update(struct fttr_ctx *ctx)
 {
-	static const char * const led_paths[] = {
-		"/sys/class/leds/green:fttr/brightness",
-		"/sys/class/leds/green:olt/brightness",
-		NULL
-	};
 	static int last_val = -1;
 	bool muted = (access("/var/run/zte-leds-muted", F_OK) == 0);
 	bool any_online = false;
@@ -2490,11 +2485,10 @@ void fpga132_led_update(struct fttr_ctx *ctx)
 	if (want == last_val)
 		return;
 
-	for (int i = 0; led_paths[i]; i++) {
-		fd = open(led_paths[i], O_WRONLY | O_CLOEXEC);
-		if (fd >= 0)
-			break;
-	}
+	fd = open("/sys/class/leds/green:fttr/brightness", O_WRONLY | O_CLOEXEC);
+	if (fd < 0 && !fttr_g301_olt_led_manual_assigned())
+		fd = open("/sys/class/leds/green:olt/brightness",
+			  O_WRONLY | O_CLOEXEC);
 	if (fd < 0 && fttr_g301_auto_olt_led())
 		fd = open("/sys/class/leds/:olt/brightness", O_WRONLY | O_CLOEXEC);
 	if (fd < 0)

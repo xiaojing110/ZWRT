@@ -1,5 +1,6 @@
 'use strict';
 'require view';
+'require ui';
 'require zte-pon.api as api';
 
 function parseEvents(raw) {
@@ -352,14 +353,40 @@ return view.extend({
 						'class': 'zpon-btn zpon-btn-danger',
 						'click': function(ev) {
 							var b = ev.currentTarget;
-							if (!confirm(_('Forget all recorded ONUs? This cannot be undone.')))
-								return;
-							b.disabled = true;
-							api.execMgr('clear-peers').then(function() {
-								return self.refreshPeers(peersBadge);
-							}).catch(function(err) {
-								api.notify('error', _('Error: %s').format(err && err.message ? err.message : String(err)));
-							}).then(function() { b.disabled = false; });
+							var cancelBtn = E('button', {
+								'type': 'button',
+								'class': 'btn zpon-btn',
+								'click': ui.hideModal
+							}, _('Cancel'));
+							var confirmBtn = E('button', {
+								'type': 'button',
+								'class': 'btn zpon-btn zpon-btn-danger',
+								'click': function() {
+									if (confirmBtn.disabled)
+										return;
+									b.disabled = true;
+									cancelBtn.disabled = true;
+									confirmBtn.disabled = true;
+									confirmBtn.classList.add('spinning');
+									api.execMgr('clear-peers').then(function() {
+										ui.hideModal();
+										return self.refreshPeers(peersBadge);
+									}).catch(function(err) {
+										ui.hideModal();
+										api.notify('error', _('Error: %s').format(err && err.message ? err.message : String(err)));
+									}).then(function() {
+										b.disabled = false;
+									});
+								}
+							}, _('Clear'));
+
+							ui.showModal(_('Confirm Action'), [
+								E('p', {}, _('Forget all recorded ONUs? This cannot be undone.')),
+								E('div', { 'class': 'button-row' }, [
+									cancelBtn,
+									confirmBtn
+								])
+							], 'cbi-modal', 'zpon-modal');
 						}
 					}, _('Clear'))
 				])

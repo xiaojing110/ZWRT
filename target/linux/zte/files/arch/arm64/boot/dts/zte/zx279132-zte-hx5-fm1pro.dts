@@ -470,7 +470,18 @@
 	};
 };
 
+/*
+ * On ZX279132 with linear gpio-ranges, gpio3.0 (wifi-1v0), gpio2.15 (led-wlan),
+ * and gpio3.2 (led-power) request pins 48/47/50 while their actual pad mux
+ * fields in pinctrl+0x0c are p3-1 (bits 5:3), p3-0 (bits 2:0), and p3-3
+ * (bits 11:9). Bind those pads explicitly on &gpio3 so wifi-1v0-hog drives the
+ * 1.0V Wi-Fi rail high on cold boot without altering shared zx279132.dtsi
+ * gpio-ranges for other ZX279132 boards.
+ */
 &gpio3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&wifi_1v0_gpio_pins>;
+
 	wifi-1v0-hog {
 		gpio-hog;
 		gpios = <0 0>;
@@ -480,17 +491,19 @@
 };
 
 /*
- * LAN2..4 LEDs (gpio4.5..7 = gpio 69..71) only obey the GPIO output when
- * the LAN-LED function-select bits 10..13 of pinctrl+0x10 are set.  The
- * bootloader leaves bits 12/13 clear, which keeps LAN3/LAN4 in hardware
- * link-LED mode (they follow the copper link and ignore the gpio-leds
- * brightness).  The OEM bspdriver's mux_config_lanled() sets the same
- * 0x3c00 mask (read-modify-write of base+0x10) before driving them.
- * Under this driver's pin map those bits are the mux fields of
- * p4-8..p4-11 (pins 64..67), whose GPIO value is 1; selecting the gpio
- * function on them issues exactly that 0x3c00 update.
+ * LAN2..4 LEDs (gpio4.5..7 = gpio 69..71) only obey GPIO output when the
+ * LAN-LED function-select bits 10..13 of pinctrl+0x10 are set (0x3c00).
+ * Leaving bits 12/13 clear keeps LAN3/LAN4 in hardware link-LED mode.
+ * Under this driver's pin map those bits are the mux fields of p4-8..p4-11
+ * (pins 64..67), whose GPIO value is 1; selecting the gpio function on them
+ * issues the required 0x3c00 update.
  */
 &pinctrl {
+	wifi_1v0_gpio_pins: wifi-1v0-gpio-pins {
+		function = "gpio";
+		pins = "p3-0", "p3-1", "p3-3";
+	};
+
 	lanled_gpio_pins: lanled-gpio-pins {
 		function = "gpio";
 		pins = "p4-8", "p4-9", "p4-10", "p4-11";

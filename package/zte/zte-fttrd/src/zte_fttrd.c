@@ -282,22 +282,25 @@ static bool board_is(const char *name)
 	return !strcmp(buf, name);
 }
 
-/* G301 has function = "olt" without a color. Keep the existing :olt name
- * and leave any saved LuCI / system LED assignment in control. */
-bool fttr_g301_auto_olt_led(void)
+/* G301 exposes function = "olt" as green:olt (and legacy :olt before LED color
+ * properties were added). Leave any saved LuCI / system LED assignment in
+ * control for either sysfs name. */
+bool fttr_g301_olt_led_manual_assigned(void)
 {
 	struct uci_context *u;
 	struct uci_package *pkg = NULL;
 	struct uci_element *e;
-	bool allow = false;
+	bool manual = false;
 
 	if (!board_is("zte,g301"))
 		return false;
 	u = uci_alloc_context();
 	if (!u)
-		return false;
-	if (uci_load(u, "system", &pkg) != UCI_OK)
+		return true;
+	if (uci_load(u, "system", &pkg) != UCI_OK) {
+		manual = true;
 		goto out;
+	}
 	uci_foreach_element(&pkg->sections, e) {
 		struct uci_section *s = uci_to_section(e);
 		const char *name;
@@ -305,13 +308,22 @@ bool fttr_g301_auto_olt_led(void)
 		if (strcmp(s->type, "led"))
 			continue;
 		name = uci_lookup_option_string(u, s, "sysfs");
-		if (name && !strcmp(name, ":olt"))
+		if (name && (!strcmp(name, ":olt") ||
+			     !strcmp(name, "green:olt"))) {
+			manual = true;
 			goto out;
+		}
 	}
-	allow = true;
 out:
 	uci_free_context(u);
-	return allow;
+	return manual;
+}
+
+bool fttr_g301_auto_olt_led(void)
+{
+	if (!board_is("zte,g301"))
+		return false;
+	return !fttr_g301_olt_led_manual_assigned();
 }
 
 static void load_uci_config(struct fttr_ctx *ctx)

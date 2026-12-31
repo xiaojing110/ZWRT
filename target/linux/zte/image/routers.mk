@@ -29,10 +29,11 @@ define Device/zte_zxslc-sr1010
 endef
 TARGET_DEVICES += zte_zxslc-sr1010
 
-# Merged 122 MiB one-way layout aligned with zwrt-uboot (`zwrt-sr1010-1m`):
-# 1.5 MiB read-only `stage2` (@ 0x600000) + 14.5 MiB raw FIT `kernel`
-# (@ 0x780000) + 106 MiB shared dynamic UBI (`ubi` @ 0x1600000: ubi0:rootfs +
-# ubi0:rootfs_data). Pure standard packaging with zero external blob dependency.
+# Merged 122 MiB one-way layout: 16 MiB SR1010 boot slot (`kernel` @ 0x600000,
+# H_FS_SIZE=0, preserving the Stage-1 version header required for cold boot) +
+# 106 MiB shared dynamic UBI (`ubi` @ 0x1600000: ubi0:rootfs + ubi0:rootfs_data).
+# Dual-slot switching and Plugin/.owrt shared overlay are excluded; degrades to
+# initramfs.itb when external SR1010_UBOOT_BIN / SR1010_HEADER_BIN are omitted.
 define Device/zte_zxslc-sr1010-max
   DEVICE_VENDOR := ZTE
   DEVICE_MODEL := ZXSLC SR1010
@@ -40,12 +41,12 @@ define Device/zte_zxslc-sr1010-max
   DEVICE_DTS := zx279133-sr1010-max
   BOARD_NAME := zte_zx279133-sr1010-max
   SUPPORTED_DEVICES := zte,zx279133-sr1010-max
-  KERNEL = kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+  KERNEL = kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb $(if $(and $(SR1010_UBOOT_BIN),$(SR1010_HEADER_BIN)),| sr1010-kernel-slot 0x1000000)
   KERNEL_INITRAMFS = kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd
-  KERNEL_SIZE := 14848k
+  KERNEL_SIZE := 16384k
   DEVICE_PACKAGES := $(ZTE_SR1010_COMMON_PACKAGES) \
-	ubi-utils nand-utils
-  IMAGES := sysupgrade.bin
+	mtd ubi-utils nand-utils
+  IMAGES := $(if $(and $(SR1010_UBOOT_BIN),$(SR1010_HEADER_BIN)),sysupgrade.bin)
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef
 TARGET_DEVICES += zte_zxslc-sr1010-max

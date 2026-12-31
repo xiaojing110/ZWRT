@@ -361,7 +361,18 @@
 	};
 };
 
+/*
+ * On ZX279132 with linear gpio-ranges, gpio3.0 (wifi-1v0), gpio2.15 (led-wlan),
+ * and gpio3.2 (led-power) request pins 48/47/50 while their actual pad mux
+ * fields in pinctrl+0x0c are p3-1 (bits 5:3), p3-0 (bits 2:0), and p3-3
+ * (bits 11:9). Bind those pads explicitly on &gpio3 so wifi-1v0-hog drives the
+ * 1.0V Wi-Fi rail high on cold boot without altering shared zx279132.dtsi
+ * gpio-ranges for other ZX279132 boards.
+ */
 &gpio3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&wifi_1v0_gpio_pins>;
+
 	wifi-1v0-hog {
 		gpio-hog;
 		gpios = <0 0>;
@@ -375,6 +386,11 @@
  * 10..13 (p4-8..p4-11) are switched to gpio function (matches #368).
  */
 &pinctrl {
+	wifi_1v0_gpio_pins: wifi-1v0-gpio-pins {
+		function = "gpio";
+		pins = "p3-0", "p3-1", "p3-3";
+	};
+
 	lanled_gpio_pins: lanled-gpio-pins {
 		function = "gpio";
 		pins = "p4-8", "p4-9", "p4-10", "p4-11";

@@ -58,56 +58,91 @@ zte_is_sr1010_vendor_pkg() {
 	[ "$magic" = "999999994444444455555555aaaaaaaa" ]
 }
 
-zte_sr1010_max_verify_env() {
-	local kmtd umtd kcnt kofs
-
-	if [ ! -r /proc/device-tree/chosen/zwrt,uboot-version ] && \
-	   [ ! -r /proc/device-tree/chosen/syzygy,uboot-version ]; then
-		v "SR1010 Max standard sysupgrade requires zwrt-uboot (/chosen/zwrt,uboot-version missing); flash untouched"
-		return 1
-	fi
-
-	kcnt="$(awk -F'"' '$2=="kernel"{n++} END{print n+0}' /proc/mtd 2>/dev/null)"
-	kmtd="$(find_mtd_index kernel)"
-	umtd="$(find_mtd_index ubi)"
-	if [ "${kcnt:-0}" -ne 1 ] || [ -z "$kmtd" ] || [ -z "$umtd" ]; then
-		v "SR1010 Max requires unique kernel and ubi MTD partitions (kernel_count=${kcnt:-0}); flash untouched"
-		return 1
-	fi
-
-	if ! zte_mtd_is_writeable "$kmtd" || ! zte_mtd_is_writeable "$umtd"; then
-		v "SR1010 Max target MTD partition (kernel=mtd${kmtd}, ubi=mtd${umtd}) is read-only; flash untouched"
-		return 1
-	fi
-
-	if [ ! -r "/sys/class/mtd/mtd${kmtd}/offset" ]; then
-		v "cannot verify kernel MTD offset (/sys/class/mtd/mtd${kmtd}/offset unreadable); flash untouched"
-		return 1
-	fi
-
-	kofs="$(cat "/sys/class/mtd/mtd${kmtd}/offset" 2>/dev/null)"
-	if [ -z "$kofs" ] || [ "$((kofs))" -ne 7864320 ]; then
-		v "SR1010 Max kernel partition starts at ${kofs:-unknown}, expected 7864320 (0x780000); refusing upgrade to protect 0x600000..0x780000"
-		return 1
-	fi
-
-	return 0
-}
-
-zte_sr1010_max_verify_tar() {
+zte_sr1010_max_check_image() {
 	local img="$1"
-	local board cmd board_dir kmtd kpart_sz kimg_sz kmagic rootfs_type rootfs_sz
+	local board cmd board_dir ktmp="/tmp/sr1010-max-kcheck.$$"
+	local kmtd kpart_sz kimg_sz rootfs_type rootfs_sz rc=0
 
 	if zte_is_sr1010_vendor_pkg "$img"; then
-		v "SR1010 Max uses the merged 122 MiB layout; dual-slot packages are permanently refused"
+		v "SR1010 Max uses a one-way merged 122 MiB partition layout; dual-slot/vendor packages are permanently refused (restore backed-up MTD partitions to return to dual-slot layout)"
 		return 74
 	fi
 
 	kmtd="$(find_mtd_index kernel)"
+	if [ -z "$kmtd" ] || [ -z "$(find_mtd_index ubi)" ]; then
+		v "SR1010 Max kernel/ubi MTD partitions not found"
+		return 1
+	fi
+
 	board="$(zte_board_name)"
-	CI_KERNPART="kernel"
-	CI_UBIPART="ubi"
 	nand_do_platform_check "$board" "$img" || return 1
+
+	cmd="$(identify_if_gzip "$img")cat"
+	board_dir="$($cmd < "$img" | tar tf - 2>/dev/null | grep -m 1 '^sysupgrade-.*/$')"
+	board_dir="${board_dir%/}"
+	if [ -z "$board_dir" ]; then
+		v "sysupgrade tar is missing sysupgrade-<board>/ directory"
+		return 1
+	fi
+
+	rootfs_sz="$( ($cmd < "$img" | tar xOf - "$board_dir/root" | wc -c) 2>/dev/null )"
+	rootfs_type="$(identify_tar "$img" "$cmd" "$board_dir/root")"
+	if [ -z "$rootfs_sz" ] || [ "$((rootfs_sz))" -le 0 ] || \
+	   [ "$rootfs_type" != "squashfs" -a "$rootfs_type" != "ubifs" ]; then
+		v "sysupgrade tar is missing a valid rootfs image in $board_dir/root (type=${rootfs_type:-none})"
+		return 1
+	fi
+
+	if ! $cmd < "$img" | tar xOf - "$board_dir/kernel" > "$ktmp" 2>/dev/null || [ ! -s "$ktmp" ]; then
+		rm -f "$ktmp"
+		v "sysupgrade tar is missing $board_dir/kernel"
+		return 1
+	fi
+
+	if ! zte-fwslot check-kernel "$ktmp"; then
+		rm -f "$ktmp"
+		v "invalid SR1010 Max kernel-slot image in $board_dir/kernel"
+		return 1
+	fi
+
+	if [ -r "/sys/class/mtd/mtd${kmtd}/size" ]; then
+		kpart_sz="$(cat "/sys/class/mtd/mtd${kmtd}/size" 2>/dev/null)"
+		kimg_sz="$(wc -c < "$ktmp" 2>/dev/null)"
+		if [ -n "$kpart_sz" ] && [ -n "$kimg_sz" ] && [ "$((kimg_sz))" -gt "$((kpart_sz))" ]; then
+			v "kernel-slot image ($kimg_sz bytes) exceeds kernel partition ($kpart_sz bytes)"
+			rc=1
+		fi
+	fi
+
+	rm -f "$ktmp"
+	return "$rc"
+}
+
+zte_sr1010_max_do_upgrade() {
+	local img="$1"
+	local kmtd kdev cmd board_dir ktmp="/tmp/sr1010-max-kernel.bin"
+	local kpart_sz kimg_sz rootfs_type rootfs_sz
+
+	if zte_is_sr1010_vendor_pkg "$img"; then
+		v "refusing dual-slot/vendor image on SR1010 Max (one-way layout; restore backed-up MTD partitions to revert)"
+		return 1
+	fi
+
+	kmtd="$(find_mtd_index kernel)"
+	[ -n "$kmtd" ] || {
+		v "kernel MTD partition not found"
+		return 1
+	}
+	kdev="/dev/mtd${kmtd}"
+	[ -c "$kdev" ] || {
+		v "MTD character device $kdev not found"
+		return 1
+	}
+
+	[ -n "$(find_mtd_index ubi)" ] || {
+		v "ubi MTD partition not found"
+		return 1
+	}
 
 	cmd="$(identify_if_gzip "$img")cat"
 	nand_verify_tar_file "$img" "$cmd" || {
@@ -117,10 +152,10 @@ zte_sr1010_max_verify_tar() {
 
 	board_dir="$($cmd < "$img" | tar tf - 2>/dev/null | grep -m 1 '^sysupgrade-.*/$')"
 	board_dir="${board_dir%/}"
-	if [ -z "$board_dir" ]; then
-		v "sysupgrade tar is missing sysupgrade-<board>/ directory; flash untouched"
+	[ -n "$board_dir" ] || {
+		v "sysupgrade tar is missing board directory; flash untouched"
 		return 1
-	fi
+	}
 
 	rootfs_sz="$( ($cmd < "$img" | tar xOf - "$board_dir/root" | wc -c) 2>/dev/null )"
 	rootfs_type="$(identify_tar "$img" "$cmd" "$board_dir/root")"
@@ -130,49 +165,39 @@ zte_sr1010_max_verify_tar() {
 		return 1
 	fi
 
-	kmagic="$($cmd < "$img" | tar xOf - "$board_dir/kernel" 2>/dev/null | dd bs=4 count=1 2>/dev/null | hexdump -v -n 4 -e '1/1 "%02x"')"
-	if [ "$kmagic" != "d00dfeed" ]; then
-		v "SR1010 Max expects a raw FIT kernel (d00dfeed), got ${kmagic:-none}; refusing legacy kernel-slot image"
-		return 74
-	fi
-
-	kimg_sz="$( ($cmd < "$img" | tar xOf - "$board_dir/kernel" | wc -c) 2>/dev/null )"
-	if [ -z "$kimg_sz" ] || [ "$((kimg_sz))" -le 0 ]; then
-		v "sysupgrade tar has empty $board_dir/kernel; flash untouched"
+	rm -f "$ktmp"
+	if ! $cmd < "$img" | tar xOf - "$board_dir/kernel" > "$ktmp" || [ ! -s "$ktmp" ]; then
+		rm -f "$ktmp"
+		v "failed to extract $board_dir/kernel from sysupgrade tar; flash untouched"
 		return 1
 	fi
 
-	if [ -n "$kmtd" ] && [ -r "/sys/class/mtd/mtd${kmtd}/size" ]; then
+	if ! zte-fwslot check-kernel "$ktmp"; then
+		rm -f "$ktmp"
+		v "kernel-slot verification failed; flash untouched"
+		return 1
+	fi
+
+	if [ -r "/sys/class/mtd/mtd${kmtd}/size" ]; then
 		kpart_sz="$(cat "/sys/class/mtd/mtd${kmtd}/size" 2>/dev/null)"
-		if [ -n "$kpart_sz" ] && [ "$((kimg_sz))" -gt "$((kpart_sz))" ]; then
-			v "FIT kernel ($kimg_sz bytes) exceeds kernel partition ($kpart_sz bytes); flash untouched"
-			return 74
+		kimg_sz="$(wc -c < "$ktmp" 2>/dev/null)"
+		if [ -n "$kpart_sz" ] && [ -n "$kimg_sz" ] && [ "$((kimg_sz))" -gt "$((kpart_sz))" ]; then
+			rm -f "$ktmp"
+			v "kernel-slot image ($kimg_sz bytes) exceeds kernel partition ($kpart_sz bytes); flash untouched"
+			return 1
 		fi
 	fi
 
-	return 0
-}
-
-zte_sr1010_max_check_image() {
-	local img="$1"
-
-	if zte_is_sr1010_vendor_pkg "$img"; then
-		v "SR1010 Max uses the merged 122 MiB layout; dual-slot packages are permanently refused"
-		return 74
+	v "Flashing SR1010 Max kernel slot ($kdev)..."
+	if ! zte-fwslot flash-single "$kdev" "$ktmp"; then
+		rm -f "$ktmp"
+		v "failed to flash SR1010 Max kernel slot ($kdev)"
+		return 1
 	fi
+	rm -f "$ktmp"
+	sync
 
-	# Return 74 (non-forceable) when zwrt-uboot or the 0x780000 kernel offset is absent.
-	zte_sr1010_max_verify_env || return 74
-	zte_sr1010_max_verify_tar "$img"
-}
-
-zte_sr1010_max_do_upgrade() {
-	local img="$1"
-
-	zte_sr1010_max_verify_env || return 1
-	zte_sr1010_max_verify_tar "$img" || return 1
-
-	CI_KERNPART="kernel"
+	CI_KERNPART="none"
 	CI_UBIPART="ubi"
 	nand_do_upgrade "$img"
 }

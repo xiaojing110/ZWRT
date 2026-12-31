@@ -38,22 +38,40 @@ Options:
   --rollback                   Immediately roll back from NNP to previous legacy or V1 stack
   --to-v1                      Explicitly switch from legacy/V2 to V1 nnp.ko
   --bg-cutover                 (Internal) Detached background cutover worker
-  --dry-run-sim <workdir>      Run full offline simulated legacy + V1 cutover & auto-rollback self-test
+  --dry-run-sim [workdir]      Run full offline simulated legacy + V1 cutover & auto-rollback self-test
   --sim-fail-v2                (With --dry-run-sim) Inject V2 load failure to test auto-rollback
 EOF
 }
 
+require_arg() {
+	if [ "$2" -lt 2 ]; then
+		echo "[FAIL] Missing value for $1" >&2
+		usage >&2
+		exit 2
+	fi
+}
+
 while [ $# -gt 0 ]; do
 	case "$1" in
-		--chip) CHIP_OVERRIDE="$2"; shift 2 ;;
-		--backup-dir) BACKUP_DIR="$2"; shift 2 ;;
-		--deadman-sec) DEADMAN_SEC="$2"; shift 2 ;;
+		--chip) require_arg "$1" "$#"; CHIP_OVERRIDE="$2"; shift 2 ;;
+		--backup-dir) require_arg "$1" "$#"; BACKUP_DIR="$2"; shift 2 ;;
+		--deadman-sec) require_arg "$1" "$#"; DEADMAN_SEC="$2"; shift 2 ;;
 		--confirm) MODE="confirm"; shift ;;
 		--rollback) MODE="rollback"; shift ;;
 		--to-v1) MODE="to-v1"; shift ;;
 		--bg-cutover) MODE="bg-cutover"; shift ;;
-		--root-prefix) ROOT_PREFIX="$2"; shift 2 ;;
-		--dry-run-sim) MODE="dry-run-sim"; DRY_SIM_DIR="$2"; shift 2 ;;
+		--root-prefix) require_arg "$1" "$#"; ROOT_PREFIX="$2"; shift 2 ;;
+		--dry-run-sim)
+			MODE="dry-run-sim"
+			if [ $# -ge 2 ]; then
+				case "$2" in
+					-*) shift ;;
+					*) DRY_SIM_DIR="$2"; shift 2 ;;
+				esac
+			else
+				shift
+			fi
+			;;
 		--sim-fail-v2) SIM_INJECT_FAIL=1; shift ;;
 		-h|--help) usage; exit 0 ;;
 		*) echo "[FAIL] Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -113,10 +131,6 @@ detect_current_stack() {
 			fi
 			if grep -q "ACTIVE_KMOD=nnp.ko" "${ROOT_PREFIX}/tmp/mock_kmod_state"; then
 				echo "v1"
-				return 0
-			fi
-			if grep -q "ACTIVE_KMOD=nnp.ko" "${ROOT_PREFIX}/tmp/mock_kmod_state"; then
-				echo "v2"
 				return 0
 			fi
 		fi
@@ -380,6 +394,10 @@ do_backup_baseline() {
 	if [ -d "${ROOT_PREFIX}/lib/firmware/zte/${chip}" ]; then
 		cp -prf "${ROOT_PREFIX}/lib/firmware/zte/${chip}" "$bdir/fw/"
 	fi
+	if [ -d "${ROOT_PREFIX}/lib/firmware/nnp/${chip}" ]; then
+		mkdir -p "$bdir/fw/nnp"
+		cp -prf "${ROOT_PREFIX}/lib/firmware/nnp/${chip}" "$bdir/fw/nnp/"
+	fi
 
 	legacy_nppt="$(find_bound_pdev "${ROOT_PREFIX}/sys/bus/platform/drivers/zx279133-eth")"
 	printf 'chip=%s\nprev_stack=%s\nlegacy_nppt_pdev=%s\ntimestamp=%s\n' \
@@ -569,11 +587,55 @@ EOF
 	return 0
 }
 
+find_sim_fw_dir() {
+	d="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+	i=0
+	while [ "$i" -lt 8 ]; do
+		for rel in \
+			"package/firmware/zte/files/nnp/zx279133" \
+			"dist/v2-xlate-mc/zx279133" \
+			"npu-sdk/dist/v2-xlate-mc/zx279133"; do
+			if [ -f "$d/$rel/nnp.bin" ]; then
+				echo "$d/$rel"
+				return 0
+			fi
+		done
+		parent="$(dirname -- "$d")"
+		[ "$parent" = "$d" ] && break
+		d="$parent"
+		i=$((i + 1))
+	done
+	for cand in \
+		"$PWD/package/firmware/zte/files/nnp/zx279133" \
+		"$PWD/npu-sdk/dist/v2-xlate-mc/zx279133" \
+		"/lib/firmware/nnp/zx279133"; do
+		if [ -f "$cand/nnp.bin" ]; then
+			echo "$cand"
+			return 0
+		fi
+	done
+	return 1
+}
+
 run_dry_sim() {
 	sim="$DRY_SIM_DIR"
-	repo_root="$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)"
+	if [ -z "$sim" ]; then
+		sim="$(mktemp -d /tmp/zwrt-deploy-sim.XXXXXX)"
+		trap 'rm -rf "$sim"' EXIT INT TERM
+	else
+		case "$sim" in
+			"/"|"."|"..")
+				echo "[FAIL] Refusing unsafe --dry-run-sim directory: '$sim'" >&2
+				return 1
+				;;
+		esac
+		rm -rf "$sim"
+	fi
+	fw_src_dir="$(find_sim_fw_dir)" || {
+		echo "[FAIL] Cannot locate zx279133/nnp.bin for dry-run simulation" >&2
+		return 1
+	}
 	host_ctl="/tmp/zwrt-v2-w2-c11/nnp-ctl"
-	rm -rf "$sim"
 	mkdir -p "$sim/proc/device-tree" "$sim/lib/modules/mock" "$sim/usr/sbin" \
 		"$sim/lib/firmware/zte/zx279133" "$sim/lib/firmware/nnp/zx279133" \
 		"$sim/sys/bus/platform/drivers/zx279133-eth" "$sim/etc/config" "$sim/root" "$sim/tmp"
@@ -601,8 +663,11 @@ EOF
 	if [ -x "$host_ctl" ]; then
 		cp -pf "$host_ctl" "$sim/usr/sbin/nnp-ctl"
 	fi
-	cp -pf "$repo_root/npu-sdk/dist/v2-xlate-mc/zx279133/nnp.bin" "$sim/lib/firmware/nnp/zx279133/nnp.bin"
-	cp -pf "$repo_root/npu-sdk/dist/v2-xlate-mc/zx279133/SHA256SUMS" "$sim/lib/firmware/zte/zx279133/SHA256SUMS"
+	cp -pf "$fw_src_dir/nnp.bin" "$sim/lib/firmware/nnp/zx279133/nnp.bin"
+	if [ -f "$fw_src_dir/SHA256SUMS" ]; then
+		cp -pf "$fw_src_dir/SHA256SUMS" "$sim/lib/firmware/zte/zx279133/SHA256SUMS"
+		cp -pf "$fw_src_dir/SHA256SUMS" "$sim/lib/firmware/nnp/zx279133/SHA256SUMS"
+	fi
 
 	# 1. Cold-boot legacy (`npu.ko`) -> V2 cutover + failure auto-rollback back to legacy!
 	printf 'ACTIVE_KMOD=npu.ko\n' > "$sim/tmp/mock_kmod_state"

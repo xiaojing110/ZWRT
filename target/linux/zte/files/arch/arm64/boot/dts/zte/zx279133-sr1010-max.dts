@@ -16,23 +16,16 @@
 			/delete-node/ partition@5800000;
 
 			/*
-			 * Reclaimed 122 MiB contiguous span (0x00600000..0x08000000)
-			 * aligned with zwrt-uboot `zwrt-sr1010-1m`:
-			 *  - stage2 (1.5 MiB @ 0x00600000, read-only): stage-2 boot
-			 *    chain protected from mtd/sysupgrade writes
-			 *  - kernel (14.5 MiB @ 0x00780000): raw FIT kernel image
-			 *  - ubi    (106 MiB  @ 0x01600000): shared dynamic
+			 * Reclaimed 122 MiB contiguous span (0x00600000..0x08000000):
+			 *  - kernel (16 MiB  @ 0x00600000): SR1010 boot slot
+			 *    (stage-2 + encrypted FIT + 512B version header, H_FS_SIZE=0)
+			 *    required for cold-boot Stage-1 header/CRC verification
+			 *  - ubi    (106 MiB @ 0x01600000): shared dynamic
 			 *    ubi0:rootfs (SquashFS) + ubi0:rootfs_data (UBIFS)
 			 */
 			partition@600000 {
-				label = "stage2";
-				reg = <0x00600000 0x00180000>;
-				read-only;
-			};
-
-			partition@780000 {
 				label = "kernel";
-				reg = <0x00780000 0x00e80000>;
+				reg = <0x00600000 0x01000000>;
 			};
 
 			partition@1600000 {
