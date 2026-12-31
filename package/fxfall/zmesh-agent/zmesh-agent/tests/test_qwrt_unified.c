@@ -361,6 +361,8 @@ static void test_t3_af_unix_hostapd_fastpath(void)
 	(void)zmesh_parse_mac("06:03:7f:33:44:99", roam.dst_bssid);
 	roam.dst_channel = 36U;
 	roam.disassoc_timer = 80U;
+	roam.cand_count = 1U;
+	strcpy(roam.cand_nr_hex[0], "06037f3344998658000073240e0301c8");
 	(void)snprintf(roam.ifname, sizeof(roam.ifname), "ath0");
 	assert(ops->send_btm(&roam, log_buf, sizeof(log_buf)) == ZMESH_OK);
 	assert(strstr(log_buf, "AF_UNIX hostapd") != NULL);
@@ -368,6 +370,8 @@ static void test_t3_af_unix_hostapd_fastpath(void)
 	(void)waitpid(pid, NULL, 0);
 	assert(strstr(read_rel("/tmp/unix_rx.log"), "RELOAD\nSTATUS\n") != NULL);
 	assert(strstr(read_rel("/tmp/unix_rx.log"), "BSS_TM_REQ aa:bb:cc:00:11:22") != NULL);
+	assert(strstr(read_rel("/tmp/unix_rx.log"),
+		      " neighbor=06:03:7f:33:44:99,0x00005886,115,36,14,0301c8\n") != NULL);
 
 	printf("[PASS] UT3: FG-QMESH-11 zero-fork AF_UNIX SOCK_DGRAM hostapd RELOAD & BSS_TM_REQ verified\n");
 }

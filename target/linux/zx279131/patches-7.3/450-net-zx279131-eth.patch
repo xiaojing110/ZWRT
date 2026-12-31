@@ -287,7 +287,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 + * ports.  CPU-bound, broadcast, multicast, and unknown-unicast frames are
 + * steered to the CPU by the switch's packet-deal configuration instead of
 + * the per-port egress mask.  With offload disabled, restore the driver's
-+ * stock CPU-only egress masks and all-port learning mask.
++ * default CPU-only egress masks and all-port learning mask.
 + */
 +static void zx_sw_set_egress(struct zx_eth *g, u32 port_mask)
 +{
@@ -588,7 +588,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	phy &= 0x1f;
 +	reg &= 0x1f;
 +
-+	/* Replicate the stock MDIO controller programming sequence. */
++	/* Standard MDIO controller register programming sequence. */
 +	writel(0, g->mdio + 0x14);
 +	writel(0, g->mdio + 0x10);
 +	if (is_write)
@@ -679,7 +679,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +
 +	if (!cfg) {
 +		cfg = 0x706202;
-+		/* stock sets w5 = 0x2000 for this default */
++		/* Default descriptor configuration sets w5 = 0x2000. */
 +	}
 +
 +	g->smac_cfg[port] = cfg;
@@ -1631,8 +1631,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +#define ZX_PP_CLA_HASH_MAX		0x407
 +
 +/*
-+ * The CLA internal hash table is not a flat 1024-entry SRAM.  The vendor
-+ * cla_set_hash_table() maps a virtual slot 0..0x3ff into one of eight
++ * The CLA internal hash table is not a flat 1024-entry SRAM.  Hardware
++ * addressing maps a virtual slot 0..0x3ff into one of eight
 + * physical sub-tables per bank (opcodes 2..5/0x14..0x17 for bank 0 and
 + * 0xa..0xd/0x18..0x1b for bank 1), plus a shared special-table window
 + * (opcode 0x12, slots 0..7 on bank 0 and 8..15 on bank 1).
@@ -2115,7 +2115,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +
 +/*
 + * Pack an exact-match IPv4 TCP/UDP rule into the 43-byte local form expected
-+ * by the stock cla_set_ipv4_hash_table() repacker.  The hardware slot stores
++ * by the CLA IPv4 hash-table bit repacker.  The hardware slot stores
 + * that local form byte-reversed with a 2-bit shift (42 bytes plus the
 + * trailing byte derived from local[0]).
 + *
@@ -2183,7 +2183,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	zx_pp_acl_set_bits8(local, 0xbe, sport, 16);
 +	zx_pp_acl_set_bits8(local, 0xce, dport, 16);
 +
-+	/* cla_set_ipv4_hash_table(): dest[i] = (L[41-i]>>2) | (L[42-i]<<6). */
++	/* Repack 43-byte bitfield: dest[i] = (L[41-i]>>2) | (L[42-i]<<6). */
 +	for (i = 0; i < 42; i++)
 +		hw[i] = ((local[41 - i] >> 2) |
 +			 ((local[42 - i] & 3) << 6)) & 0xff;
@@ -2298,7 +2298,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	int i, a;
 +
 +	memcpy(buf, key, 0x48);
-+	/* clear bits 24..26 of qword 7, matching stock key normalization */
++	/* Clear bits 24..26 of qword 7 for CLA hash-key normalization. */
 +	buf[0x3b] &= ~0x7u;
 +
 +	for (i = 0; i < 23; i++) {
@@ -2331,7 +2331,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +}
 +
 +/*
-+ * Stock zx_pp_offload_block_cb() uses two software selector tables for
++ * TC block offload uses two software selector tables for
 + * ordinary (non-VLAN/PPPoE) flows.  All such flows share tag entry 0 and
 + * selector entry 1; the selector entry points at OPC action slots 1..8
 + * and is referenced by the low 10 bits of CLA d[1].
@@ -2752,7 +2752,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	f->ipv6 = 0;
 +	f->eth_match = 1;
 +	/*
-+	 * Stock qdisc path (stock_flag=1): plain IPv4 uses the per-ingress-port
++	 * TC qdisc ingress path: plain IPv4 uses the per-ingress-port
 +	 * selector rule = (in_port + 1) * 4 + 2, VLAN count 0.
 +	 */
 +	f->rule = ((u32)(priv->in_port + 1) << 2) + 2;

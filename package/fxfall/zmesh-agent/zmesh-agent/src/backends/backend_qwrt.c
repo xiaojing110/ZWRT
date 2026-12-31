@@ -3206,9 +3206,16 @@ static size_t qwrt_decode_nr_token(const char *hx, char *out, size_t out_sz)
 {
 	char b0[3], b1[3], b2[3], b3[3], oc_s[3], ch_s[3], ph_s[3];
 	uint32_t info_le;
+	size_t len;
 	int n;
 
-	if (!hx || strlen(hx) < 26U || !out || out_sz < 48U)
+	if (!hx || !out || !out_sz)
+		return 0U;
+	/* 13-byte NR body, optionally followed by Candidate Preference (03 01 xx). */
+	len = strnlen(hx, 33U);
+	if ((len != 26U && len != 32U) ||
+	    strspn(hx, "0123456789abcdefABCDEF") != len ||
+	    (len == 32U && memcmp(hx + 26U, "0301", 4U) != 0))
 		return 0U;
 	b0[0] = hx[12]; b0[1] = hx[13]; b0[2] = '\0';
 	b1[0] = hx[14]; b1[1] = hx[15]; b1[2] = '\0';
@@ -3222,30 +3229,45 @@ static size_t qwrt_decode_nr_token(const char *hx, char *out, size_t out_sz)
 		  ((uint32_t)strtoul(b2, NULL, 16) << 16) |
 		  ((uint32_t)strtoul(b3, NULL, 16) << 24);
 	n = snprintf(out, out_sz,
-		     "neighbor=%c%c:%c%c:%c%c:%c%c:%c%c:%c%c,0x%08x,%lu,%lu,%lu",
+		     "neighbor=%c%c:%c%c:%c%c:%c%c:%c%c:%c%c,0x%08x,%lu,%lu,%lu%s%.6s",
 		     hx[0], hx[1], hx[2], hx[3], hx[4], hx[5],
 		     hx[6], hx[7], hx[8], hx[9], hx[10], hx[11],
 		     (unsigned)info_le,
 		     strtoul(oc_s, NULL, 16),
 		     strtoul(ch_s, NULL, 16),
-		     strtoul(ph_s, NULL, 16));
+		     strtoul(ph_s, NULL, 16), len == 32U ? "," : "", hx + 26U);
 	return (n > 0 && (size_t)n < out_sz) ? (size_t)n : 0U;
+}
+
+/* The dispatcher also copies the log on failure. Do not return stale text. */
+static zmesh_err_t qwrt_btm_error(char *log_buf, size_t log_sz,
+				  zmesh_err_t rc, const char *reason)
+{
+	if (log_buf && log_sz > 0U)
+		(void)snprintf(log_buf, log_sz, "qwrt: %s", reason);
+	return rc;
 }
 
 static zmesh_err_t qwrt_send_btm(const struct zmesh_roam_req_ir *req,
 				 char *log_buf, size_t log_sz)
 {
 	char sta_s[18], dst_s[18], ifn[16], ctrl_abs[256];
-	char nbr_tok[3][64];
-	uint8_t nbr_cnt = 0U, ci;
+	char nbr_tok[ZMESH_MAX_BTM_CANDS][64];
+	uint8_t nbr_cnt, ci;
 	zmesh_dialect_t dialect;
 	uint8_t ch, op_class;
 	uint16_t timer_tu;
 	bool is_soft;
 	int ec = 0;
 
-	if (!req || zmesh_mac_is_zero(req->sta_mac))
-		return ZMESH_ERR_INVAL;
+	if (!req || zmesh_mac_is_zero(req->sta_mac) || req->cand_count > ZMESH_MAX_BTM_CANDS)
+		return qwrt_btm_error(log_buf, log_sz, ZMESH_ERR_INVAL, "invalid BTM request");
+
+	nbr_cnt = req->cand_count;
+	for (ci = 0U; ci < nbr_cnt; ++ci) {
+		if (!qwrt_decode_nr_token(req->cand_nr_hex[ci], nbr_tok[ci], sizeof(nbr_tok[ci])))
+			return qwrt_btm_error(log_buf, log_sz, ZMESH_ERR_INVAL, "invalid BTM candidate");
+	}
 
 	is_soft = ((req->steer_flags & ZMESH_STEER_F_SOFT) != 0U) &&
 		  ((req->steer_flags & ZMESH_STEER_F_HARD) == 0U);
@@ -3261,11 +3283,6 @@ static zmesh_err_t qwrt_send_btm(const struct zmesh_roam_req_ir *req,
 		   zmesh_channel_to_opclass_20m(ch, (ch <= 14U) ? 0U : 1U);
 	timer_tu = is_soft ? 0U : (req->disassoc_timer ? req->disassoc_timer : 100U);
 
-	for (ci = 0U; ci < req->cand_count && ci < ZMESH_MAX_BTM_CANDS; ++ci) {
-		if (qwrt_decode_nr_token(req->cand_nr_hex[ci], nbr_tok[nbr_cnt],
-					 sizeof(nbr_tok[0])) > 0U)
-			nbr_cnt++;
-	}
 	if (nbr_cnt == 0U && !zmesh_mac_is_zero(req->dst_bssid)) {
 		(void)snprintf(nbr_tok[0], sizeof(nbr_tok[0]),
 			       "neighbor=%s,0x1f,%u,%u,9",
@@ -3303,12 +3320,15 @@ static zmesh_err_t qwrt_send_btm(const struct zmesh_roam_req_ir *req,
 		int sn = snprintf(sock_cmd, sizeof(sock_cmd),
 				  "BSS_TM_REQ %s disassoc_imminent=%u abridged=1 pref=1 disassoc_timer=%u",
 				  sta_s, is_soft ? 0U : 1U, (unsigned)timer_tu);
-		spos = (sn > 0 && (size_t)sn < sizeof(sock_cmd)) ? (size_t)sn : 0U;
+		if (sn <= 0 || (size_t)sn >= sizeof(sock_cmd))
+			return qwrt_btm_error(log_buf, log_sz, ZMESH_ERR_NOSPC, "BTM command too long");
+		spos = (size_t)sn;
 		for (ci = 0U; ci < nbr_cnt; ++ci) {
 			sn = snprintf(sock_cmd + spos, sizeof(sock_cmd) - spos,
 				      " %s", nbr_tok[ci]);
-			if (sn > 0 && spos + (size_t)sn < sizeof(sock_cmd))
-				spos += (size_t)sn;
+			if (sn <= 0 || (size_t)sn >= sizeof(sock_cmd) - spos)
+				return qwrt_btm_error(log_buf, log_sz, ZMESH_ERR_NOSPC, "BTM command too long");
+			spos += (size_t)sn;
 		}
 		if (hapd_unix_request(ctrl_abs, ifn, sock_cmd,
 				      g_qwrt.stdout_scratch, sizeof(g_qwrt.stdout_scratch)) &&
@@ -3379,7 +3399,7 @@ static zmesh_err_t qwrt_send_btm(const struct zmesh_roam_req_ir *req,
 			return ZMESH_OK;
 		}
 	}
-	return ZMESH_ERR_UNSUPPORTED;
+	return qwrt_btm_error(log_buf, log_sz, ZMESH_ERR_UNSUPPORTED, "BTM send failed or unavailable");
 }
 
 static zmesh_err_t qwrt_assoc_ctrl(const uint8_t sta_mac[6], const char *ifname,

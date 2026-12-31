@@ -2890,8 +2890,15 @@ function neighbor_report(a) {
 	/* The 20 MHz operating class is enough for the client to find the primary channel */
 	const cls = (a.band == '6g') ? 131 : ((ch <= 13) ? 81 : ((ch == 14) ? 82 :
 		((ch <= 48) ? 115 : ((ch <= 64) ? 118 : ((ch <= 144) ? 121 : 125)))));
-	return sprintf('%s%s%02x%02x%02x', replace(a.bssid, /:/g, ''),
-		(a.band == '5g') ? '06082600' : '06082200', cls, ch, 14);
+	/* BSSID Information (LE32): unknown reachability, security, RM and HE.
+	 * HT applies to 2.4/5 GHz and VHT only to 5 GHz. */
+	let info = 0x02 | 0x04 | (1 << 7) | (1 << 14);
+	if (a.band == '2g' || a.band == '5g')
+		info |= 1 << 11;
+	if (a.band == '5g')
+		info |= 1 << 12;
+	return sprintf('%s%02x%02x0000%02x%02x%02x', replace(a.bssid, /:/g, ''),
+		info & 0xff, info >> 8, cls, ch, 14);
 }
 
 /* Where the client is now: { obj } on this unit, { node } on another one */

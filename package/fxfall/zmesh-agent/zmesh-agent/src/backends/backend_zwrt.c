@@ -2912,9 +2912,11 @@ static zmesh_err_t zwrt_send_btm(const struct zmesh_roam_req_ir *req,
 	unsigned tmr;
 	size_t npos = 0U;
 	uint8_t ci, added = 0U;
+	int n, rc;
 
-	if (!req)
-		return ZMESH_ERR_INVAL;
+	if (!req || zmesh_mac_is_zero(req->sta_mac) || req->cand_count > ZMESH_MAX_BTM_CANDS ||
+	    !memchr(req->ifname, '\0', sizeof(req->ifname)))
+		goto invalid;
 	is_soft = ((req->steer_flags & ZMESH_STEER_F_SOFT) != 0U) &&
 		  ((req->steer_flags & ZMESH_STEER_F_HARD) == 0U);
 	tmr = is_soft ? 0U : (unsigned)(req->disassoc_timer ? req->disassoc_timer : 100U);
@@ -2924,55 +2926,76 @@ static zmesh_err_t zwrt_send_btm(const struct zmesh_roam_req_ir *req,
 		       sta_ap(req->ifname, req->sta_mac));
 
 	nbrs[0] = '\0';
-	for (ci = 0U; ci < req->cand_count && ci < ZMESH_MAX_BTM_CANDS; ++ci) {
-		if (strlen(req->cand_nr_hex[ci]) >= 26U) {
-			int w = snprintf(nbrs + npos, sizeof(nbrs) - npos,
-					 "%s\"%.32s\"", added ? "," : "",
-					 req->cand_nr_hex[ci]);
-			if (w > 0 && npos + (size_t)w < sizeof(nbrs)) {
-				npos += (size_t)w;
-				added++;
-			}
-		}
+	for (ci = 0U; ci < req->cand_count; ++ci) {
+		const char *hx = req->cand_nr_hex[ci];
+		size_t len = strnlen(hx, sizeof(req->cand_nr_hex[ci]));
+
+		/* A 13-byte report, optionally followed by Candidate Preference (03 01 xx). */
+		if ((len != 26U && len != 32U) ||
+		    strspn(hx, "0123456789abcdefABCDEF") != len ||
+		    (len == 32U && memcmp(hx + 26U, "0301", 4U) != 0))
+			goto invalid;
+		n = snprintf(nbrs + npos, sizeof(nbrs) - npos, "%s\"%s\"", added ? "," : "", hx);
+		if (n <= 0 || (size_t)n >= sizeof(nbrs) - npos)
+			goto no_space;
+		npos += (size_t)n;
+		added++;
 	}
 	/* Only the primary channel is known here: as a 20 MHz BSS */
 	if (added == 0U && req->dst_channel != 0U &&
 	    zmesh_is_verified_unicast_bssid(req->dst_bssid)) {
 		char one_hex[34];
 		uint8_t ch = req->dst_channel;
-		(void)zmesh_build_11k_nr_body(req->dst_bssid, (ch <= 14U) ? 0U : 1U,
-					      ch, 20U, true, false, true, 0xFFU,
-					      NULL, 0U, one_hex, sizeof(one_hex));
-		if (one_hex[0]) {
-			(void)snprintf(nbrs, sizeof(nbrs), "\"%s\"", one_hex);
-			added = 1U;
-		}
+		if (zmesh_build_11k_nr_body(req->dst_bssid, (ch <= 14U) ? 0U : 1U,
+					    ch, 20U, true, false, true, 0xFFU,
+					    NULL, 0U, one_hex, sizeof(one_hex)) != 16U)
+			goto invalid;
+		n = snprintf(nbrs, sizeof(nbrs), "\"%s\"", one_hex);
+		if (n <= 0 || (size_t)n >= sizeof(nbrs))
+			goto no_space;
+		added = 1U;
 	}
 
 	if (added > 0U) {
-		(void)snprintf(payload, sizeof(payload),
-			       "{\"addr\":\"%s\",\"neighbors\":[%s],"
-			       "\"disassociation_imminent\":%s,"
-			       "\"disassociation_timer\":%u,\"abridged\":true}",
-			       sta_s, nbrs, is_soft ? "false" : "true", tmr);
+		n = snprintf(payload, sizeof(payload),
+			     "{\"addr\":\"%s\",\"neighbors\":[%s],"
+			     "\"disassociation_imminent\":%s,"
+			     "\"disassociation_timer\":%u,\"abridged\":true}",
+			     sta_s, nbrs, is_soft ? "false" : "true", tmr);
 	} else {
-		(void)snprintf(payload, sizeof(payload),
-			       "{\"addr\":\"%s\",\"disassociation_imminent\":%s,"
-			       "\"disassociation_timer\":%u,\"abridged\":true}",
-			       sta_s, is_soft ? "false" : "true", tmr);
+		n = snprintf(payload, sizeof(payload),
+			     "{\"addr\":\"%s\",\"disassociation_imminent\":%s,"
+			     "\"disassociation_timer\":%u,\"abridged\":true}",
+			     sta_s, is_soft ? "false" : "true", tmr);
 	}
+	if (n <= 0 || (size_t)n >= sizeof(payload))
+		goto no_space;
 	av[0] = "ubus";
 	av[1] = "call";
 	av[2] = obj;
 	av[3] = "bss_transition_request";
 	av[4] = payload;
 	av[5] = NULL;
-	(void)run_exec_sync(av);
+	rc = run_exec_sync(av);
+	if (rc != 0) {
+		if (log_buf && log_sz > 0U)
+			(void)snprintf(log_buf, log_sz, "zwrt: ubus BTM failed rc=%d", rc);
+		return ZMESH_ERR_IO;
+	}
 	if (log_buf && log_sz > 0U)
 		(void)snprintf(log_buf, log_sz, "zwrt: %s-btm %s -> %s ch=%u cands=%u",
 			       is_soft ? "soft" : "hard", sta_s, dst_s,
 			       (unsigned)req->dst_channel, (unsigned)added);
 	return ZMESH_OK;
+
+invalid:
+	if (log_buf && log_sz > 0U)
+		(void)snprintf(log_buf, log_sz, "zwrt: invalid BTM request");
+	return ZMESH_ERR_INVAL;
+no_space:
+	if (log_buf && log_sz > 0U)
+		(void)snprintf(log_buf, log_sz, "zwrt: BTM request too long");
+	return ZMESH_ERR_NOSPC;
 }
 
 static void zwrt_flush_one_if(const char *ifn, const char *sta_s)

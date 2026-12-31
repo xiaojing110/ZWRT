@@ -339,7 +339,7 @@ static void *mock_ubus_thread(void *arg)
 			srv->hostapd_cli_calls++;
 			snprintf(srv->last_cli_json, sizeof(srv->last_cli_json), "%s", body);
 			snprintf(resp, sizeof(resp),
-				 "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[0,{\"code\":0}]}");
+				 "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[0,{\"code\":0,\"stdout\":\"OK\\n\"}]}");
 		} else {
 			snprintf(resp, sizeof(resp),
 				 "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[0,{}]}");
@@ -563,6 +563,13 @@ int main(void)
 	memcpy(act.target_bssid, dst_bssid, 6U);
 	act.disassoc_timer = 120U;
 	hapi.now_ms = zmesh_mono_ms();
+	/* Don't silently trim malformed subelements or substitute target_bssid. */
+	act.cand_count = 1U;
+	strcpy(act.cand_nr_hex[0], "68db54bb55668658000073240e0302ff");
+	assert(zmeshd_ir_exec_action(&ir, &hapi, &nd, &act) == ZMESH_ERR_INVAL);
+	act.cand_nr_hex[0][31] = '\0';
+	assert(zmeshd_ir_exec_action(&ir, &hapi, &nd, &act) == ZMESH_ERR_INVAL);
+	act.cand_count = 0U;
 	assert(zmeshd_ir_exec_action(&ir, &hapi, &nd, &act) == ZMESH_OK);
 	for (tick = 0U; tick < 100U; ++tick) {
 		unsigned cli_cnt;
@@ -581,6 +588,9 @@ int main(void)
 	assert(srv.hostapd_cli_calls == 1U);
 	assert(strstr(srv.last_cli_json, "\"/usr/sbin/hostapd_cli\"") != NULL);
 	assert(strstr(srv.last_cli_json, "\"bss_tm_req\"") != NULL);
+	/* No explicit candidates: the one generated for ubus must survive fallback. */
+	assert(strstr(srv.last_cli_json, "\"neighbor=68:db:54:bb:55:66,"));
+	assert(strstr(srv.last_cli_json, ",115,36,14,0301ff\""));
 	pthread_mutex_unlock(&srv.lock);
 	assert(strcmp(nd.tx_status, "steered") == 0);
 	printf("[PASS] Stage Z3 CP-Z3-05: -32002 Token Renewal + -32000 hostapd_cli BTM Fallback\n");

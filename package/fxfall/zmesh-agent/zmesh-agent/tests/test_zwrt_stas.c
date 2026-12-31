@@ -148,6 +148,7 @@ static const char g_fake_ubus[] =
 	"#!/bin/sh\n"
 	"echo \"ubus $*\" >> $ZT/log\n"
 	"case \"$*\" in\n"
+	"\"call hostapd.\"*\" bss_transition_request \"*) [ ! -e $ZT/btm_fail ] || exit 7 ;;\n"
 	"*\"call network.wireless status\") cat $ZT/status ;;\n"
 	"*get_status) cat $ZT/hapd ;;\n"
 	"*get_clients) echo x >> $ZT/client_calls\n"
@@ -264,6 +265,59 @@ static size_t zlines(const char *rel)
 		fclose(fp);
 	(void)unlink(p);
 	return n;
+}
+
+static __attribute__((noinline)) void check_btm(void)
+{
+	static struct zmesh_agent_ctx ag;
+	struct zmesh_roam_req_ir req = {
+		.sta_mac = { 2, 0, 0, 0, 0, 1 }, .ifname = "phy0.0-ap0",
+		.dst_bssid = { 2, 0, 0, 0, 0, 2 }, .dst_channel = 36U,
+		.steer_flags = ZMESH_STEER_F_SOFT, .cand_count = 3U,
+		.cand_nr_hex = { "0200000000028658000073240e0301FF",
+				 "0200000000038648000051060e",
+				 "0200000000048e5c0000732c0e030100" }
+	};
+	char path[192], log[128], cmd[384];
+
+	zmesh_agent_init(&ag, "br-lan", g_zt);
+	assert(zmesh_agent_register_backend(&ag, zmesh_agent_backend_zwrt_ops()) == ZMESH_OK);
+	ag.radio_count = 1U;
+	(void)snprintf(path, sizeof(path), "%s/log", g_zt);
+	(void)zlines("log");
+	assert(zmesh_agent_dispatch_btm(&ag, &req, log, sizeof(log)) == ZMESH_OK);
+	assert(ag.btms_dispatched == 1U && read_small_file(path, cmd, sizeof(cmd)));
+	assert(strstr(cmd, "ubus call hostapd.phy0.0-ap0 bss_transition_request "));
+	assert(strstr(cmd, "\"neighbors\":[\"0200000000028658000073240e0301FF\","
+			   "\"0200000000038648000051060e\",\"0200000000048e5c0000732c0e030100\"]"));
+	assert(strstr(cmd, "\"disassociation_imminent\":false") && zlines("log") == 1U);
+
+	zput("btm_fail", "");
+	assert(zmesh_agent_dispatch_btm(&ag, &req, log, sizeof(log)) == ZMESH_ERR_IO);
+	assert(ag.btms_dispatched == 1U && strstr(ag.last_log, "ubus") && strstr(ag.last_log, "rc=7"));
+	assert(zlines("log") == 1U);
+	(void)zlines("btm_fail");
+
+	/* A bad list must not become a partial request or a target-only fallback. */
+	req.cand_count = ZMESH_MAX_BTM_CANDS + 1U;
+	assert(zmesh_agent_dispatch_btm(&ag, &req, log, sizeof(log)) == ZMESH_ERR_INVAL);
+	req.cand_count = 3U;
+	req.cand_nr_hex[2][27] = '4';
+	assert(zmesh_agent_dispatch_btm(&ag, &req, log, sizeof(log)) == ZMESH_ERR_INVAL);
+	req.cand_nr_hex[2][27] = '3';
+	req.cand_nr_hex[2][31] = '"';
+	assert(zmesh_agent_dispatch_btm(&ag, &req, log, sizeof(log)) == ZMESH_ERR_INVAL);
+	req.cand_nr_hex[2][31] = '\0';
+	assert(zmesh_agent_dispatch_btm(&ag, &req, log, sizeof(log)) == ZMESH_ERR_INVAL);
+	memset(req.cand_nr_hex[2], '0', sizeof(req.cand_nr_hex[2]));
+	assert(zmesh_agent_dispatch_btm(&ag, &req, log, sizeof(log)) == ZMESH_ERR_INVAL);
+	assert(ag.btms_dispatched == 1U && zlines("log") == 0U);
+
+	req.cand_count = 0U;
+	assert(zmesh_agent_dispatch_btm(&ag, &req, log, sizeof(log)) == ZMESH_OK);
+	assert(ag.btms_dispatched == 2U && read_small_file(path, cmd, sizeof(cmd)));
+	assert(strstr(cmd, "\"neighbors\":[\"020000000002") && strstr(cmd, "73240e0301ff\"]"));
+	assert(zlines("log") == 1U);
 }
 
 /* The reload runs detached. A second one would come at the same time */
@@ -1470,6 +1524,7 @@ static void check_fakes(const char *dir)
 	g_root_commands = true;
 	check_live();
 	check_client_caps();
+	check_btm();
 	if (system("uci -q show wireless >/dev/null") == 0) {
 		check_settings();
 		check_acl();

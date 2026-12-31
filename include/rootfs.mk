@@ -85,12 +85,10 @@ define prepare_rootfs
 			$(STAGING_DIR_HOST)/bin/gzip -dc "$$apk_db/scripts.tar.gz" > "$$apk_db/scripts.source.tar" || exit 1; \
 			apk_scripts=$$($(STAGING_DIR_HOST)/bin/tar -tf "$$apk_db/scripts.source.tar") || exit 1; \
 			has_apk_postinst=0; \
-			case "$$apk_scripts" in \
-				*.post-install*) \
-					has_apk_postinst=1; \
-					$(STAGING_DIR_HOST)/bin/tar -C "$$apk_db" -xf "$$apk_db/scripts.source.tar" --wildcards "*.post-install" || exit 1; \
-					;; \
-			esac; \
+			if printf '%s\n' "$$apk_scripts" | grep -q '\.post-install$$'; then \
+				has_apk_postinst=1; \
+				$(STAGING_DIR_HOST)/bin/tar -C "$$apk_db" -xf "$$apk_db/scripts.source.tar" --wildcards "*.post-install" || exit 1; \
+			fi; \
 		else \
 			IPKG_POSTINST_PATH=./usr/lib/opkg/info/*.postinst; \
 		fi; \

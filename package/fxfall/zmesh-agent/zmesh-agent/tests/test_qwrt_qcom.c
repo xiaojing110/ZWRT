@@ -718,6 +718,58 @@ static void test_btm_acl_ecm_flush_and_4addr_bsta(void)
 	cmds = read_rel_static("/tmp/cmd.log");
 	assert(strstr(cmds, "bss_tm_req aa:bb:cc:11:22:01 neighbor=06:03:7f:99:88:77,0x1f,125,149,9") != NULL);
 
+	/* A bare NR between two preferences must not gain a trailing comma. */
+	roam.cand_count = 3U;
+	strcpy(roam.cand_nr_hex[0], "06037f998877865800007c950e0301ff");
+	strcpy(roam.cand_nr_hex[1], "06037f9988788648000051060e");
+	strcpy(roam.cand_nr_hex[2], "06037f9988798e5c000073240e030100");
+	assert(ops->send_btm(&roam, log_buf, sizeof(log_buf)) == ZMESH_OK);
+	cmds = read_rel_static("/tmp/cmd.log");
+	assert(strstr(cmds, "bss_tm_req aa:bb:cc:11:22:01"
+			    " neighbor=06:03:7f:99:88:77,0x00005886,124,149,14,0301ff"
+			    " neighbor=06:03:7f:99:88:78,0x00004886,81,6,14"
+			    " neighbor=06:03:7f:99:88:79,0x00005c8e,115,36,14,030100"
+			    " disassoc_imminent=1") != NULL);
+
+	/* Do not silently steer to a partial list or to dst_bssid on bad input. */
+	{
+		static const char *const bad[] = {
+			"06037f9988788648000051060",
+			"06037f9988788648000051060x",
+			"06037f9988788648000051060e0301",
+			"06037f9988788648000051060e0401ff",
+			"06037f9988788648000051060e0302ff",
+			"06037f9988788648000051060e0301zz",
+			"06037f9988788648000051060e0301ff0"
+		};
+		size_t i;
+
+		clear_cmd_log();
+		roam.cand_count = ZMESH_MAX_BTM_CANDS + 1U;
+		assert(ops->send_btm(&roam, log_buf, sizeof(log_buf)) == ZMESH_ERR_INVAL);
+		assert(strcmp(log_buf, "qwrt: invalid BTM request") == 0);
+		assert(ops->send_btm(NULL, NULL, 0U) == ZMESH_ERR_INVAL);
+		roam.cand_count = 2U;
+		for (i = 0U; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+			strcpy(roam.cand_nr_hex[1], bad[i]);
+			strcpy(log_buf, "stale BTM log");
+			assert(ops->send_btm(&roam, log_buf, sizeof(log_buf)) == ZMESH_ERR_INVAL);
+			assert(strcmp(log_buf, "qwrt: invalid BTM candidate") == 0);
+		}
+		roam.cand_count = 1U;
+		memset(roam.cand_nr_hex[0], 'a', sizeof(roam.cand_nr_hex[0]));
+		strcpy(log_buf, "stale BTM log");
+		assert(ops->send_btm(&roam, log_buf, sizeof(log_buf)) == ZMESH_ERR_INVAL);
+		assert(strcmp(log_buf, "qwrt: invalid BTM candidate") == 0);
+		strcpy(log_buf, "xy");
+		assert(ops->send_btm(&roam, log_buf, 0U) == ZMESH_ERR_INVAL);
+		assert(strcmp(log_buf, "xy") == 0);
+		assert(ops->send_btm(&roam, log_buf, 1U) == ZMESH_ERR_INVAL);
+		assert(log_buf[0] == '\0' && log_buf[1] == 'y');
+		assert(read_rel_static("/tmp/cmd.log")[0] == '\0');
+		roam.cand_count = 0U;
+	}
+
 	/* 2. Fallback BTM via QSDK wifitool sendbstmreq_target when hostapd_cli is absent */
 	(void)snprintf(cli_path, sizeof(cli_path), "%s/usr/sbin/hostapd_cli", g_root);
 	assert(chmod(cli_path, 0644) == 0);
@@ -725,6 +777,18 @@ static void test_btm_acl_ecm_flush_and_4addr_bsta(void)
 	assert(chmod(cli_path, 0755) == 0);
 	cmds = read_rel_static("/tmp/cmd.log");
 	assert(strstr(cmds, "wifitool ath0 sendbstmreq_target aa:bb:cc:11:22:01") != NULL);
+
+	/* A hostapd_cli FAIL with exit 0 and no wifitool must replace the previous success. */
+	clear_cmd_log();
+	write_rel("/tmp/force_hostapd_fail", "1\n", 0644);
+	(void)snprintf(cli_path, sizeof(cli_path), "%s/usr/sbin/wifitool", g_root);
+	assert(chmod(cli_path, 0644) == 0);
+	assert(ops->send_btm(&roam, log_buf, sizeof(log_buf)) == ZMESH_ERR_UNSUPPORTED);
+	assert(strcmp(log_buf, "qwrt: BTM send failed or unavailable") == 0);
+	assert(strstr(read_rel_static("/tmp/cmd.log"), "bss_tm_req") != NULL);
+	assert(chmod(cli_path, 0755) == 0);
+	(void)snprintf(cli_path, sizeof(cli_path), "%s/tmp/force_hostapd_fail", g_root);
+	assert(unlink(cli_path) == 0);
 
 	/* 3. 0x8016 Association Control (maccmd 2 + addmac / delmac, ZERO kickmac!) */
 	assert(ops->assoc_ctrl(sta_mac, "ath0", true, log_buf, sizeof(log_buf)) == ZMESH_OK);

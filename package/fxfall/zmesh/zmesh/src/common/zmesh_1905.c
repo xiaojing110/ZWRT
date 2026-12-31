@@ -3025,24 +3025,18 @@ size_t zmesh_build_11k_nr_body(const uint8_t bssid[6], uint8_t band, uint8_t ch,
 	if (!bssid || !zmesh_is_valid_primary_channel(band, ch))
 		return 0U;
 
-	/*
-	 * IEEE 802.11-2020 Fig 9-339 BSSID Information (LE32, FG-ZRM-08/09):
-	 *  Bits 0..1: Reachability = 2 (0x02)
-	 *  Bit  2:    Security = 1 (0x04)
-	 *  Bit  3:    Key Scope = 1 (0x08) ONLY if is_11r
-	 *  Bit 11:    RRM = 1 (0x0800)
-	 *  Bit 16:    Mobility Domain (MDIE) = 1 (0x00010000) ONLY if is_11r
-	 *  Bit 17:    HT = 1 (0x00020000)
-	 *  Bit 18:    VHT = 1 (0x00040000) on 5G
-	 *  Bit 21:    HE = 1 (0x00200000) if Wi-Fi 6/7
-	 */
-	info = 0x00000002U | 0x00000004U | 0x00000800U | 0x00020000U;
+	/* Neighbor Report BSSID Information, as in hostapd NEI_REP_BSSID_INFO_*.
+	 * Reachability unknown, same security policy, radio measurement.
+	 * HE is bit 14. The input does not establish EHT (bit 21). */
+	info = 2U | (1U << 2) | (1U << 7);
+	if (band == 0U || band == 1U)
+		info |= 1U << 11; /* HT */
 	if (band == 1U)
-		info |= 0x00040000U;
+		info |= 1U << 12; /* VHT */
 	if (is_he)
-		info |= 0x00200000U;
+		info |= 1U << 14;
 	if (is_11r)
-		info |= (0x00000008U | 0x00010000U);
+		info |= (1U << 3) | (1U << 10); /* Key scope and mobility domain */
 
 	memcpy(raw, bssid, 6U);
 	raw[6]  = (uint8_t)(info & 0xFFU);
@@ -3051,7 +3045,7 @@ size_t zmesh_build_11k_nr_body(const uint8_t bssid[6], uint8_t band, uint8_t ch,
 	raw[9]  = (uint8_t)((info >> 24) & 0xFFU);
 	raw[10] = zmesh_calc_global_opclass(band, ch, bw_mhz);
 	raw[11] = ch;
-	raw[12] = is_he ? 14U : ((band == 1U) ? 9U : 7U);
+	raw[12] = is_he ? 14U : (band == 1U ? 9U : (band == 0U ? 7U : 0U));
 	if (with_pref) {
 		raw[13] = 0x03U;
 		raw[14] = 0x01U;

@@ -4,7 +4,7 @@
  *
  * Verifies:
  *  - M2-R1: IEEE 802.11k NR headless 13B/26hex & BTM 16B/32hex LE32 BSSID Info
- *           (5G HE non-11r chars [12..19] == "06082600", byte0 != 0x34, tail == "0301ff",
+ *           (5G HE non-11r chars [12..19] == "86580000", byte0 != 0x34, tail == "0301ff",
  *            Annex E op_class across 2.4G 81/82, 5G 115/118/121/124/125, 6G 131/136)
  *  - M2-R2: Dirty MAC & split-SSID destructive counter-proofs (FG-ZRM-10, 31):
  *           ZTE OEM "MAP24G"/"NP24G0", AiMesh guessed bssid[5]^=1, and smart_connect=0
@@ -45,14 +45,30 @@ static void test_m2_r1_nr_encoding_and_opclass(void)
 				       raw13, sizeof(raw13), hex26, sizeof(hex26)) == 13U);
 	assert(raw13[0] == 0x02U && raw13[0] != 0x34U); /* NEVER Element ID 0x34! */
 	assert(strlen(hex26) == 26U);
-	assert(strncmp(hex26 + 12U, "06082600", 8U) == 0);
+	assert(strcmp(hex26, "025a4d1122338658000073240e") == 0);
+	assert(memcmp(raw13 + 6U, "\x86\x58\x00\x00", 4U) == 0);
 
-	/* With 11r MDIE=1 & KeyScope=1 -> 0x0027080e -> LE "0e082700" */
+	/* FT adds key scope (3) and mobility domain (10). */
 	assert(zmesh_build_11k_nr_body(bss, 1U, 36U, 80U, true, true, true, 0xFFU,
 				       raw16, sizeof(raw16), hex32, sizeof(hex32)) == 16U);
 	assert(strlen(hex32) == 32U);
-	assert(strncmp(hex32 + 12U, "0e082700", 8U) == 0);
+	assert(strncmp(hex32 + 12U, "8e5c0000", 8U) == 0);
 	assert(strcmp(hex32 + 26U, "0301ff") == 0);
+	assert(memcmp(raw16 + 6U, "\x8e\x5c\x00\x00", 4U) == 0);
+
+	/* No VHT on 2.4 GHz, no HT/VHT on 6 GHz, no EHT inferred from HE. */
+	assert(zmesh_build_11k_nr_body(bss, 0U, 6U, 20U, true, false, false, 0U,
+				       NULL, 0U, hex26, sizeof(hex26)) == 13U);
+	assert(strcmp(hex26 + 12U, "8648000051060e") == 0);
+	assert(zmesh_build_11k_nr_body(bss, 2U, 37U, 80U, true, false, false, 0U,
+				       NULL, 0U, hex26, sizeof(hex26)) == 13U);
+	assert(strcmp(hex26 + 12U, "8640000083250e") == 0);
+	assert(zmesh_build_11k_nr_body(bss, 2U, 37U, 80U, false, false, false, 0U,
+				       NULL, 0U, hex26, sizeof(hex26)) == 13U);
+	assert(strcmp(hex26 + 12U, "86000000832500") == 0);
+	assert(zmesh_build_11k_nr_body(bss, 1U, 36U, 80U, false, false, false, 0U,
+				       NULL, 0U, hex26, sizeof(hex26)) == 13U);
+	assert(strcmp(hex26 + 12U, "86180000732409") == 0);
 }
 
 static void test_m2_r2_dirty_mac_and_split_ssid_counterproof(void)

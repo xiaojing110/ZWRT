@@ -1112,7 +1112,7 @@ static void test_ext_split_band_and_aliases(void)
 	ag->rx_nr_entries[0].bssid[5] = 0x02;
 	(void)snprintf(ag->rx_nr_entries[0].ssid, sizeof(ag->rx_nr_entries[0].ssid), "Split-5G");
 	(void)snprintf(ag->rx_nr_entries[0].nr_hex26, sizeof(ag->rx_nr_entries[0].nr_hex26),
-		       "02aabbccdd020608260073240e");
+		       "02aabbccdd028658000073240e");
 	ag->rx_nr_count = 1U;
 
 	memset(&intent, 0, sizeof(intent));
@@ -1149,8 +1149,29 @@ static void test_ext_split_band_and_aliases(void)
 	printf("[PASS] Split-band EXT intent, OpenWrt aliases, and deferred neighbor resync\n");
 }
 
+static void test_nr_bssid_information(void)
+{
+	const uint8_t bss[6] = { 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x02 };
+	char nr[33];
+
+	/* Check the agent's own encoder independently of the controller. */
+	assert(zmesh_build_11k_nr_body(bss, 1U, 36U, 80U, true, true, true, 0U,
+				       NULL, 0U, nr, sizeof(nr)) == 16U);
+	assert(strcmp(nr, "02aabbccdd028e5c000073240e030100") == 0);
+	assert(zmesh_build_11k_nr_body(bss, 0U, 1U, 20U, false, false, false, 0U,
+				       NULL, 0U, nr, sizeof(nr)) == 13U);
+	assert(strcmp(nr + 12U, "86080000510107") == 0);
+	assert(zmesh_build_11k_nr_body(bss, 2U, 37U, 80U, true, false, false, 0U,
+				       NULL, 0U, nr, sizeof(nr)) == 13U);
+	assert(strcmp(nr + 12U, "8640000083250e") == 0);
+	assert(zmesh_build_11k_nr_body(bss, 2U, 37U, 80U, false, false, false, 0U,
+				       NULL, 0U, nr, sizeof(nr)) == 13U);
+	assert(strcmp(nr + 12U, "86000000832500") == 0);
+}
+
 int main(void)
 {
+	test_nr_bssid_information();
 	test_zero_backend_base();
 	test_commercial_easymesh_interop();
 	test_zmesh_ext_auto_upgrade_and_2pc();

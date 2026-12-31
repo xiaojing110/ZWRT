@@ -40,7 +40,7 @@
 			no-map;
 		};
 
-		/* PP buffer pool and descriptor rings matching stock 512 MiB layout */
+		/* PP buffer pool and descriptor rings in 512 MiB reserved layout */
 		pp_pool: pp-pool@9cc00000 {
 			reg = <0x0 0x9cc00000 0x0 0x1900000>;
 		};
@@ -114,9 +114,9 @@
 
 /*
  * Denali raw NAND (Toshiba 256 MiB, 2 KiB pages, 64 B OOB).
- * Expose the stock partition map for the active boot slot (kernel0) and
+ * Expose the board partition map for the active boot slot (kernel0) and
  * its trailing 4 MiB persistence area, while keeping u-boot and all other
- * OEM partitions read-only.  Offsets and sizes mirror the OEM dmesg map.
+ * platform partitions read-only.
  */
 /*
  * On ZX279131/T60G, GIC SPI 35 is wired to the Denali NAND controller.

@@ -7,6 +7,7 @@
 #endif
 
 #include "zmeshd_local_hapd.h"
+#include "zmesh_btm.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -903,11 +904,12 @@ zmesh_err_t zmeshd_local_hapd_send_btm(struct zmeshd_local_hapd *lh,
 {
 	size_t i, pos;
 	int slot = -1;
-	char smac[18];
+	char smac[18], fallback[34];
 	bool is_soft;
 	int n;
 
-	if (!lh || !req || zmesh_mac_is_zero(req->sta_mac))
+	if (!lh || !req || zmesh_mac_is_zero(req->sta_mac) ||
+	    req->cand_count > ZMESH_MAX_BTM_CANDS)
 		return ZMESH_ERR_INVAL;
 
 	for (i = 0U; i < ZMESHD_LOCAL_MAX_VAPS; ++i) {
@@ -948,45 +950,29 @@ zmesh_err_t zmeshd_local_hapd_send_btm(struct zmeshd_local_hapd *lh,
 		return ZMESH_ERR_NOSPC;
 	pos = (size_t)n;
 
-	if (req->cand_count > 0U) {
-		for (i = 0U; i < req->cand_count && i < ZMESH_MAX_BTM_CANDS; ++i) {
-			const char *hx = req->cand_nr_hex[i];
-			if (strlen(hx) >= 26U) {
-				/* Decode 13B/16B NR hex into hostapd neighbor=<bssid>,0x<info>,<op>,<ch>,<phy> */
-				char bss_s[18];
-				char b0[3] = { hx[12], hx[13], 0 }, b1[3] = { hx[14], hx[15], 0 };
-				char b2[3] = { hx[16], hx[17], 0 }, b3[3] = { hx[18], hx[19], 0 };
-				char oc_s[3] = { hx[20], hx[21], 0 };
-				char ch_s[3] = { hx[22], hx[23], 0 };
-				char ph_s[3] = { hx[24], hx[25], 0 };
-				uint32_t info_le = (uint32_t)strtoul(b0, NULL, 16) |
-						   ((uint32_t)strtoul(b1, NULL, 16) << 8) |
-						   ((uint32_t)strtoul(b2, NULL, 16) << 16) |
-						   ((uint32_t)strtoul(b3, NULL, 16) << 24);
-				(void)snprintf(bss_s, sizeof(bss_s),
-					       "%c%c:%c%c:%c%c:%c%c:%c%c:%c%c",
-					       hx[0], hx[1], hx[2], hx[3], hx[4], hx[5],
-					       hx[6], hx[7], hx[8], hx[9], hx[10], hx[11]);
-				n = snprintf(lh->cmd_buf + pos, sizeof(lh->cmd_buf) - pos,
-					     " neighbor=%s,0x%08x,%lu,%lu,%lu",
-					     bss_s, (unsigned)info_le,
-					     strtoul(oc_s, NULL, 16),
-					     strtoul(ch_s, NULL, 16),
-					     strtoul(ph_s, NULL, 16));
-				if (n > 0 && pos + (size_t)n < sizeof(lh->cmd_buf))
-					pos += (size_t)n;
-			}
-		}
-	} else if (!zmesh_mac_is_zero(req->dst_bssid)) {
-		char dbss[18];
-		uint8_t band = (req->dst_channel <= 14U) ? 0U : 1U;
-		uint8_t opc = req->dst_op_class ? req->dst_op_class :
-			      zmesh_calc_global_opclass(band, req->dst_channel ? req->dst_channel : 36U, 80U);
-		zmesh_format_mac(req->dst_bssid, dbss);
-		(void)snprintf(lh->cmd_buf + pos, sizeof(lh->cmd_buf) - pos,
-			       " neighbor=%s,0x00260806,%u,%u,14",
-			       dbss, (unsigned)opc,
-			       (unsigned)(req->dst_channel ? req->dst_channel : 36U));
+	if (!req->cand_count) {
+		uint8_t ch = req->dst_channel ? req->dst_channel : 36U;
+		uint8_t band = (ch <= 14U) ? 0U : 1U;
+
+		if (req->dst_op_class >= 131U && req->dst_op_class <= 137U)
+			band = 2U;
+		if (!zmesh_is_verified_unicast_bssid(req->dst_bssid) ||
+		    zmesh_build_11k_nr_body(req->dst_bssid, band, ch, 80U, true, false,
+					     false, 0U, NULL, 0U, fallback, sizeof(fallback)) != 13U)
+			return ZMESH_ERR_INVAL;
+	}
+	for (i = 0U; i < (req->cand_count ? req->cand_count : 1U); ++i) {
+		char arg[64];
+		zmesh_err_t rc = zmesh_format_btm_neighbor(
+			req->cand_count ? req->cand_nr_hex[i] : fallback,
+			req->cand_count ? 0U : req->dst_op_class, arg, sizeof(arg));
+
+		if (rc != ZMESH_OK)
+			return rc;
+		n = snprintf(lh->cmd_buf + pos, sizeof(lh->cmd_buf) - pos, " %s", arg);
+		if (n <= 0 || (size_t)n >= sizeof(lh->cmd_buf) - pos)
+			return ZMESH_ERR_NOSPC;
+		pos += (size_t)n;
 	}
 
 	if (hapd_cmd_request(lh, &lh->vaps[slot], lh->cmd_buf,

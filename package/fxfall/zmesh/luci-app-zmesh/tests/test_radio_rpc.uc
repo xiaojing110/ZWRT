@@ -307,9 +307,25 @@ reply('roam', { ok: false, error: 'sta_not_associated' });
 r = client({ mac: C, action: 'steer', target_node_id: S });
 check([ r.ok, length(filter(calls, (c) => c[1] == 'bss_transition_request')) ], [ false, 1 ], 'steer: refused by hostapd');
 refuse = {};
-r = client({ mac: C, action: 'steer', target_node_id: S });
-const btm = filter(calls, (c) => c[1] == 'bss_transition_request')[0];
-check([ r.ok, btm?.[2]?.neighbors ], [ true, [ '0200000000a206082200510' + '60e' ] ], 'steer: own request with a full neighbor report');
+function check_nr(target, expected, what) {
+	const res = client({ mac: C, action: 'steer', target_node_id: target });
+	const btms = filter(calls, (c) => c[1] == 'bss_transition_request');
+	check([ res.ok, length(btms), btms[0]?.[2]?.neighbors ], [ true, 1, [ expected ] ], what);
+}
+check_nr(S, '0200000000a28648000051060e', 'steer: 2.4 GHz fallback reports RM, HT and HE');
+
+/* Only the destination AP reports its BSSID, making it the sole local candidate. */
+const saved_hap = hap;
+const target_ap = { get_status: { ssid: 'Home', bssid: '02:00:00:00:01:05', freq: 5220, channel: 44 } };
+hap = { 'phy0-ap0': { get_clients: saved_hap['phy0.0-ap0'].get_clients }, 'phy1-ap0': target_ap };
+check_nr(ME, '02000000010586580000732c0e', 'steer: 5 GHz fallback adds VHT');
+const own_nr = '0200000001058f5c0000732c0e0301fe';
+target_ap.rrm_nr_get_own = { value: [ target_ap.get_status.bssid, 'Home', own_nr ] };
+check_nr(ME, own_nr, 'steer: preserve hostapd report including optional subelements');
+delete target_ap.rrm_nr_get_own;
+target_ap.get_status = { ssid: 'Home', bssid: '02:00:00:00:01:06', freq: 6135, channel: 37 };
+check_nr(ME, '0200000001068640000083250e', 'steer: 6 GHz fallback omits HT and VHT');
+hap = saved_hap;
 
 /* A rejected target must stop the request even when the next sender would succeed. */
 for (let code in [ 'target_unavailable', 'target_channel_unknown' ]) {
