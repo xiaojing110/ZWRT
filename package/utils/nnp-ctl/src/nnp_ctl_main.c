@@ -500,7 +500,7 @@ static __attribute__((__noinline__)) int cmd_ft_ctl(int argc, char **argv)
 }
 
 /*
- * Generic passthrough formatter for all 15-table debugfs `ctl` mutations:
+ * Generic passthrough formatter for debugfs `ctl` mutations:
  * `nnp-ctl raw-ctl <ctl_verb> <args...> [--debugfs-ctl <path>]`
  * and dedicated subcommands (`plcr-set`, `port-cfg`, `ddos-set`, `sqm-dscp`,
  * `pon-uapi`, `pon-omcc`, `fdb-add`, `fdb-del`, `pppoe-add`, `pppoe-del`,
@@ -792,6 +792,8 @@ selftest_m4_extra(struct nnp_driver *drv)
 	return nnp_drv_fakeip_rss_set(drv, &fk);
 }
 
+static __attribute__((__noinline__)) int selftest_pipeline_uapi(void);
+
 static __attribute__((__noinline__)) int cmd_selftest(void)
 {
 	struct nnp_driver *drv;
@@ -871,6 +873,8 @@ static __attribute__((__noinline__)) int cmd_selftest(void)
 					       200000U, 131072U);
 	if (rc == 0)
 		rc = selftest_m4_extra(drv);
+	if (rc == 0)
+		rc = selftest_pipeline_uapi();
 
 	free(drv);
 	free(fw_buf);
@@ -878,7 +882,9 @@ static __attribute__((__noinline__)) int cmd_selftest(void)
 		fprintf(stderr, "[FAIL] nnp-ctl --selftest rc=%d\n", rc);
 		return 1;
 	}
-	printf("[PASS] nnp-ctl --selftest (NNV2 15-table ABI + 0x0305 CBR13 gates + SDT0 0-drop + NAPT66 + ACL/DDoS/SQM/PLCR + FDB/PPPoE/VXLAN/Wiretap/WOE/FakeIP)\n");
+	printf("[PASS] nnp-ctl --selftest (NNV2 %u-table ABI + 0x0305 CBR13 gates"
+	       " + SDT0 0-drop + NAPT66 + ACL/DDoS/SQM/PLCR"
+	       " + FDB/PPPoE/VXLAN/Wiretap/WOE/FakeIP)\n", NNP_CANONICAL_TABLE_COUNT);
 	return 0;
 }
 
@@ -1004,6 +1010,581 @@ _Static_assert(sizeof(struct ctl_xlate_flow_op_uapi) == 208U,
 	       "ctl_xlate_flow_op_uapi must be 208 bytes");
 _Static_assert(sizeof(struct ctl_xlate_stats_uapi) == 144U,
 	       "ctl_xlate_stats_uapi must be 144 bytes");
+
+#define CTL_PIPELINE_QUERY_VERSION	1U
+#define CTL_PIPELINE_OP_OVERVIEW	1U
+#define CTL_PIPELINE_OP_TRACE		2U
+#define CTL_PIPELINE_F_VID_EXPLICIT	(1U << 0)
+#define CTL_PIPELINE_MAX_SDTS		32U
+#define CTL_PIPELINE_MAX_STAGES		6U
+
+struct ctl_pipeline_sdt_uapi {
+	uint8_t  sdt_no;
+	uint8_t  kind;
+	uint8_t  bound;
+	uint8_t  stage;
+	uint32_t active;
+	uint32_t capacity;
+	uint32_t flags;
+};
+
+struct ctl_pipeline_stage_uapi {
+	uint8_t  stage_id;
+	uint8_t  result;
+	uint8_t  matched_sdt;
+	uint8_t  flags;
+	uint32_t slot_or_bucket;
+	uint16_t nh_idx9;
+	uint8_t  out_port;
+	uint8_t  egress_queue;
+	uint32_t detail_word;
+};
+
+struct ctl_pipeline_query_uapi {
+	uint32_t version;
+	uint32_t struct_size;
+	uint32_t op;
+	uint32_t flags;
+
+	uint8_t  in_port;
+	uint8_t  proto;
+	uint8_t  is_ipv6;
+	uint8_t  dscp6;
+	uint16_t sport;
+	uint16_t dport;
+	uint16_t in_vid12;
+	uint16_t reserved0;
+	uint32_t sip4;
+	uint32_t dip4;
+	uint32_t reserved1;
+	uint32_t sip6[4];
+	uint32_t dip6[4];
+
+	uint32_t chip_id;
+	uint32_t abi_major;
+	uint32_t abi_minor;
+	uint32_t supported_feat_mask;
+	uint32_t active_feat_mask;
+	uint32_t ext_online_mask;
+	uint64_t policy_epoch;
+	uint64_t snap_gen;
+	uint64_t updated_ns;
+	uint32_t ddr_active;
+	uint32_t ddr_cap;
+	uint32_t zcam_active;
+	uint32_t zcam_cap;
+	uint32_t zcam_victim_active;
+	uint32_t zcam_victim_cap;
+	uint32_t installed_v4;
+	uint32_t installed_v6_exact;
+	uint32_t installed_v6_napt66;
+	uint32_t tnl_4in6_active;
+	uint32_t xlate_active;
+	uint32_t tc_rules_active;
+	uint32_t wifi_peers;
+	uint32_t ext_admit_cnt;
+	uint32_t tun_guard_mode;
+	uint32_t sdt_count;
+	uint64_t inval_events_total;
+	uint64_t inval_evicted_total;
+	uint64_t inval_overflow_cnt;
+	uint64_t admit_allow_cnt;
+	uint64_t admit_tag_cnt;
+	uint64_t admit_defer_cnt;
+	uint64_t admit_deny_cnt;
+	uint64_t tun_guard_deny_cnt;
+	struct ctl_pipeline_sdt_uapi sdts[CTL_PIPELINE_MAX_SDTS];
+
+	uint8_t  trace_admit_verdict;
+	uint8_t  trace_admit_reason;
+	uint8_t  trace_final_action;
+	uint8_t  trace_out_port;
+	uint16_t trace_nh_idx9;
+	uint16_t trace_woe_wcid12;
+	struct ctl_pipeline_stage_uapi stages[CTL_PIPELINE_MAX_STAGES];
+};
+
+_Static_assert(sizeof(struct ctl_pipeline_sdt_uapi) == 16U,
+	       "ctl_pipeline_sdt_uapi must be 16 bytes");
+_Static_assert(sizeof(struct ctl_pipeline_stage_uapi) == 16U,
+	       "ctl_pipeline_stage_uapi must be 16 bytes");
+_Static_assert(sizeof(struct ctl_pipeline_query_uapi) == 864U,
+	       "ctl_pipeline_query_uapi must be exact 864 bytes");
+
+static const char *ctl_stage_res_name(uint8_t r)
+{
+	switch (r) {
+	case 0U: return "DISABLED";
+	case 1U: return "BYPASS";
+	case 2U: return "MISS";
+	case 3U: return "HIT";
+	default: return "UNKNOWN";
+	}
+}
+
+static const char *ctl_sdt_kind_name(uint8_t k)
+{
+	switch (k) {
+	case 1U: return "hybrid";
+	case 2U: return "static";
+	case 3U: return "wed";
+	default: return "dyn";
+	}
+}
+
+static const char *ctl_trace_act_name(uint8_t a)
+{
+	switch (a) {
+	case 1U: return "FWD";
+	case 2U: return "PUNT_TUN";
+	case 3U: return "DROP";
+	default: return "MISS_CPU";
+	}
+}
+
+static const char *ctl_admit_verdict_name(uint8_t v)
+{
+	switch (v) {
+	case 1U: return "TAG";
+	case 2U: return "DEFER";
+	case 3U: return "DENY";
+	default: return "ALLOW";
+	}
+}
+
+static bool ctl_parse_ipv4_host(const char *s, uint32_t *out)
+{
+	unsigned int a = 0U, b = 0U, c = 0U, d = 0U;
+	char trailing = '\0';
+
+	if (!s || !out)
+		return false;
+	if (sscanf(s, "%u.%u.%u.%u%c", &a, &b, &c, &d, &trailing) != 4)
+		return false;
+	if (a > 255U || b > 255U || c > 255U || d > 255U)
+		return false;
+	*out = ((uint32_t)a << 24) | ((uint32_t)b << 16) |
+	       ((uint32_t)c << 8) | (uint32_t)d;
+	return true;
+}
+
+static bool ctl_parse_ipv6_host(const char *s, uint32_t out[4])
+{
+	uint16_t words[8];
+	int compress = -1;
+	int nwords = 0;
+	const char *p = s;
+	int i;
+
+	if (!s || !out || !s[0])
+		return false;
+	memset(words, 0, sizeof(words));
+	if (p[0] == ':' && p[1] == ':') {
+		compress = 0;
+		p += 2;
+	}
+	while (*p != '\0') {
+		unsigned int val = 0U;
+		int digits = 0;
+
+		if (nwords >= 8)
+			return false;
+		while ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') ||
+		       (*p >= 'A' && *p <= 'F')) {
+			unsigned int d = (*p <= '9') ? (unsigned int)(*p - '0') :
+					 (*p <= 'F') ? (unsigned int)(*p - 'A' + 10) :
+						       (unsigned int)(*p - 'a' + 10);
+			val = (val << 4) | d;
+			digits++;
+			if (digits > 4)
+				return false;
+			p++;
+		}
+		if (digits == 0)
+			return false;
+		words[nwords++] = (uint16_t)val;
+		if (*p == '\0')
+			break;
+		if (*p != ':')
+			return false;
+		p++;
+		if (*p == ':') {
+			if (compress >= 0)
+				return false;
+			compress = nwords;
+			p++;
+		}
+	}
+	if (compress >= 0) {
+		int zeros = 8 - nwords;
+
+		if (zeros < 0)
+			return false;
+		for (i = nwords - 1; i >= compress; --i)
+			words[i + zeros] = words[i];
+		for (i = compress; i < compress + zeros; ++i)
+			words[i] = 0U;
+	} else if (nwords != 8) {
+		return false;
+	}
+	for (i = 0; i < 4; ++i)
+		out[i] = ((uint32_t)words[i * 2] << 16) |
+			 (uint32_t)words[i * 2 + 1];
+	return true;
+}
+
+static __attribute__((__noinline__)) void
+ctl_print_pipeline_overview(FILE *out, const struct ctl_pipeline_query_uapi *r,
+			    bool json_mode)
+{
+	uint32_t i, cnt = r->sdt_count;
+
+	if (cnt > CTL_PIPELINE_MAX_SDTS)
+		cnt = CTL_PIPELINE_MAX_SDTS;
+	if (json_mode) {
+		fprintf(out,
+			"{\n  \"chip_id\": \"0x%04x\", \"abi\": \"%u.%u\", "
+			"\"policy_epoch\": %llu, \"snap_gen\": %llu,\n"
+			"  \"active_feat_mask\": \"0x%08x\", \"supported_feat_mask\": \"0x%08x\", "
+			"\"ext_online_mask\": \"0x%x\",\n"
+			"  \"ddr\": {\"active\": %u, \"cap\": %u}, "
+			"\"zcam\": {\"active\": %u, \"cap\": %u, \"victim\": %u, \"victim_cap\": %u},\n"
+			"  \"flows\": {\"v4\": %u, \"v6_exact\": %u, \"v6_napt66\": %u, "
+			"\"4in6\": %u, \"xlate\": %u, \"tc\": %u, \"wifi_peers\": %u},\n"
+			"  \"admit\": {\"tun_guard_mode\": %u, \"ext_hooks\": %u, "
+			"\"allow\": %llu, \"tag\": %llu, \"defer\": %llu, \"deny\": %llu, \"tun_deny\": %llu},\n"
+			"  \"inval\": {\"events\": %llu, \"evicted\": %llu, \"overflow\": %llu},\n"
+			"  \"sdts\": [\n",
+			r->chip_id, r->abi_major, r->abi_minor,
+			(unsigned long long)r->policy_epoch,
+			(unsigned long long)r->snap_gen,
+			r->active_feat_mask, r->supported_feat_mask,
+			r->ext_online_mask,
+			r->ddr_active, r->ddr_cap,
+			r->zcam_active, r->zcam_cap,
+			r->zcam_victim_active, r->zcam_victim_cap,
+			r->installed_v4, r->installed_v6_exact,
+			r->installed_v6_napt66, r->tnl_4in6_active,
+			r->xlate_active, r->tc_rules_active, r->wifi_peers,
+			r->tun_guard_mode, r->ext_admit_cnt,
+			(unsigned long long)r->admit_allow_cnt,
+			(unsigned long long)r->admit_tag_cnt,
+			(unsigned long long)r->admit_defer_cnt,
+			(unsigned long long)r->admit_deny_cnt,
+			(unsigned long long)r->tun_guard_deny_cnt,
+			(unsigned long long)r->inval_events_total,
+			(unsigned long long)r->inval_evicted_total,
+			(unsigned long long)r->inval_overflow_cnt);
+		for (i = 0U; i < cnt; ++i) {
+			const struct ctl_pipeline_sdt_uapi *s = &r->sdts[i];
+
+			fprintf(out,
+				"    {\"stage\": %u, \"sdt\": %u, \"kind\": \"%s\", \"bound\": %u, \"active\": %u, \"cap\": %u}%s\n",
+				s->stage, s->sdt_no, ctl_sdt_kind_name(s->kind),
+				s->bound, s->active, s->capacity,
+				(i + 1U < cnt) ? "," : "");
+		}
+		fprintf(out, "  ]\n}\n");
+		return;
+	}
+
+	fprintf(out,
+		"chip=0x%04x abi=%u.%u policy_epoch=%llu snap_gen=%llu feat=0x%08x/0x%08x ext=0x%x\n",
+		r->chip_id, r->abi_major, r->abi_minor,
+		(unsigned long long)r->policy_epoch,
+		(unsigned long long)r->snap_gen,
+		r->active_feat_mask, r->supported_feat_mask,
+		r->ext_online_mask);
+	fprintf(out,
+		"ddr=%u/%u zcam=%u/%u victim=%u/%u flows(v4=%u v6=%u napt66=%u 4in6=%u xlate=%u tc=%u wifi=%u)\n",
+		r->ddr_active, r->ddr_cap, r->zcam_active, r->zcam_cap,
+		r->zcam_victim_active, r->zcam_victim_cap,
+		r->installed_v4, r->installed_v6_exact, r->installed_v6_napt66,
+		r->tnl_4in6_active, r->xlate_active, r->tc_rules_active,
+		r->wifi_peers);
+	fprintf(out,
+		"admit: tun_guard_mode=%u ext_hooks=%u allow=%llu tag=%llu defer=%llu deny=%llu tun_deny=%llu\n",
+		r->tun_guard_mode, r->ext_admit_cnt,
+		(unsigned long long)r->admit_allow_cnt,
+		(unsigned long long)r->admit_tag_cnt,
+		(unsigned long long)r->admit_defer_cnt,
+		(unsigned long long)r->admit_deny_cnt,
+		(unsigned long long)r->tun_guard_deny_cnt);
+	fprintf(out, "inval: events=%llu evicted=%llu overflow=%llu\n",
+		(unsigned long long)r->inval_events_total,
+		(unsigned long long)r->inval_evicted_total,
+		(unsigned long long)r->inval_overflow_cnt);
+	for (i = 0U; i < cnt; ++i) {
+		const struct ctl_pipeline_sdt_uapi *s = &r->sdts[i];
+
+		fprintf(out, "  S%u SDT%-2u [%s] bound=%u %u/%u\n",
+			s->stage, s->sdt_no, ctl_sdt_kind_name(s->kind),
+			s->bound, s->active, s->capacity);
+	}
+}
+
+static __attribute__((__noinline__)) void
+ctl_print_pipeline_trace(FILE *out, const struct ctl_pipeline_query_uapi *r,
+			 bool json_mode)
+{
+	uint32_t i;
+
+	if (json_mode) {
+		fprintf(out,
+			"{\n  \"action\": \"%s\", \"out_port\": %u, \"nh_idx9\": %u, "
+			"\"woe_wcid12\": %u, \"admit_dry_run\": \"%s\", \"admit_reason\": %u,\n"
+			"  \"stages\": [\n",
+			ctl_trace_act_name(r->trace_final_action),
+			r->trace_out_port, r->trace_nh_idx9, r->trace_woe_wcid12,
+			ctl_admit_verdict_name(r->trace_admit_verdict),
+			r->trace_admit_reason);
+		for (i = 0U; i < CTL_PIPELINE_MAX_STAGES; ++i) {
+			const struct ctl_pipeline_stage_uapi *st = &r->stages[i];
+
+			fprintf(out,
+				"    {\"stage\": \"S%u\", \"result\": \"%s\", \"sdt\": %u, \"flags\": \"0x%x\", "
+				"\"slot\": %u, \"nh_idx9\": %u, \"out_port\": %u, \"queue\": %u, \"detail\": \"0x%x\"}%s\n",
+				st->stage_id, ctl_stage_res_name(st->result),
+				st->matched_sdt, st->flags, st->slot_or_bucket,
+				st->nh_idx9, st->out_port, st->egress_queue,
+				st->detail_word,
+				(i + 1U < CTL_PIPELINE_MAX_STAGES) ? "," : "");
+		}
+		fprintf(out, "  ]\n}\n");
+		return;
+	}
+
+	fprintf(out,
+		"trace: action=%s out_port=%u nh_idx9=%u woe_wcid12=%u admit_dry_run=%s(reason=%u)\n",
+		ctl_trace_act_name(r->trace_final_action), r->trace_out_port,
+		r->trace_nh_idx9, r->trace_woe_wcid12,
+		ctl_admit_verdict_name(r->trace_admit_verdict),
+		r->trace_admit_reason);
+	for (i = 0U; i < CTL_PIPELINE_MAX_STAGES; ++i) {
+		const struct ctl_pipeline_stage_uapi *st = &r->stages[i];
+
+		fprintf(out,
+			"  S%u: %-8s sdt=%u flags=0x%x slot=%u nh=%u out=%u q=%u detail=0x%x\n",
+			st->stage_id, ctl_stage_res_name(st->result),
+			st->matched_sdt, st->flags, st->slot_or_bucket,
+			st->nh_idx9, st->out_port, st->egress_queue,
+			st->detail_word);
+	}
+}
+
+static __attribute__((__noinline__)) int cmd_pipeline(int argc, char **argv)
+{
+	const char *dbg_p = NNP_DEFAULT_DBG_DIR "/pipeline";
+	bool json_mode = false;
+	bool force_file = false;
+	int i;
+
+	for (i = 0; i < argc; ++i) {
+		if (strcmp(argv[i], "--json") == 0) {
+			json_mode = true;
+		} else if (strcmp(argv[i], "--file") == 0 && i + 1 < argc) {
+			dbg_p = argv[++i];
+			force_file = true;
+		} else {
+			return 2;
+		}
+	}
+
+#ifdef __linux__
+	if (!force_file) {
+		int fd = open("/dev/nnp", O_RDWR);
+
+		if (fd >= 0) {
+			struct ctl_pipeline_query_uapi *req =
+				(struct ctl_pipeline_query_uapi *)calloc(
+					1U, sizeof(*req));
+			unsigned long cmd = (3UL << 30) |
+				((unsigned long)sizeof(*req) << 16) |
+				((unsigned long)'V' << 8) | 0x12UL;
+
+			if (!req) {
+				close(fd);
+				return 1;
+			}
+			req->version = CTL_PIPELINE_QUERY_VERSION;
+			req->struct_size = (uint32_t)sizeof(*req);
+			req->op = CTL_PIPELINE_OP_OVERVIEW;
+			if (ioctl(fd, cmd, req) == 0) {
+				ctl_print_pipeline_overview(stdout, req,
+							    json_mode);
+				free(req);
+				close(fd);
+				return 0;
+			}
+			free(req);
+			close(fd);
+		}
+	}
+#endif
+	(void)force_file;
+	(void)json_mode;
+	return cat_debugfs_leaf(dbg_p, "--file", 0, NULL);
+}
+
+static __attribute__((__noinline__)) int cmd_trace(int argc, char **argv)
+{
+	struct ctl_pipeline_query_uapi *req;
+	bool json_mode = false;
+	bool has_sip = false, has_dip = false;
+	int i;
+
+	req = (struct ctl_pipeline_query_uapi *)calloc(1U, sizeof(*req));
+	if (!req)
+		return 1;
+	req->version = CTL_PIPELINE_QUERY_VERSION;
+	req->struct_size = (uint32_t)sizeof(*req);
+	req->op = CTL_PIPELINE_OP_TRACE;
+	req->proto = 6U;
+
+	for (i = 0; i < argc; ++i) {
+		if (strcmp(argv[i], "--json") == 0) {
+			json_mode = true;
+		} else if (strcmp(argv[i], "--ipv6") == 0) {
+			req->is_ipv6 = 1U;
+		} else if (strcmp(argv[i], "--in-port") == 0 && i + 1 < argc) {
+			req->in_port = (uint8_t)strtoul(argv[++i], NULL, 0);
+		} else if (strcmp(argv[i], "--proto") == 0 && i + 1 < argc) {
+			const char *pv = argv[++i];
+
+			if (strcmp(pv, "tcp") == 0 || strcmp(pv, "6") == 0)
+				req->proto = 6U;
+			else if (strcmp(pv, "udp") == 0 || strcmp(pv, "17") == 0)
+				req->proto = 17U;
+			else
+				req->proto = (uint8_t)strtoul(pv, NULL, 0);
+		} else if (strcmp(argv[i], "--sip") == 0 && i + 1 < argc) {
+			const char *sv = argv[++i];
+
+			if (strchr(sv, ':') != NULL) {
+				req->is_ipv6 = 1U;
+				has_sip = ctl_parse_ipv6_host(sv, req->sip6);
+			} else {
+				has_sip = ctl_parse_ipv4_host(sv, &req->sip4);
+			}
+			if (!has_sip) {
+				free(req);
+				return 2;
+			}
+		} else if (strcmp(argv[i], "--dip") == 0 && i + 1 < argc) {
+			const char *dv = argv[++i];
+
+			if (strchr(dv, ':') != NULL) {
+				req->is_ipv6 = 1U;
+				has_dip = ctl_parse_ipv6_host(dv, req->dip6);
+			} else {
+				has_dip = ctl_parse_ipv4_host(dv, &req->dip4);
+			}
+			if (!has_dip) {
+				free(req);
+				return 2;
+			}
+		} else if (strcmp(argv[i], "--sport") == 0 && i + 1 < argc) {
+			req->sport = (uint16_t)strtoul(argv[++i], NULL, 0);
+		} else if (strcmp(argv[i], "--dport") == 0 && i + 1 < argc) {
+			req->dport = (uint16_t)strtoul(argv[++i], NULL, 0);
+		} else if (strcmp(argv[i], "--vid") == 0 && i + 1 < argc) {
+			req->in_vid12 = (uint16_t)strtoul(argv[++i], NULL, 0);
+			req->flags |= CTL_PIPELINE_F_VID_EXPLICIT;
+		} else if (strcmp(argv[i], "--dscp") == 0 && i + 1 < argc) {
+			req->dscp6 = (uint8_t)(strtoul(argv[++i], NULL, 0) & 63U);
+		} else {
+			free(req);
+			return 2;
+		}
+	}
+	if (!has_sip || !has_dip) {
+		fprintf(stderr, "Usage: nnp-ctl trace [--ipv6] [--in-port N] [--proto tcp|udp] --sip IP --dip IP [--sport N] [--dport N] [--vid N] [--dscp N] [--json]\n");
+		free(req);
+		return 2;
+	}
+
+#ifdef __linux__
+	{
+		int fd = open("/dev/nnp", O_RDWR);
+
+		if (fd < 0) {
+			fprintf(stderr, "nnp-ctl trace: cannot open /dev/nnp\n");
+			free(req);
+			return 1;
+		}
+		{
+			unsigned long cmd = (3UL << 30) |
+				((unsigned long)sizeof(*req) << 16) |
+				((unsigned long)'V' << 8) | 0x12UL;
+
+			if (ioctl(fd, cmd, req) != 0) {
+				fprintf(stderr, "nnp-ctl trace: ioctl(0x12) failed\n");
+				close(fd);
+				free(req);
+				return 1;
+			}
+		}
+		close(fd);
+		ctl_print_pipeline_trace(stdout, req, json_mode);
+		free(req);
+		return 0;
+	}
+#else
+	(void)json_mode;
+	fprintf(stderr, "nnp-ctl trace requires Linux /dev/nnp\n");
+	free(req);
+	return 1;
+#endif
+}
+
+static __attribute__((__noinline__)) int selftest_pipeline_uapi(void)
+{
+	struct ctl_pipeline_query_uapi *req;
+	uint32_t v4 = 0U;
+	uint32_t v6[4];
+
+	if (!ctl_parse_ipv4_host("198.18.0.1", &v4) || v4 != 0xc6120001U)
+		return -1;
+	if (ctl_parse_ipv4_host("256.0.0.1", &v4))
+		return -2;
+	if (!ctl_parse_ipv6_host("2001:db8::1", v6) ||
+	    v6[0] != 0x20010db8U || v6[1] != 0U ||
+	    v6[2] != 0U || v6[3] != 0x00000001U)
+		return -3;
+
+	req = (struct ctl_pipeline_query_uapi *)calloc(1U, sizeof(*req));
+	if (!req)
+		return -4;
+	req->version = CTL_PIPELINE_QUERY_VERSION;
+	req->struct_size = (uint32_t)sizeof(*req);
+	req->op = CTL_PIPELINE_OP_OVERVIEW;
+	req->chip_id = 0x9133U;
+	req->abi_major = 2U;
+	req->abi_minor = 4U;
+	req->sdt_count = 1U;
+	req->sdts[0].sdt_no = 2U;
+	req->sdts[0].stage = 2U;
+	if (strcmp(ctl_stage_res_name(3U), "HIT") != 0 ||
+	    strcmp(ctl_sdt_kind_name(3U), "wed") != 0 ||
+	    strcmp(ctl_trace_act_name(2U), "PUNT_TUN") != 0 ||
+	    strcmp(ctl_admit_verdict_name(3U), "DENY") != 0) {
+		free(req);
+		return -5;
+	}
+	{
+		FILE *nf = fopen("/dev/null", "w");
+
+		if (nf) {
+			ctl_print_pipeline_overview(nf, req, false);
+			ctl_print_pipeline_overview(nf, req, true);
+			ctl_print_pipeline_trace(nf, req, false);
+			ctl_print_pipeline_trace(nf, req, true);
+			fclose(nf);
+		}
+	}
+	free(req);
+	return 0;
+}
 
 static const char *ctl_p96_mode_name(uint8_t m)
 {
@@ -1333,6 +1914,10 @@ int main(int argc, char **argv)
 		return cmd_xlate_dump(argc - 2, argv + 2);
 	if (strcmp(sub, "xlate-stats") == 0)
 		return cmd_xlate_stats(argc - 2, argv + 2);
+	if (strcmp(sub, "pipeline") == 0)
+		return cmd_pipeline(argc - 2, argv + 2);
+	if (strcmp(sub, "trace") == 0)
+		return cmd_trace(argc - 2, argv + 2);
 	if (strcmp(sub, "load-fw") == 0)
 		return cmd_load_fw_common("load_fw", argc - 2, argv + 2);
 	if (strcmp(sub, "load-probe-fw") == 0)

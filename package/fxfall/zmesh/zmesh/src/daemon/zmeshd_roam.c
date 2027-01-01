@@ -1159,7 +1159,8 @@ static bool evaluate_one_sta_plan(const struct zmeshd_roam_engine *eng,
 		if (k > 0U && top_sc[k] < s_cur && (top_sc[0] - top_sc[k]) > 6)
 			continue;
 		ck = &cands[top_idx[k]];
-		md_11r = effective_11r && cur->has_11r && ck->has_11r;
+		md_11r = zmeshd_candidate_ft(cur, effective_11r) &&
+			 zmeshd_candidate_ft(ck, effective_11r);
 		if (zmesh_build_11k_nr_body(ck->bssid, ck->band, ck->channel,
 					    ck->bw_mhz ? ck->bw_mhz : 80U,
 					    ck->is_he, md_11r, true, prefs[out_cnt],

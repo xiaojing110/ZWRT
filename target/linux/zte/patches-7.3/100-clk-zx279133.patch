@@ -342,7 +342,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
  obj-y					+= actions/
 --- /dev/null
 +++ b/drivers/clk/clk-zx279133.c
-@@ -0,0 +1,2929 @@
+@@ -0,0 +1,2934 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#include <linux/bitfield.h>
@@ -504,6 +504,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +static unsigned long zx279133_p1376_stock_hz = ZX279133_P1376_STOCK_HZ;
 +static unsigned long zx279133_nppt_cur_hz = ZX279133_NPPT_STOCK_HZ;
 +static bool zx279133_oc_is_132;
++static bool zx279133_oc_cci_fixed;
 +static u32 zx279132_p2458_boot_c0;
 +static u32 zx279132_p2458_boot_c1;
 +
@@ -1434,11 +1435,11 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +
 +static u32 zx279133_oc_best_cci_mux(u32 ppu_mhz)
 +{
-+	if (ppu_mhz <= 800U)
-+		return 6U; /* pll_1376m / 2 (688..800 MHz) */
++	if (ppu_mhz <= 688U)
++		return 6U; /* pll_1376m / 2 (688 MHz default) */
 +	if (ppu_mhz >= 1100U)
 +		return 4U; /* pll_1376m / 4 (550..600 MHz) */
-+	return 7U; /* pll_lsp / 4 (500 MHz) */
++	return 7U; /* pll_lsp / 4 (500 MHz); 750/800 MHz CCI hangs some silicon */
 +}
 +
 +static ssize_t oc_status_show(struct device *dev,
@@ -1816,8 +1817,8 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	}
 +
 +	udelay(50);
-+	/* Keep independent CCI choices (500M/400M); clamp pll_1376m-derived CCI <= 800 MHz */
-+	if (old_cci == 7U || old_cci == 5U)
++	/* Keep explicit independent CCI choices (500M/400M); clamp auto CCI <= 688 MHz */
++	if (zx279133_oc_cci_fixed && (old_cci == 7U || old_cci == 5U))
 +		target_cci = old_cci;
 +	else
 +		target_cci = zx279133_oc_best_cci_mux(entry->ppu_mhz);
@@ -1885,6 +1886,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	struct zx279133_topcrm_clk *priv = dev_get_drvdata(dev);
 +	unsigned long vco_hz;
 +	u32 ppu_mhz, target_mux;
++	bool fixed = false;
 +
 +	mutex_lock(&zx279133_oc_lock);
 +	vco_hz = READ_ONCE(zx279133_p1376_vco_hz);
@@ -1916,8 +1918,10 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +
 +	if (sysfs_streq(buf, "500")) {
 +		target_mux = 7U;
++		fixed = true;
 +	} else if (sysfs_streq(buf, "400")) {
 +		target_mux = 5U;
++		fixed = true;
 +	} else if (sysfs_streq(buf, "auto")) {
 +		target_mux = zx279133_oc_best_cci_mux(ppu_mhz);
 +	} else if (sysfs_streq(buf, "sync")) {
@@ -1940,6 +1944,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	zx279133_cpu_pll_transition_lock();
 +	zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL,
 +				    7U << 4, target_mux << 4, true);
++	zx279133_oc_cci_fixed = fixed;
 +	zx279133_cpu_pll_transition_unlock();
 +	mutex_unlock(&zx279133_oc_lock);
 +

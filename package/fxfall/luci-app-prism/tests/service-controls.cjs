@@ -7,17 +7,24 @@ const path = require('node:path');
 const view = fs.readFileSync(path.join(__dirname,
 	'../htdocs/luci-static/resources/view/prism/service.js'), 'utf8');
 
+const apiSource = fs.readFileSync(path.join(__dirname,
+	'../htdocs/luci-static/resources/prism/api.js'), 'utf8');
+const { parseKvLine } = new Function('baseclass', 'rpc', apiSource)(
+	{ extend: x => x }, { declare() {} });
+
 const sweep = ['npu_offload', 'sec_offload', 'ppu_dport', 'dl_direct', 'sqm_tunnel_qos', 'ktls_tx'];
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-async function fixture(running = false, settings = {}) {
+async function fixture(running = false, settings = {}, tun_v2, npu_tun) {
 	const buttons = {}, fields = {}, calls = [];
-	const state = { pending: {}, fault: '', active: false, calls, badges: [], written: [] };
+	const state = { pending: {}, fault: '', active: false, calls, badges: [], counters: [], written: [] };
 	const values = { enabled: running ? '1' : '0', ipv6: '1', ...settings };
 	for (const key of sweep) values[key] ??= '1';
 	state.remote = { ...values };
 	function E(tag, attrs, label) {
 		if (tag === 'button') buttons[label] = attrs.click;
+		if (tag === 'span' && typeof label === 'string' && label.startsWith('Fake-IP: '))
+			state.counters.push(label);
 		return { style: {}, classList: { add() {}, remove() {} } };
 	}
 	async function rpcCall(name) {
@@ -62,7 +69,7 @@ async function fixture(running = false, settings = {}) {
 		addTimeLimitedNotification: () => { state.notified = true; }
 	};
 	const api = {
-		parseKvLine: () => ({}), badge(level, text) { state.badges.push(text); }, buildDashboardUrl() {},
+		parseKvLine, badge(level, text) { state.badges.push(text); }, buildDashboardUrl() {},
 		showBusyModal() {}, showResultModal: (title, ok) => { state.ok = ok; },
 		status: async () => ({ running }),
 		action: async action => {
@@ -103,14 +110,104 @@ async function fixture(running = false, settings = {}) {
 		setTimeout: resolve => { calls.push('wait'); resolve(); },
 		form: { Map: Form, JSONMap: Form }, dom: { content() {} }, poll: { add() {} } };
 	const service = new Function(...Object.keys(env), view)(...Object.values(env));
-	await service.render({ running, npu_offload: values.npu_offload !== '0',
-		sec_offload: values.sec_offload !== '0', hw: { sec: { available: true } } });
+	await service.render({ running, npu_tun, npu_offload: values.npu_offload !== '0',
+		sec_offload: values.sec_offload !== '0', hw: { sec: { available: true }, tun_v2 } });
 	state.footer = () => service.handleSaveApply();
 	state.click = async name => { buttons[name]({ preventDefault() {} }); await tick(); };
 	return Object.assign(state, { fields, values });
 }
 
+async function ranges(tun_v2, badges = []) {
+	const source = fs.readFileSync(path.join(__dirname,
+		'../htdocs/luci-static/resources/view/prism/diag.js'), 'utf8');
+	const labels = [];
+	function E(tag, attrs, text) {
+		if (tag === 'span' && typeof text === 'string' && text.startsWith('绕行区间 IPv4/v6'))
+			labels.push(text);
+		return { addEventListener() {} };
+	}
+	class Form {
+		section() { return this; }
+		option() { return { value() {}, depends() {} }; }
+		async render() {}
+	}
+	const env = { E, _: s => s, view: { extend: x => x }, api: { badge(level, text) { badges.push(text); } },
+		form: { Map: Form }, uci: { get() {} }, dom: { content() {} }, poll: { add() {} } };
+	const diag = new Function(...Object.keys(env), source)(...Object.values(env));
+	await diag.render([null, { hw: { tun_v2 } }]);
+	assert.equal(labels.length, 1);
+	return labels[0];
+}
+
+async function telemetry() {
+	const readyText = '下行就绪标志为 1（请另核对配置和流量）';
+	for (const ready of [false, undefined, '0', true, 1, '1']) {
+		const t = await fixture(true, {}, {
+			available: true, active: true, dl_direct_ready: ready, rx_fakeip_hits: 7, rx_route_hits: 7,
+			tx_dl_direct_pkts: 0
+		}, 'active=0');
+		assert(t.badges.includes('NPU TUN 已激活 · Fake-IP 命中 7 / 路由命中 7 / DL 0'));
+		await t.click('硬件加速与遥测');
+		assert(t.badges.includes(ready === true || ready === 1 || ready === '1'
+			? readyText : '下行直转未就绪或驱动未上报'));
+		assert.equal(t.hw.dl_direct, '1');
+		assert.deepEqual(t.counters, ['Fake-IP: 7 ｜ 路由命中: 7 ｜ 端口绕行: — ｜ CN/ACL 绕行: — ｜ DL 直转/SQM 退避: 0 / —']);
+		assert.deepEqual(t.written, []);
+	}
+
+	const off = await fixture(true, { dl_direct: '0' }, { available: true, active: true, dl_direct_ready: true });
+	await off.click('硬件加速与遥测');
+	assert(off.badges.includes(readyText));
+	assert.equal(off.hw.dl_direct, '0');
+	assert.deepEqual(off.written, []);
+
+	const failed = { available: false, active: false, soc: 'ZX279133', rx_fakeip_hits: 0,
+		bypass_v4_ranges: 0, bypass_v6_ranges: 0, direct_ht_entries: 0, ppu_dport_armed: false };
+	for (const [stats, raw, expected] of [
+		[failed, 'soc=ZX279132 active=1 rx_fakeip=7 rx_route=7 tx_dl_direct=0',
+			'NPU TUN 已激活 (ZX279132) · Fake-IP 命中 7 / 路由命中 7 / DL 0'],
+		[undefined, 'tun_v2: active=1 fakeip_hits=9 route_hits=8',
+			'NPU TUN 已激活 · Fake-IP 命中 9 / 路由命中 8 / DL —'],
+		[{}, 'enabled=1 active=1 rx_xmit_packets=3', 'NPU TUN 已激活，rx_xmit_packets=3'],
+		[{}, 'enabled=1 active=0 rx_xmit_packets=3', 'NPU TUN 未激活'],
+		[{}, 'enabled=1', 'NPU TUN 已启用，激活状态未知'],
+		[{}, 'enabled=0', 'NPU TUN 配置未启用'],
+		[{ active: '0' }, 'active=1', 'NPU TUN 未激活'],
+		[{ active: 0 }, 'enabled=1', 'NPU TUN 未激活'],
+		[{ active: '1', rx_fakeip_hits: '0', rx_route_hits: 3 }, '',
+			'NPU TUN 已激活 · Fake-IP 命中 0 / 路由命中 3 / DL —'],
+		[{ available: true, active: false }, 'enabled=1', 'NPU TUN 未激活'],
+		[failed, '', 'NPU TUN 状态未知'],
+		[undefined, '', 'NPU TUN 状态未知']
+	]) {
+		const t = await fixture(true, {}, stats, raw);
+		assert(t.badges.includes(expected), expected);
+	}
+	const unavailable = await fixture(true, {}, failed);
+	await unavailable.click('硬件加速与遥测');
+	for (const label of ['SoC 未上报', 'PPU TUN 状态未知', 'DPORT 状态未知'])
+		assert(unavailable.badges.includes(label), label);
+	assert.deepEqual(unavailable.counters,
+		['Fake-IP: — ｜ 路由命中: — ｜ 端口绕行: — ｜ CN/ACL 绕行: — ｜ DL 直转/SQM 退避: — / —']);
+	assert.deepEqual(unavailable.written, []);
+	const badges = [];
+	assert.equal(await ranges(failed, badges), '绕行区间 IPv4/v6: — / — ｜ Direct-HT: —');
+	assert(badges.includes('TUN v2 状态未知') && badges.includes('DPORT 状态未知'));
+	await ranges({ available: true, active: '0' }, badges);
+	assert(badges.includes('TUN v2 未激活'));
+	for (const [v4, v6, expected] of [
+		[0, 0, '0 / 0（0 也可能表示驱动未上报）'],
+		[27, '0', '27 / 0（0 也可能表示驱动未上报）'],
+		[12, 6, '12 / 6'], [undefined, 2, '— / 2'], [undefined, null, '— / —']
+	]) {
+		const label = await ranges({ active: true, bypass_v4_ranges: v4, bypass_v6_ranges: v6,
+			direct_ht_entries: 4 });
+		assert.equal(label, '绕行区间 IPv4/v6: ' + expected + ' ｜ Direct-HT: 4');
+	}
+}
+
 async function main() {
+	await telemetry();
 	const xfrm = await fixture();
 	await xfrm.click('硬件加速与遥测');
 	const validId = value => xfrm.options.xfrmi_if_id.validate('hw', value) === true;

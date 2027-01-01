@@ -242,6 +242,47 @@ static bool owrt_primary_candidate(const struct zmesh_wlan_profile *pr)
 	return pr->bss_kind == ZMESH_HOST_BSS_PRIMARY && pr->vlan_id < 2U;
 }
 
+static bool profile_in_plan(const struct zmesh_node_ir *nd, const struct zmesh_wlan_profile *p)
+{
+	/* Skip the untouched factory profile on remote nodes. */
+	return p->enabled && p->ssid[0] &&
+	       !(nd && !p->passphrase[0] && !(p->akm_mask & ZMESH_AKM_OPEN) &&
+		 strcmp(p->ssid, "ZMesh") == 0);
+}
+
+/* Only the first untagged primary on this band owns the existing AP.
+ * Never borrow FT from another group or an unconfirmed SSID. */
+enum zmeshd_nr_ft zmesh_owrt_radio_ft(const struct zmeshd_state *st, size_t idx,
+				       const struct zmesh_radio_ir *rad)
+{
+	const struct zmesh_ac_store *ac = st->mgmt ? st->mgmt->active : NULL;
+	const struct zmesh_node_ir *nd = &st->nodes[idx];
+	const struct zmesh_ap_group *group;
+	uint8_t i;
+
+	if (!ac || ac->flat || strcmp(nd->proto_id, "owrt_ubus") != 0)
+		return ZMESHD_NR_FT_INHERIT;
+	if (st->roam_cfg.global_11r_off || st->node_ft_pushed[idx] != 1 ||
+	    !rad->ssid[0] || rad->band > 1U)
+		return ZMESHD_NR_FT_OFF;
+
+	group = zmesh_mgmt_group_for_node(ac, nd->al_mac);
+	for (i = 0U; group && i < group->profile_count; ++i) {
+		uint8_t j = group->profile_indices[i];
+		const struct zmesh_wlan_profile *p;
+
+		if (j >= ac->profile_count)
+			continue;
+		p = &ac->profiles[j];
+		if (!profile_in_plan(nd, p) || !owrt_primary_candidate(p) ||
+		    (p->band_mask && !(p->band_mask & (1U << rad->band))))
+			continue;
+		return strcmp(p->ssid, rad->ssid) == 0 && node_supports_ft_11r(st, nd, p) ?
+		       ZMESHD_NR_FT_ON : ZMESHD_NR_FT_OFF;
+	}
+	return ZMESHD_NR_FT_OFF;
+}
+
 ZMESH_NOINLINE
 void zmesh_reconcile_build_node_plan(const struct zmeshd_state *st,
 				     const struct zmesh_node_ir *nd,
@@ -279,12 +320,7 @@ void zmesh_reconcile_build_node_plan(const struct zmeshd_state *st,
 			if (pidx >= ac->profile_count)
 				continue;
 			p = &ac->profiles[pidx];
-			if (!p->enabled || !p->ssid[0])
-				continue;
-			/* Skip untouched factory default "ZMesh" with empty passphrase */
-			if (nd && p->passphrase[0] == '\0' &&
-			    (p->akm_mask & ZMESH_AKM_OPEN) == 0U &&
-			    strcmp(p->ssid, "ZMesh") == 0)
+			if (!profile_in_plan(nd, p))
 				continue;
 
 			if (p->vlan_id >= 2U && !can_vlan) {

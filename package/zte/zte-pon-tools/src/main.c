@@ -2336,8 +2336,17 @@ int main(int argc, char **argv)
 		}
 		if (ctx->pon_fd >= 0 && now_ms >= ctx->next_peers_sync_ms) {
 			ctx->next_peers_sync_ms = now_ms + ZTE_PEERS_SYNC_MS;
-			if (!zte_mode_is_epon(ctx->cfg.pon_mode))
-				(void)zte_peers_sync(ctx->pon_fd, false);
+			if (!zte_mode_is_epon(ctx->cfg.pon_mode)) {
+				/* GET_INFO acknowledges POLLPRI on its file description.
+				 * Never consume the OMCI loop's state change here.
+				 */
+				int fd = open(dev_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+
+				if (fd >= 0) {
+					(void)zte_peers_sync(fd, false);
+					close(fd);
+				}
+			}
 		}
 		if (ctx->olt_reboot_due_ms) {
 			if (now_ms >= ctx->olt_reboot_due_ms) {

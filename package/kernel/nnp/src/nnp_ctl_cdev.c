@@ -43,6 +43,7 @@
 #include "nnp_pon_hw.h"
 #include "nnp_ext_api.h"
 #include "nnp_uapi.h"
+#include "nnp_coord.h"
 #include "nnp_ext_internal.h"
 
 #define NNP_CTL_CLIENT_PLCR_BASE	1U
@@ -1284,6 +1285,15 @@ static long nnp_ctl_qos_op(struct nnp_ctl_state *ctl, void __user *argp)
 	}
 	mutex_unlock(&g_nnp_ctl_lock);
 
+	if (!ret) {
+		struct nnp_coord_inval_ev ev;
+
+		memset(&ev, 0, sizeof(ev));
+		ev.kind = NNP_COORD_INVAL_POLICY_QOS;
+		ev.flags = NNP_COORD_INVAL_F_RESYNC_FT;
+		nnp_coord_inval_async(vpriv, &ev);
+	}
+
 	kfree(req);
 	return ret;
 }
@@ -1881,6 +1891,15 @@ static long nnp_ctl_tun_op(struct nnp_ctl_state *ctl, void __user *argp)
 		req->rx_xmit_packets = nnp_rx_sum_fakeip(vpriv);
 	}
 	mutex_unlock(&g_nnp_ctl_lock);
+
+	if (!ret && req->op == ZTE_NPU_TUN_OP_SET_CMD) {
+		struct nnp_coord_inval_ev ev;
+
+		memset(&ev, 0, sizeof(ev));
+		ev.kind = NNP_COORD_INVAL_POLICY_TUN;
+		ev.flags = NNP_COORD_INVAL_F_RESYNC_FT;
+		nnp_coord_inval_async(vpriv, &ev);
+	}
 
 	if (!ret && copy_to_user(argp, req, sizeof(*req)))
 		ret = -EFAULT;
@@ -2614,6 +2633,17 @@ static int nnp_ctl_tun_cfg_v2(struct nnp_ctl_state *ctl, void __user *argp)
 	req->tx_dl_sqm_punts = (u64)atomic64_read(&ctl->tun_stats.tx_dl_sqm_punts);
 	mutex_unlock(&g_nnp_ctl_lock);
 
+	if (!ret && (req->op == ZTE_NPU_TUN_V2_OP_APPLY_FULL ||
+		     req->op == ZTE_NPU_TUN_V2_OP_UPDATE_PORTS ||
+		     req->op == ZTE_NPU_TUN_V2_OP_DISABLE)) {
+		struct nnp_coord_inval_ev ev;
+
+		memset(&ev, 0, sizeof(ev));
+		ev.kind = NNP_COORD_INVAL_POLICY_TUN;
+		ev.flags = NNP_COORD_INVAL_F_RESYNC_FT;
+		nnp_coord_inval_async(vpriv, &ev);
+	}
+
 	if (copy_to_user(argp, req, sizeof(*req)))
 		ret = -EFAULT;
 	kfree(req);
@@ -2841,6 +2871,8 @@ static long nnp_ctl_unlocked_ioctl(struct file *file, unsigned int cmd,
 		return nnp_xlate_offload_flow_op_ioctl(ctl->vpriv, argp);
 	case NNP_IOC_XLATE_STATS:
 		return nnp_xlate_offload_stats_ioctl(ctl->vpriv, argp);
+	case NNP_IOC_PIPELINE_QUERY:
+		return nnp_coord_pipeline_query_ioctl(ctl->vpriv, argp);
 	default:
 		return -ENOTTY;
 	}
@@ -3304,6 +3336,69 @@ static int nnp_dbg_usb_show(struct seq_file *m, void *v)
 }
 DEFINE_SHOW_ATTRIBUTE(nnp_dbg_usb);
 
+static int nnp_dbg_pipeline_show(struct seq_file *m, void *v)
+{
+	struct nnp_kmod_priv *vpriv = m->private;
+
+	nnp_coord_pipeline_debugfs_show(m, vpriv);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(nnp_dbg_pipeline);
+
+static int nnp_dbg_admit_chain_show(struct seq_file *m, void *v)
+{
+	struct nnp_kmod_priv *vpriv = m->private;
+
+	nnp_coord_admit_debugfs_show(m, vpriv);
+	return 0;
+}
+
+static int nnp_dbg_admit_chain_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, nnp_dbg_admit_chain_show, inode->i_private);
+}
+
+static ssize_t nnp_dbg_admit_chain_write(struct file *file,
+					 const char __user *buf, size_t count,
+					 loff_t *ppos)
+{
+	struct seq_file *sf = file->private_data;
+	struct nnp_kmod_priv *vpriv = sf ? sf->private : NULL;
+	char kbuf[32];
+	size_t n;
+	u8 mode;
+
+	if (!vpriv || count == 0U)
+		return -EINVAL;
+	if (!capable(CAP_NET_ADMIN))
+		return -EPERM;
+	n = min(count, sizeof(kbuf) - 1U);
+	if (copy_from_user(kbuf, buf, n))
+		return -EFAULT;
+	kbuf[n] = '\0';
+	if (sysfs_streq(kbuf, "0") || sysfs_streq(kbuf, "off"))
+		mode = NNP_COORD_TUN_GUARD_OFF;
+	else if (sysfs_streq(kbuf, "1") || sysfs_streq(kbuf, "dry-run"))
+		mode = NNP_COORD_TUN_GUARD_DRY_RUN;
+	else if (sysfs_streq(kbuf, "2") || sysfs_streq(kbuf, "enforce"))
+		mode = NNP_COORD_TUN_GUARD_ENFORCE;
+	else
+		return -EINVAL;
+
+	if (nnp_coord_set_tun_guard_mode(vpriv, mode) != 0)
+		return -ENODEV;
+	return (ssize_t)count;
+}
+
+static const struct file_operations nnp_dbg_admit_chain_fops = {
+	.owner   = THIS_MODULE,
+	.open    = nnp_dbg_admit_chain_open,
+	.read    = seq_read,
+	.write   = nnp_dbg_admit_chain_write,
+	.llseek  = seq_lseek,
+	.release = single_release,
+};
+
 void nnp_ctl_cdev_register_debugfs(struct nnp_kmod_priv *vpriv,
 				   struct dentry *dbg_dir)
 {
@@ -3312,6 +3407,10 @@ void nnp_ctl_cdev_register_debugfs(struct nnp_kmod_priv *vpriv,
 
 	debugfs_create_file("ext_hooks", 0444, dbg_dir, vpriv,
 			    &nnp_dbg_ext_hooks_fops);
+	debugfs_create_file("admit_chain", 0644, dbg_dir, vpriv,
+			    &nnp_dbg_admit_chain_fops);
+	debugfs_create_file("pipeline", 0444, dbg_dir, vpriv,
+			    &nnp_dbg_pipeline_fops);
 	debugfs_create_file("pon_status", 0444, dbg_dir, vpriv,
 			    &nnp_dbg_pon_status_fops);
 	debugfs_create_file("pon_hw_regs", 0444, dbg_dir, vpriv,

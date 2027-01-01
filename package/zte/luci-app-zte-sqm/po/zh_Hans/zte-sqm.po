@@ -9,9 +9,6 @@ msgstr ""
 msgid "\" ("
 msgstr "」载入规则（"
 
-msgid "\" (↑"
-msgstr "」启用 NPU PLCR-4K 硬件限速（↑"
-
 msgid "\" category: active time, traffic and limits for all apps"
 msgstr "」分类下全部应用的活跃时长、流量与限速操作"
 
@@ -582,9 +579,6 @@ msgstr "应用阻断（TCP RST 快速阻断 + 自动踢除已卸载 NPU 硬件�
 msgid "Applied NPU MAC rate limit for %s (↑ %s / ↓ %s)."
 msgstr "已对终端 %s 应用 NPU 硬件 MAC 限速（↑ %s / ↓ %s）。"
 
-msgid "Applied NPU PLCR-4K hardware limit to \""
-msgstr "已对「"
-
 msgid "Applied NPU hardware PLCR cap (↑ %s / ↓ %s)."
 msgstr "已下发 NPU 硬件 PLCR 令牌桶限速（↑ %s / ↓ %s）。"
 
@@ -882,9 +876,6 @@ msgstr "无法手动归档行为历史。"
 msgid "Cannot capture: device state not read yet"
 msgstr "无法捕获：尚未读取到设备状态"
 
-msgid "Cannot clear hardware limit rules."
-msgstr "无法清除硬件限速规则。"
-
 msgid "Cannot read alert history: the read command failed, or this account lacks read permission."
 msgstr "无法读取告警历史：读取命令执行失败，或当前账号缺少只读权限。"
 
@@ -1050,9 +1041,6 @@ msgstr "已清空全部 L7 应用与分类硬件限速规则。"
 msgid "Cleared all learned P2P states."
 msgstr "已清空全部 P2P 学习状态。"
 
-msgid "Cleared all per-flow, group, and MAC hardware rate limits."
-msgstr "已清空全部单流、流组与整机 MAC 硬件限速。"
-
 msgid "Cleared hardware MAC rate limit for %s."
 msgstr "已解除 %s 的整机硬件 MAC 限速。"
 
@@ -1136,6 +1124,9 @@ msgstr "命令返回成功，但规则未真正生效"
 
 msgid "Command succeeded, but the change is not yet reflected in device state"
 msgstr "命令返回成功，但变更未在设备状态中生效"
+
+msgid "Commands to clear app, flow, port group and device limits completed."
+msgstr "应用、单流、同端口业务流组和整机限速的清除命令均已执行成功。"
 
 msgid "Common presets (uplink / downlink)"
 msgstr "常用限速档位（上行 / 下行）"
@@ -2547,6 +2538,9 @@ msgstr "无需复现。"
 msgid "No rules available: Q0–Q7 stay even, only aggregate shaping and host/app limits apply. To respect software copyright, this plugin ships no rule database or rule content;"
 msgstr "当前没有可用规则：Q0–Q7 不会划分，仅总带宽整形与主机/应用限速生效。为尊重软件版权，本插件不内置规则库或规则内容；"
 
+msgid "No runtime limit could be confirmed for the selected app or category and client scope."
+msgstr "未能确认所选应用或分类在指定终端范围内有对应的运行时限速规则。"
+
 msgid "No slot traffic data yet"
 msgstr "暂无时段流量数据"
 
@@ -3522,6 +3516,9 @@ msgstr "已保存并立即同步 NPU L7 管控策略与防火墙集合。"
 msgid "Saved custom_oaf.cfg and hot-reloaded OAF signatures (SNI domains: %d, L7 signatures: %d)."
 msgstr "已保存 custom_oaf.cfg 并完成热重载（当前域名规则：%d 条，七层签名：%d 条）。"
 
+msgid "Saved the limit for %s (↑ %s / ↓ %s kbps) and found a runtime rule for this target."
+msgstr "已保存「%s」的限速配置（↑ %s / ↓ %s kbps），并在运行时规则表中找到对应目标。"
+
 msgid "Saving and applying NPU configuration…"
 msgstr "正在保存并应用 NPU 配置…"
 
@@ -3909,6 +3906,9 @@ msgstr "PLCR 4095 独立下行根管道仅对 WAN 入向流量控速与 L4S 打�
 msgid "The accepted range is widened to 0-100 so existing values such as 100 are not treated as invalid."
 msgstr "取值范围放宽到 0–100，避免已有配置（例如 100）被判为非法。"
 
+msgid "The command returned no exit code."
+msgstr "命令未返回退出码。"
+
 msgid "The command succeeded but the rule is not present in the hardware list, so it did not take effect."
 msgstr "命令返回成功，但硬件列表中未出现该规则，说明规则未真正生效。"
 
@@ -3920,6 +3920,9 @@ msgstr "当前队列划分已生效，权重会立即热生效。"
 
 msgid "The queue split is inactive; weights are saved and applied automatically once it activates."
 msgstr "当前队列未划分，权重会保存并在队列划分生效时自动应用。"
+
+msgid "The rate-limited filter and count only include connections mapped to a flow or port group rule. They do not cover all app limits or indicate hardware drops."
+msgstr "“已限速”的筛选和计数只包含能匹配到单条连接或同端口业务流组规则的连接，未覆盖所有应用限速，也不能据此判断硬件是否丢包。"
 
 msgid "This account is read-only"
 msgstr "当前账号只有只读权限"

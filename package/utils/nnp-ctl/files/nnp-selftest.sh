@@ -42,6 +42,18 @@ rollback_legacy_now() {
 	ip link set br-lan up 2>/dev/null || true
 }
 
+verify_sums() (
+	cd "$1" || exit 1
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum -c SHA256SUMS >/dev/null
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 -c SHA256SUMS >/dev/null
+	else
+		echo "[ERR] firmware verification requires sha256sum or shasum" >&2
+		exit 1
+	fi
+)
+
 verify_chip_fw() {
 	chip="$1"
 	case "$chip" in
@@ -56,11 +68,7 @@ verify_chip_fw() {
 	[ -d "$cdir" ] || { echo "[ERR] missing firmware directory: $cdir" >&2; return 1; }
 	[ -f "$cdir/SHA256SUMS" ] || { echo "[ERR] missing $cdir/SHA256SUMS" >&2; return 1; }
 
-	if command -v sha256sum >/dev/null 2>&1; then
-		(cd "$cdir" && sha256sum -c SHA256SUMS >/dev/null)
-	elif command -v shasum >/dev/null 2>&1; then
-		(cd "$cdir" && shasum -a 256 -c SHA256SUMS >/dev/null)
-	fi
+	verify_sums "$cdir" || return 1
 
 	for b in $FW_BINS; do
 		[ -f "$cdir/$b" ] || { echo "[ERR] missing firmware image: $cdir/$b" >&2; return 1; }
@@ -104,11 +112,7 @@ case "${1:-}" in
 	target_chip="${2:-all}"
 	if [ "$target_chip" = "all" ]; then
 		if [ -f "$FW_ROOT/SHA256SUMS" ]; then
-			if command -v sha256sum >/dev/null 2>&1; then
-				(cd "$FW_ROOT" && sha256sum -c SHA256SUMS >/dev/null)
-			elif command -v shasum >/dev/null 2>&1; then
-				(cd "$FW_ROOT" && shasum -a 256 -c SHA256SUMS >/dev/null)
-			fi
+			verify_sums "$FW_ROOT" || exit 1
 		fi
 		verify_chip_fw zx279133
 		verify_chip_fw zx279132

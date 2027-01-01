@@ -847,7 +847,10 @@ struct fttr_ctx {
 	uint8_t host_mac[6];
 	bool hw_ready;
 	bool laser_on;
-	bool sysfs_synced;
+	bool hw_upstream_checked;
+	bool device_hairpin_synced;
+	bool bridge_hairpin_synced;
+	bool onu_mask_synced;
 	uint32_t last_onu_mask;
 	bool last_hairpin;
 	bool last_hw_upstream;

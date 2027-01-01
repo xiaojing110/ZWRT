@@ -236,19 +236,28 @@ return view.extend({
 						E('td', { 'class': 'td left' }, (function() {
 							var hw = st.hw || {};
 							var tv2 = hw.tun_v2 || {};
+							if (tv2.available != null && Number(tv2.available) === 0)
+								tv2 = {};
 							var sec = hw.sec || {};
+							var v4 = tv2.bypass_v4_ranges, v6 = tv2.bypass_v6_ranges;
+							// Some drivers leave GET_STATS range counts at their initial zero.
+							var ranges = (v4 == null ? '—' : v4) + ' / ' + (v6 == null ? '—' : v6);
+							if (String(v4) === '0' || String(v6) === '0')
+								ranges += _('（0 也可能表示驱动未上报）');
 							return [
-								tv2.active
-									? api.badge('success', (tv2.soc || 'ZX279133') + ' TUN v2 (0x0e)')
-									: api.badge('neutral', _('TUN v2 未激活')),
-								tv2.ppu_dport_armed
-									? api.badge('info', 'SDT 0x4e (16KiB)')
-									: api.badge('neutral', 'DPORT Off'),
+								tv2.active == null ? api.badge('neutral', _('TUN v2 状态未知'))
+									: Number(tv2.active) === 1
+										? api.badge('success', (tv2.soc ? tv2.soc + ' ' : '') + 'TUN v2 (0x0e)')
+										: api.badge('neutral', _('TUN v2 未激活')),
+								tv2.ppu_dport_armed == null ? api.badge('neutral', _('DPORT 状态未知'))
+									: Number(tv2.ppu_dport_armed) === 1
+										? api.badge('info', 'SDT 0x4e (16KiB)')
+										: api.badge('neutral', 'DPORT Off'),
 								sec.available
 									? api.badge('success', 'BTTL SEC Q' + (sec.queue_id != null ? sec.queue_id : 0))
 									: api.badge('neutral', _('SEC 软件栈')),
-								E('span', {}, _('绕行区间 IPv4/v6: ') + (tv2.bypass_v4_ranges || 0) + ' / ' + (tv2.bypass_v6_ranges || 0) +
-									_(' ｜ Direct-HT: ') + (tv2.direct_ht_entries || 0))
+								E('span', {}, _('绕行区间 IPv4/v6: ') + ranges +
+									_(' ｜ Direct-HT: ') + (tv2.direct_ht_entries == null ? '—' : tv2.direct_ht_entries))
 							];
 						})())
 					]),

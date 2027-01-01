@@ -111,6 +111,20 @@ void nnp_xlate_offload_on_fw_reload(struct nnp_kmod_priv *vpriv);
 #ifdef NNP_HAS_XLATE_OFFLOAD
 void nnp_xlate_offload_flush_ports_mask_locked(struct nnp_kmod_priv *vpriv,
 					       u64 hw_port_mask);
+u32 nnp_xlate_offload_flush_ports_mask_count_locked(struct nnp_kmod_priv *vpriv,
+						    u64 hw_port_mask);
+u32 nnp_xlate_offload_flush_mac_locked(struct nnp_kmod_priv *vpriv,
+				       const u8 mac[6], bool flush_all);
+u32 nnp_xlate_offload_flush_ip4_locked(struct nnp_kmod_priv *vpriv, u32 ip4_h);
+u32 nnp_xlate_offload_flush_ip6_locked(struct nnp_kmod_priv *vpriv,
+				       const u32 ip6_h[4]);
+bool nnp_xlate_offload_trace_lookup_locked(const struct nnp_kmod_priv *vpriv,
+					   bool is_ipv6, u8 in_port, u8 proto,
+					   u32 sip4, u32 dip4,
+					   const u32 sip6[4], const u32 dip6[4],
+					   u16 sport, u16 dport,
+					   u8 *out_sdt_no, bool *out_in_ddr,
+					   u32 *out_pair_id, u16 *out_nh_idx9);
 #else
 static inline void
 nnp_xlate_offload_flush_ports_mask_locked(struct nnp_kmod_priv *vpriv,
@@ -118,6 +132,53 @@ nnp_xlate_offload_flush_ports_mask_locked(struct nnp_kmod_priv *vpriv,
 {
 	(void)vpriv;
 	(void)hw_port_mask;
+}
+static inline u32
+nnp_xlate_offload_flush_ports_mask_count_locked(struct nnp_kmod_priv *vpriv,
+						u64 hw_port_mask)
+{
+	(void)vpriv;
+	(void)hw_port_mask;
+	return 0U;
+}
+static inline u32
+nnp_xlate_offload_flush_mac_locked(struct nnp_kmod_priv *vpriv,
+				   const u8 mac[6], bool flush_all)
+{
+	(void)vpriv;
+	(void)mac;
+	(void)flush_all;
+	return 0U;
+}
+static inline u32
+nnp_xlate_offload_flush_ip4_locked(struct nnp_kmod_priv *vpriv, u32 ip4_h)
+{
+	(void)vpriv;
+	(void)ip4_h;
+	return 0U;
+}
+static inline u32
+nnp_xlate_offload_flush_ip6_locked(struct nnp_kmod_priv *vpriv,
+				   const u32 ip6_h[4])
+{
+	(void)vpriv;
+	(void)ip6_h;
+	return 0U;
+}
+static inline bool
+nnp_xlate_offload_trace_lookup_locked(const struct nnp_kmod_priv *vpriv,
+				      bool is_ipv6, u8 in_port, u8 proto,
+				      u32 sip4, u32 dip4,
+				      const u32 sip6[4], const u32 dip6[4],
+				      u16 sport, u16 dport,
+				      u8 *out_sdt_no, bool *out_in_ddr,
+				      u32 *out_pair_id, u16 *out_nh_idx9)
+{
+	(void)vpriv; (void)is_ipv6; (void)in_port; (void)proto;
+	(void)sip4; (void)dip4; (void)sip6; (void)dip6;
+	(void)sport; (void)dport; (void)out_sdt_no; (void)out_in_ddr;
+	(void)out_pair_id; (void)out_nh_idx9;
+	return false;
 }
 #endif
 long nnp_xlate_offload_flow_op_ioctl(struct nnp_kmod_priv *vpriv,

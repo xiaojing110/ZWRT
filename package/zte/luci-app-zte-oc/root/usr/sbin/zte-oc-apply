@@ -80,6 +80,12 @@ apply_clocks() {
 		fi
 	fi
 
+	# Pre-select explicit independent CCI (500/400 MHz) before changing the
+	# NPU PLL so there is no transient high-frequency CCI exposure window.
+	if [ "$SOC" = "zx279133" ] && { [ "$cci" = "500" ] || [ "$cci" = "400" ]; }; then
+		printf '%s\n' "$cci" > "$SYSFS/cci_mode" || return $?
+	fi
+
 	printf '%s\n' "$npu" > "$SYSFS/npu_freq_mhz" || return $?
 	printf '%s\n' "$cci" > "$SYSFS/cci_mode" || return $?
 	printf '%s\n' "$nppt" > "$SYSFS/nppt_freq_mhz" || return $?

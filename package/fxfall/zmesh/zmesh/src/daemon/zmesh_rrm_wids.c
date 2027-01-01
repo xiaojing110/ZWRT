@@ -229,6 +229,7 @@ size_t zmesh_rrm_balance_tick(struct zmeshd_state *st, uint64_t now_ms)
 		int8_t best_rssi = -127;
 		uint8_t best_slot = 0xFFU, best_band = 0U, best_chan = 0U;
 		uint16_t best_bw = 80U;
+		enum zmeshd_nr_ft best_ft = ZMESHD_NR_FT_INHERIT;
 		uint8_t best_bssid[6];
 		uint8_t best_al[6];
 
@@ -326,6 +327,7 @@ size_t zmesh_rrm_balance_tick(struct zmeshd_state *st, uint64_t now_ms)
 				if (est > best_rssi) {
 					best_rssi = est;
 					best_slot = dslot;
+					best_ft = zmesh_owrt_radio_ft(st, ni, r);
 					best_band = r->band;
 					best_chan = r->channel;
 					best_bw   = r->bw_mhz ? r->bw_mhz : 80U;
@@ -353,7 +355,8 @@ size_t zmesh_rrm_balance_tick(struct zmeshd_state *st, uint64_t now_ms)
 			req.disassoc_timer = 0U;
 			req.steer_flags    = ZMESH_STEER_F_SOFT; /* disassoc_imminent = 0 */
 			if (zmesh_build_11k_nr_body(best_bssid, best_band, best_chan, best_bw,
-						    true, st->effective_11r, true, 255U,
+						    true, zmeshd_nr_ft_enabled(best_ft, st->effective_11r),
+						    true, 255U,
 						    nr_raw, sizeof(nr_raw),
 						    req.cand_nr_hex[0],
 						    sizeof(req.cand_nr_hex[0])) > 0U) {

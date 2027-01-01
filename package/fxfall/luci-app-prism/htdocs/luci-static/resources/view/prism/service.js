@@ -35,6 +35,47 @@ function secStatus(st, sec, detail) {
 	return api.badge('notice', label);
 }
 
+function tunStats(hw) {
+	var tv2 = hw.tun_v2 || {};
+	// A failed prism-mem probe supplies false flags and placeholder zeros.
+	return tv2.available != null && Number(tv2.available) === 0 ? {} : tv2;
+}
+
+function counter(value) {
+	return value == null || value === '' ? '—' : value;
+}
+
+function tunStatus(tv2, raw) {
+	var active = tv2.active;
+	if (active == null) {
+		// tun-stat and debugfs report active, tun-get may also report enabled.
+		var npu = api.parseKvLine(raw || '');
+		active = npu.active;
+		if (active == null && npu.enabled === '1')
+			return api.badge('neutral', _('NPU TUN 已启用，激活状态未知'));
+		if (active == null && npu.enabled === '0')
+			return api.badge('neutral', _('NPU TUN 配置未启用'));
+		if (active === '1' && npu.rx_xmit_packets != null)
+			return api.badge('info', _('NPU TUN 已激活，rx_xmit_packets=') + npu.rx_xmit_packets);
+		tv2 = {
+			soc: npu.soc,
+			rx_fakeip_hits: npu.rx_fakeip != null ? npu.rx_fakeip : npu.fakeip_hits,
+			rx_route_hits: npu.rx_route != null ? npu.rx_route : npu.route_hits,
+			tx_dl_direct_pkts: npu.tx_dl_direct
+		};
+	}
+	if (active === false || active === 0 || active === '0')
+		return api.badge('neutral', _('NPU TUN 未激活'));
+	if (active !== true && active !== 1 && active !== '1')
+		return api.badge('neutral', _('NPU TUN 状态未知'));
+
+	// The same packet can hit Fake-IP and then receive a routing mark.
+	return api.badge('info', _('NPU TUN 已激活') + (tv2.soc ? ' (' + tv2.soc + ')' : '') +
+		_(' · Fake-IP 命中 ') + counter(tv2.rx_fakeip_hits) +
+		_(' / 路由命中 ') + counter(tv2.rx_route_hits) +
+		_(' / DL ') + counter(tv2.tx_dl_direct_pkts));
+}
+
 function modeLabel(mode) {
 	if (mode === 'global')
 		return _('全局转发 (Global)');
@@ -283,7 +324,7 @@ return view.extend({
 			st = st || latestSt || {};
 			var hw = st.hw || {};
 			var sec = hw.sec || {};
-			var tv2 = hw.tun_v2 || {};
+			var tv2 = tunStats(hw);
 			var npuWidget = npuOption.getUIElement('config');
 			var hwData = {
 				hw: {
@@ -331,27 +372,32 @@ return view.extend({
 				E('tr', { 'class': 'tr' }, [
 					E('td', { 'class': 'td left', 'width': '26%' }, E('strong', {}, _('SoC 与 PPU 微码槽位'))),
 					E('td', { 'class': 'td left' }, [
-						api.badge(tv2.available ? 'info' : 'neutral', tv2.soc || 'ZX279133 / ZX279132'),
-						tv2.ppu_tun_armed ? api.badge('success', 'ZFP_TUN Armed') : api.badge('neutral', 'ZFP_TUN Idle'),
-						tv2.ppu_dport_armed ? api.badge('success', 'ZFP_TUN_DPORT (SDT 0x4e 16KiB)') : api.badge('neutral', 'DPORT Bypass Idle'),
-						tv2.dl_direct_ready ? api.badge('success', _('286 下行快路已挂载')) : api.badge('neutral', _('286 标准栈'))
+						api.badge(tv2.available ? 'info' : 'neutral', tv2.soc || _('SoC 未上报')),
+						tv2.ppu_tun_armed == null ? api.badge('neutral', _('PPU TUN 状态未知'))
+							: Number(tv2.ppu_tun_armed) === 1 ? api.badge('success', 'ZFP_TUN Armed') : api.badge('neutral', 'ZFP_TUN Idle'),
+						tv2.ppu_dport_armed == null ? api.badge('neutral', _('DPORT 状态未知'))
+							: Number(tv2.ppu_dport_armed) === 1 ? api.badge('success', 'ZFP_TUN_DPORT (SDT 0x4e 16KiB)') : api.badge('neutral', 'DPORT Bypass Idle'),
+						Number(tv2.dl_direct_ready) === 1
+							? api.badge('info', _('下行就绪标志为 1（请另核对配置和流量）'))
+							: api.badge('neutral', _('下行直转未就绪或驱动未上报'))
 					])
 				]),
 				E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td left' }, E('strong', {}, _('IDM 上下行硬件计数'))),
+					E('td', { 'class': 'td left' }, E('strong', {}, _('TUN 上下行计数'))),
 					E('td', { 'class': 'td left' }, [
-						E('span', {}, _('Fake-IP: ') + (tv2.rx_fakeip_hits || 0) +
-							_(' ｜ Real-IP 路由: ') + (tv2.rx_route_hits || 0) +
-							_(' ｜ 端口绕行: ') + (tv2.rx_dport_bypasses || 0) +
-							_(' ｜ CN/ACL 绕行: ') + (tv2.rx_cn_acl_bypasses || 0) +
-							_(' ｜ DL 直转/SQM 退避: ') + (tv2.tx_dl_direct_pkts || 0) + ' / ' + (tv2.tx_dl_sqm_punts || 0))
+						E('span', {}, _('Fake-IP: ') + counter(tv2.rx_fakeip_hits) +
+							_(' ｜ 路由命中: ') + counter(tv2.rx_route_hits) +
+							_(' ｜ 端口绕行: ') + counter(tv2.rx_dport_bypasses) +
+							_(' ｜ CN/ACL 绕行: ') + counter(tv2.rx_cn_acl_bypasses) +
+							_(' ｜ DL 直转/SQM 退避: ') + counter(tv2.tx_dl_direct_pkts) + ' / ' + counter(tv2.tx_dl_sqm_punts)),
+						E('div', { 'class': 'text-muted' }, _('同一包可能同时命中 Fake-IP 和路由计数。零值也可能表示驱动未统计。'))
 					])
 				]),
 				E('tr', { 'class': 'tr' }, [
 					E('td', { 'class': 'td left' }, E('strong', {}, _('动态直连缓存 & BTTL SEC'))),
 					E('td', { 'class': 'td left' }, [
-						E('span', {}, _('Direct-HT 条目: ') + (tv2.direct_ht_entries || 0) +
-							_(' (命中 ') + (tv2.rx_direct_ht_hits || 0) + _(') ｜ ')),
+						E('span', {}, _('Direct-HT 条目: ') + counter(tv2.direct_ht_entries) +
+							_(' (命中 ') + counter(tv2.rx_direct_ht_hits) + _(') ｜ ')),
 						secStatus(st, sec, true),
 						flushBtn
 					])
@@ -477,10 +523,8 @@ return view.extend({
 
 		var renderStatusSection = function(st) {
 			st = st || {};
-			var npu = api.parseKvLine(st.npu_tun || '');
 			var hw = st.hw || {};
 			var sec = hw.sec || {};
-			var tv2 = hw.tun_v2 || {};
 			var coreType = st.core_type || uci.get('prism', 'config', 'core_type') || 'mihomo';
 			var coreLabel = (coreType === 'singbox') ? 'sing-box' : 'Mihomo';
 			var ctrlPort = st.ctrl_port || uci.get('prism', 'config', 'ctrl_port') || '9090';
@@ -494,14 +538,7 @@ return view.extend({
 				? api.badge('notice', _('混合零拷贝 (TPROXY + TUN)'))
 				: api.badge('notice', _('TUN 内核栈 (') + (st.tun_device || 'prism0') + ')');
 
-			var npuBadge = tv2.active
-				? api.badge('success', _('ZFP4 NPU v2 (') + (tv2.soc || 'ZX279133') +
-					_(' · 直灌 ') + ((Number(tv2.rx_fakeip_hits || 0) + Number(tv2.rx_route_hits || 0))) +
-					_(' / DL ') + (tv2.tx_dl_direct_pkts || 0) + ')')
-				: ((npu.enabled === '1')
-					? api.badge('success', _('NPU 直通已就绪 (直灌 ') + (npu.rx_xmit_packets || '0') + _(' 包)'))
-					: api.badge('neutral', _('软件标准转发')));
-
+			var npuBadge = tunStatus(tunStats(hw), st.npu_tun);
 			var secBadge = secStatus(st, sec, false);
 
 			var dashLink = E('a', {

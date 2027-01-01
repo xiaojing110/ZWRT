@@ -777,6 +777,31 @@ static void test_m5_zte_stock_ft(void)
 	printf("[PASS] M5-R9: 802.11r on stock ZTE slaves with WPA2-PSK only\n");
 }
 
+/* Compare the reports installed in hostapd and the candidates exposed by
+ * the RPC against the selected profile, independently of the wire bit layout. */
+static void check_owrt_nr(struct zmeshd_state *st, bool low_ft, bool high_ft)
+{
+	char *status = malloc(ZMESH_IPC_MAX_RESP);
+	uint8_t i;
+
+	assert(status);
+	format_roam_status_json(st, status, ZMESH_IPC_MAX_RESP);
+	for (i = 0U; i < 2U; ++i) {
+		const struct zmesh_radio_ir *r = &st->nodes[0].radios[i];
+		struct zmesh_nr_entry_ir e;
+		char expected[33];
+
+		assert(zmeshd_synthesize_nr_for_radio(st, NULL, r->ssid, i, &e, 1U, NULL) == 1U);
+		assert(zmesh_build_11k_nr_body(r->bssid, i, r->channel, 20U, true,
+					       i ? high_ft : low_ft, true, 255U,
+					       NULL, 0U, expected, sizeof(expected)) == 16U);
+		assert(!strcmp(e.btm_hex32, expected));
+		assert(!strncmp(e.nr_hex26, expected, 26U));
+		assert(strstr(status, expected));
+	}
+	free(status);
+}
+
 /* The global mode mirrors the first untagged profile in the legacy IR.
  * Disabling that profile must not gate off an explicit 5 GHz profile. */
 static void test_m5_owrt_profile_gate(void)
@@ -791,6 +816,7 @@ static void test_m5_owrt_profile_gate(void)
 	struct zmeshd_state *st = zmeshd_state_alloc();
 	struct zmesh_node_ir *n;
 	char path[] = "/tmp/zmesh-m5-ac-XXXXXX";
+	uint32_t sig;
 	int fd;
 
 	assert(st && st->mgmt);
@@ -802,6 +828,37 @@ static void test_m5_owrt_profile_gate(void)
 	assert(st->roam_cfg.roam_11r_mode == ZMESH_11R_OFF);
 	zmeshd_reconcile_ft_state(st, st->boot_ms + 1000ULL);
 	assert(!st->effective_11r && st->node_ft_pushed[0] == 1);
+	n->radio_count = 2U;
+	n->radios[0].present = n->radios[0].bssid_verified = true;
+	n->radios[0].band = 0U;
+	n->radios[0].channel = 6U;
+	memcpy(n->radios[0].bssid, mac, 6U);
+	strcpy(n->radios[0].ssid, "Low");
+	n->radios[1] = n->radios[0];
+	n->radios[1].band = 1U;
+	n->radios[1].channel = 36U;
+	n->radios[1].bssid[5]++;
+	strcpy(n->radios[1].ssid, "High");
+	check_owrt_nr(st, false, true);
+
+	/* Change just the secondary profile while the scalar gate stays on. */
+	st->mgmt->active->profiles[0].roam_11r_mode = ZMESH_11R_ON;
+	sync_state_from_v3_ac_store(st);
+	check_owrt_nr(st, true, true);
+	sig = compute_cluster_nr_topo_sig(st);
+	st->mgmt->active->profiles[1].roam_11r_mode = ZMESH_11R_OFF;
+	check_owrt_nr(st, true, false);
+	assert(sig != compute_cluster_nr_topo_sig(st));
+	st->mgmt->active->profiles[1].roam_11r_mode = ZMESH_11R_ON;
+	strcpy(n->radios[1].ssid, "Previous");
+	check_owrt_nr(st, true, false);
+	strcpy(n->radios[1].ssid, "High");
+	assert(st->mgmt->active->groups[0].profile_count == 2U);
+	st->mgmt->active->groups[0].profile_count = 1U;
+	check_owrt_nr(st, true, false);
+	st->mgmt->active->groups[0].profile_count = 2U;
+	st->mgmt->active->profiles[0].roam_11r_mode = ZMESH_11R_OFF;
+	sync_state_from_v3_ac_store(st);
 	st->mgmt->active->profiles[1].roam_11r_mode = ZMESH_11R_AUTO;
 	zmeshd_reconcile_ft_state(st, st->boot_ms + 2000ULL);
 	assert(st->node_ft_pushed[0] == 0);
@@ -817,6 +874,7 @@ static void test_m5_owrt_profile_gate(void)
 	sync_state_from_v3_ac_store(st);
 	zmeshd_reconcile_ft_state(st, st->boot_ms + 4000ULL);
 	assert(st->node_ft_pushed[0] == 0);
+	check_owrt_nr(st, false, false);
 	fd = open(path, O_WRONLY | O_TRUNC);
 	assert(fd >= 0 && dprintf(fd, "%s", cfg) > 0);
 	assert(close(fd) == 0 && load_json_config(st, path));

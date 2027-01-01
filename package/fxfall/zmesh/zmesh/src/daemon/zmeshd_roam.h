@@ -149,6 +149,18 @@ struct zmesh_roam_trace_item {
 	char     action[20]; /* "reactive_roam", "soft_btm", "hard_btm", "btm_accept", "btm_reject" */
 };
 
+/* Keep radio capability separate from the per-profile FT setting. */
+enum zmeshd_nr_ft {
+	ZMESHD_NR_FT_INHERIT,
+	ZMESHD_NR_FT_OFF,
+	ZMESHD_NR_FT_ON
+};
+
+static inline bool zmeshd_nr_ft_enabled(enum zmeshd_nr_ft ft, bool fallback)
+{
+	return ft == ZMESHD_NR_FT_INHERIT ? fallback : ft == ZMESHD_NR_FT_ON;
+}
+
 struct zmesh_roam_cand_bss {
 	uint8_t               slot;            /* 0 = controller local_hapd, 1..16 = nodes[0..15] */
 	uint8_t               owner_al[6];
@@ -164,8 +176,14 @@ struct zmesh_roam_cand_bss {
 	uint8_t               hops;
 	bool                  is_he;
 	bool                  has_11r;
+	enum zmeshd_nr_ft     profile_ft;
 	int8_t                est_sta_rssi_dbm;/* ZMESH_RSSI_INVALID if unmeasured */
 };
+
+static inline bool zmeshd_candidate_ft(const struct zmesh_roam_cand_bss *cb, bool effective_11r)
+{
+	return cb->has_11r && zmeshd_nr_ft_enabled(cb->profile_ft, effective_11r);
+}
 
 struct zmesh_roam_steer_plan {
 	uint8_t                  src_slot;

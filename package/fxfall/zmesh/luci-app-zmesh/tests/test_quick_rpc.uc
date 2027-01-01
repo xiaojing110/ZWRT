@@ -9,8 +9,9 @@ global.__sched_reload = 0;
 global.__sync = 0;
 global.__leds = [];
 
-const m = loadfile(ARGV[0])()['luci.zmesh'];
 const D = ARGV[1];
+const rpc = replace(readfile(ARGV[0]), '/var/run/zmesh/guest-end', D + '/guest-end');
+const m = loadstring(rpc)()['luci.zmesh'];
 let fails = 0;
 
 function check(got, want, what) {
@@ -40,6 +41,31 @@ function quick(p) {
 function sent() {
 	return filter(split(trim(readfile(D + '/ctl.args') || ''), '\n'), (l) => index(l, 'node-action') == 0);
 }
+
+/* The native wireless page only receives the link decision. */
+function wifi_hint(extra, role, enabled) {
+	writefile(D + '/etc/zmesh', "config zmesh 'global'\n\toption enabled '" + (enabled ?? '1') +
+		"'\n\toption role '" + (role || 'controller') + "'\n\toption bridge 'test-hint'\n" + (extra || ''));
+	return m.get_wifi_hint.call({});
+}
+
+check(wifi_hint("option arch_mode 'zmesh_hybrid'\noption onboard_state 'standalone'\n"), { show: false }, 'wireless hint: untouched controller');
+check(wifi_hint("option arch_mode 'easymesh_std'\n"), { show: true }, 'wireless hint: EasyMesh selected');
+check(wifi_hint("option onboard_state 'configured'\n"), { show: true }, 'wireless hint: configured controller');
+check(wifi_hint("config node 'peer'\n"), { show: true }, 'wireless hint: adopted node');
+writefile(D + '/etc/zte_fttr', "config fttr 'global'\noption enabled '1'\n");
+check(wifi_hint(), { show: true }, 'wireless hint: FTTR master before profile setup');
+check(wifi_hint(null, 'main'), { show: true }, 'wireless hint: legacy controller');
+check(wifi_hint(null, 'controller', '0'), { show: false }, 'wireless hint: Mesh disabled');
+for (let role in [ 'master', 'auto', 'agent', 'slave', 'unknown' ])
+	check(wifi_hint(null, role), { show: false }, 'wireless hint: no controller link for ' + role);
+check(wifi_hint("option user_disabled '1'\n"), { show: false }, 'wireless hint: paused');
+check(wifi_hint("option fttr_slave '1'\n"), { show: false }, 'wireless hint: FTTR slave');
+check(wifi_hint("config wlan_profile 'ac'\noption enabled '0'\n"), { show: false }, 'wireless hint: AC owns Wi-Fi');
+writefile(D + '/etc/network', "config interface 'lan'\noption fttr_slave '1'\n");
+check(wifi_hint(), { show: false }, 'wireless hint: legacy FTTR slave');
+writefile(D + '/etc/network', '');
+writefile(D + '/etc/zte_fttr', '');
 
 /* 1. Guest Wi-Fi: only where the unit routes; the auto-off time starts again */
 conf();
@@ -130,5 +156,40 @@ check([ r.ok, guard(), glob_opt('acl_mac'), sent() ], [ true, [ 'deny', [ X ] ],
 check(m.get_config.call({}).acl_mlo, false, 'no MLO AP');
 writefile(D + '/etc/wireless', "config wifi-iface 'mlo'\n\toption mode 'ap'\n\tlist device 'radio0'\n\tlist device 'radio1'\n");
 check(m.get_config.call({}).acl_mlo, true, 'MLO AP: the page warns');
+
+/* 4. A form filled from wireless has not configured the Mesh profile. */
+const fresh = "config zmesh 'global'\n\toption enabled '1'\n\toption role 'controller'\n\toption ssid 'ZMesh'\n";
+const source = () => m.get_config.call({}).wifi_profile_source;
+writefile(D + '/etc/zmesh', fresh);
+check(source(), 'default', 'no local SSID to prefill');
+writefile(D + '/etc/wireless', "config wifi-iface 'home'\n\toption mode 'ap'\n\toption network 'lan'\n" +
+	"\toption ssid 'Local'\n\toption key 'local-test-key'\n\toption encryption 'psk2'\n");
+const form = m.get_config.call({});
+check([ form.wifi_profile_source, form.ssid, glob_opt('ssid'), glob_opt('passphrase') ],
+      [ 'prefill', 'Local', 'ZMesh', null ], 'prefill leaves Mesh untouched');
+const saved = quick({ role: 'main' });
+check([ saved.role, saved.wifi_profile_source, source() ], [ 'controller', 'mesh', 'mesh' ],
+      'successful save returns the canonical role and replaces prefill');
+check(quick({ ssid: 'ZMesh', key: '', encryption: 'none' }).wifi_profile_source, 'default', 'open default still has no profile');
+writefile(D + '/etc/zmesh', fresh + "\toption key 'legacy-test-key'\n");
+check(source(), 'mesh', 'legacy Mesh key counts as configured');
+writefile(D + '/etc/zmesh', fresh + "config wlan_profile 'staff'\n\toption ssid 'Staff'\n\toption enabled '0'\n");
+check([ source(), quick({}).wifi_profile_source ], [ 'ac', 'ac' ], 'named AC profile owns Wi-Fi even while disabled');
+
+/* 5. Failing the main commit must leave the existing service and timers alone. */
+const failed = loadstring(replace(rpc, /uci\.commit\('zmesh'\)/g, 'false'))()['luci.zmesh'];
+writefile(D + '/etc/zmesh', replace(fresh, "enabled '1'", "enabled '0'") + "\toption user_disabled '1'\n");
+writefile(D + '/etc/zte_mesh', "config zte_mesh 'global'\n\toption user_disabled '1'\n");
+writefile(D + '/guest-end', 'active');
+const paused = () => cursor(D + '/etc', D + '/save').get('zte_mesh', 'global', 'user_disabled');
+global.__sync = global.__sched_reload = 0;
+const denied = failed.save_quick.call({ args: { payload: {
+	enabled: true, role: 'controller', ssid: 'Home', key: 'pass-2g-1234'
+} } });
+check([ denied.ok, denied.wifi_profile_source, glob_opt('enabled'), global.__sync, global.__sched_reload ],
+      [ false, null, '0', 0, 0 ], 'failed commit reports no new profile and skips Wi-Fi and schedule updates');
+check([ paused(), readfile(D + '/guest-end') ], [ '1', 'active' ], 'failed commit keeps legacy pause and guest timer');
+check([ quick({}).ok, paused(), readfile(D + '/guest-end') ], [ true, null, null ],
+      'successful retry resumes the controller and clears the guest timer');
 
 exit(fails ? 1 : 0);

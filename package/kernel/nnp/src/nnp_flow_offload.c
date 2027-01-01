@@ -38,6 +38,7 @@
 
 #include "nnp_kmod.h"
 #include "nnp_ext_internal.h"
+#include "nnp_coord.h"
 
 #define NNP_RTL8372N_TRANSPORT_VID_BASE	55U
 #define NNP_RTL8372N_USER_PORT_MIN	4U
@@ -917,6 +918,7 @@ static void nnp_age_sweep_work_fn(struct work_struct *work)
 			st->smmu_errors++;
 		st->last_age_sweep_jiffies = jiffies;
 	}
+	nnp_coord_refresh_snapshot(vpriv);
 	if (READ_ONCE(st->age_sweep_armed))
 		schedule_delayed_work(&st->age_sweep_work,
 				      msecs_to_jiffies(500));
@@ -3391,6 +3393,24 @@ static int nnp_commit_v4_ddr_fast(struct nnp_kmod_priv *vpriv,
 	return 0;
 }
 
+/* Serialized with the ft_stats reader by base.datapath_lock. */
+static void nnp_pppoe_auto_upsert_locked(struct nnp_kmod_priv *vpriv,
+					 struct nnp_pppoe_auto_stats *stats)
+{
+	struct nnp_ft_state *st = vpriv->v2_ft;
+	int ret;
+
+	stats->attempts++;
+	ret = nnp_drv_pppoe_sess_upsert(vpriv->v2_drv, &st->ppp_scratch);
+	if (ret) {
+		stats->failures++;
+		stats->last_errno = ret;
+		return;
+	}
+	st->pppoe_cached = st->ppp_scratch;
+	WRITE_ONCE(st->pppoe_cached_valid, true);
+}
+
 /* Caller holds `vpriv->base.datapath_lock` AND `down_write(&st->topology_rwsem)` */
 static int nnp_commit_cls_flow_locked(struct nnp_kmod_priv *vpriv,
 				      struct flow_cls_offload *f,
@@ -3865,10 +3885,7 @@ static int nnp_commit_cls_flow_locked(struct nnp_kmod_priv *vpriv,
 		ps->has_outer_vlan = (ovid != 0U);
 		ps->outer_vid12 = ovid & 0x0fffU;
 		ps->mru16 = 1492U;
-		if (nnp_drv_pppoe_sess_upsert(vpriv->v2_drv, ps) == 0) {
-			vpriv->v2_ft->pppoe_cached = *ps;
-			WRITE_ONCE(vpriv->v2_ft->pppoe_cached_valid, true);
-		}
+		nnp_pppoe_auto_upsert_locked(vpriv, &vpriv->v2_ft->pppoe_in);
 	} else if (!ret && opt_nh && opt_nh->pppoe_push && opt_nh->rewrite_mac) {
 		struct nnp_pppoe_sess_spec *ps = &vpriv->v2_ft->ppp_scratch;
 		u16 ovid = opt_nh->outer_tci & 0x0fffU;
@@ -3884,10 +3901,7 @@ static int nnp_commit_cls_flow_locked(struct nnp_kmod_priv *vpriv,
 				      opt_nh->vlan_op == NNP_VLAN_OP_MANGLE);
 		ps->outer_vid12 = ovid;
 		ps->mru16 = opt_nh->mtu16 ? opt_nh->mtu16 : 1492U;
-		if (nnp_drv_pppoe_sess_upsert(vpriv->v2_drv, ps) == 0) {
-			vpriv->v2_ft->pppoe_cached = *ps;
-			WRITE_ONCE(vpriv->v2_ft->pppoe_cached_valid, true);
-		}
+		nnp_pppoe_auto_upsert_locked(vpriv, &vpriv->v2_ft->pppoe_push);
 	}
 
 	return ret;
@@ -3911,15 +3925,84 @@ static struct nnp_ft_par_ctx *nnp_ft_acquire_par_ctx(struct nnp_ft_state *st)
 	return &st->par_ctx[base];
 }
 
+static void nnp_ft_apply_admit_tags(struct nnp_ft_parsed_acts *pa,
+				    const struct nnp_admit_tags *tags)
+{
+	if (!pa || !tags || tags->mask == 0U)
+		return;
+	if ((tags->mask & NNP_ADMIT_TAG_F_QUEUE) != 0U)
+		pa->egress_queue = tags->egress_queue & 7U;
+	if ((tags->mask & NNP_ADMIT_TAG_F_PLCR) != 0U &&
+	    tags->plcr_cir_kbps > 0U && !pa->has_police) {
+		pa->has_police = true;
+		pa->police_cir_kbps = tags->plcr_cir_kbps;
+	}
+}
+
+static int nnp_ft_eval_coord_admit(struct nnp_kmod_priv *vpriv,
+				   struct flow_cls_offload *f,
+				   struct nnp_ft_parsed_acts *pa,
+				   bool is_ipv6,
+				   struct nnp_admit_tags *out_tags)
+{
+	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
+	struct nnp_admit_flow_ctx actx;
+	enum nnp_admit_verdict v;
+
+	memset(&actx, 0, sizeof(actx));
+	actx.cookie = f->cookie;
+	actx.in_ifindex = pa->in_ifindex;
+	actx.sport = pa->sport;
+	actx.dport = pa->dport;
+	actx.in_vid12 = pa->vid & 0x0fffU;
+	actx.in_port = pa->in_port;
+	actx.out_port = pa->out_port;
+	actx.proto = pa->ip_proto;
+	actx.is_ipv6 = is_ipv6 ? 1U : 0U;
+	actx.is_4in6 = (pa->is_4in6_encap || pa->is_4in6_decap) ? 1U : 0U;
+	actx.has_snat = (pa->is_snat || pa->is_snat66) ? 1U : 0U;
+	actx.has_dnat = (pa->is_dnat || pa->is_dnat66) ? 1U : 0U;
+
+	if (!is_ipv6 && rule &&
+	    flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV4_ADDRS)) {
+		struct flow_match_ipv4_addrs mv4;
+
+		flow_rule_match_ipv4_addrs(rule, &mv4);
+		actx.sip_h = ntohl(mv4.key->src);
+		actx.dip_h = ntohl(mv4.key->dst);
+	} else if (is_ipv6 && rule &&
+		   flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV6_ADDRS)) {
+		struct flow_match_ipv6_addrs mv6;
+		u32 k;
+
+		flow_rule_match_ipv6_addrs(rule, &mv6);
+		for (k = 0U; k < 4U; ++k) {
+			actx.sip6_h[k] = ntohl(mv6.key->src.s6_addr32[k]);
+			actx.dip6_h[k] = ntohl(mv6.key->dst.s6_addr32[k]);
+		}
+	}
+
+	v = nnp_coord_eval_admit(vpriv, &actx, out_tags, false, NULL);
+	if (v == NNP_ADMIT_DENY)
+		return -EOPNOTSUPP;
+	if (v == NNP_ADMIT_DEFER)
+		return -EAGAIN;
+	if (v == NNP_ADMIT_TAG)
+		nnp_ft_apply_admit_tags(pa, out_tags);
+	return 0;
+}
+
 static int nnp_ft_cls_replace(struct nnp_kmod_priv *vpriv, int in_ifindex,
 			      u8 in_hw_port, bool in_is_companion_lan,
 			      u16 in_dsa_svid, struct flow_cls_offload *f)
 {
 	struct nnp_ft_state *st = vpriv->v2_ft;
 	struct nnp_ft_par_ctx *pctx;
-	bool is_ipv6 = false, needs_nh = false;
+	struct nnp_admit_tags admit_tags;
+	bool is_ipv6 = false, needs_nh = false, admit_done = false;
 	int ret;
 
+	memset(&admit_tags, 0, sizeof(admit_tags));
 	(void)nnp_ft_demote_consume(st, f->cookie);
 	(void)nnp_ft_stale_consume(st, f->cookie);
 
@@ -3931,10 +4014,16 @@ static int nnp_ft_cls_replace(struct nnp_kmod_priv *vpriv, int in_ifindex,
 					     f, &pctx->pa, &pctx->v1_nh,
 					     &pctx->v2_nh, &is_ipv6,
 					     &needs_nh);
+		if (!ret) {
+			ret = nnp_ft_eval_coord_admit(vpriv, f, &pctx->pa,
+						      is_ipv6, &admit_tags);
+			admit_done = true;
+		}
 		if (ret) {
 			up_read(&st->topology_rwsem);
 			mutex_unlock(&pctx->lock);
-			nnp_u32_atomic_inc(&st->rejected_fallback);
+			if (ret != -EAGAIN)
+				nnp_u32_atomic_inc(&st->rejected_fallback);
 			return ret;
 		}
 		if (likely(!is_ipv6 && READ_ONCE(st->ddr_enabled) &&
@@ -3963,9 +4052,18 @@ static int nnp_ft_cls_replace(struct nnp_kmod_priv *vpriv, int in_ifindex,
 				     in_is_companion_lan, in_dsa_svid, f,
 				     &st->pa_scratch, &st->v1_nh_scratch,
 				     &st->v2_nh_scratch, &is_ipv6, &needs_nh);
+	if (!ret) {
+		if (!admit_done) {
+			ret = nnp_ft_eval_coord_admit(vpriv, f, &st->pa_scratch,
+						      is_ipv6, &admit_tags);
+			admit_done = true;
+		} else if (admit_tags.mask != 0U) {
+			nnp_ft_apply_admit_tags(&st->pa_scratch, &admit_tags);
+		}
+	}
 	if (!ret)
 		ret = nnp_commit_cls_flow_locked(vpriv, f, is_ipv6, needs_nh);
-	if (ret)
+	if (ret && ret != -EAGAIN)
 		nnp_u32_atomic_inc(&st->rejected_fallback);
 	up_write(&st->topology_rwsem);
 	mutex_unlock(&vpriv->base.datapath_lock);
@@ -4867,26 +4965,35 @@ int nnp_ndo_setup_tc(struct net_device *dev, enum tc_setup_type type,
 	return nnp_flow_offload_setup_ft(priv, type_data);
 }
 
-/* Shared exported symbol called by `nnp_xmac.o`, `nnp_pon_dev.o`, and netdev stop */
-void nnp_flow_offload_flush_port(struct nnp_priv *priv, u8 hw_port)
+static bool nnp_nh_matches_port_mask(const struct nnp_driver *drv,
+				     u16 nh_idx9, u64 hw_port_mask)
 {
-	struct nnp_kmod_priv *vpriv;
+	const struct nnp_nh_slot *nhs;
+
+	if (!drv || nh_idx9 == 0U || nh_idx9 > NNP_MAX_NH_INDEX)
+		return false;
+	nhs = &drv->zcam_ledger.nh_slots[nh_idx9];
+	return nhs->valid && nhs->spec.dst_port6 < 64U &&
+	       (hw_port_mask & BIT_ULL(nhs->spec.dst_port6)) != 0ULL;
+}
+
+/* Bidirectional port-mask flush (caller holds `vpriv->base.datapath_lock`). */
+u32 nnp_flow_offload_flush_port_mask_bidir_locked(struct nnp_kmod_priv *vpriv,
+						  u64 hw_port_mask)
+{
+	struct nnp_ft_state *st;
 	struct nnp_driver *drv;
 	u32 flushed = 0U, i;
 
-	if (!priv || hw_port == 0U)
-		return;
-	vpriv = nnp_from_base(priv);
-	if (!vpriv->v2_ft || !vpriv->v2_drv)
-		return;
-
-	mutex_lock(&priv->datapath_lock);
-	down_write(&vpriv->v2_ft->topology_rwsem);
+	if (!vpriv || hw_port_mask == 0ULL)
+		return 0U;
+	st = vpriv->v2_ft;
 	drv = vpriv->v2_drv;
-	if (vpriv->v2_ft->ddr_enabled &&
-	    (vpriv->v2_ft->ddr_active +
-	     vpriv->v2_ft->zcam_victim_active) > 0U) {
-		struct nnp_ft_state *st = vpriv->v2_ft;
+	if (!st || !drv)
+		return 0U;
+
+	down_write(&st->topology_rwsem);
+	if (st->ddr_enabled && (st->ddr_active + st->zcam_victim_active) > 0U) {
 		u32 hw = READ_ONCE(st->ddr_high_water);
 
 		for (i = 0U; i < hw; ++i) {
@@ -4894,7 +5001,10 @@ void nnp_flow_offload_flush_port(struct nnp_priv *priv, u8 hw_port)
 
 			if (nnp_ddr_entry_occupied(e) &&
 			    !(e->flags8 & NNP_DDR_F_EXT_OWNED) &&
-			    (e->in_port == hw_port || e->out_port == hw_port)) {
+			    ((e->in_port < 64U &&
+			      (hw_port_mask & BIT_ULL(e->in_port)) != 0ULL) ||
+			     (e->out_port < 64U &&
+			      (hw_port_mask & BIT_ULL(e->out_port)) != 0ULL))) {
 				u64 c = e->cookie;
 
 				if (nnp_ddr_v4_del_and_unbind_locked(
@@ -4906,24 +5016,874 @@ void nnp_flow_offload_flush_port(struct nnp_priv *priv, u8 hw_port)
 		}
 	}
 	for (i = 0U; i < NNP_MAX_FLOW_TRACK; ++i) {
-		const struct nnp_flow_record *fr =
-			&drv->zcam_ledger.flows[i];
+		const struct nnp_flow_record *fr = &drv->zcam_ledger.flows[i];
 
 		if (fr->occupied &&
-		    (fr->in_port == hw_port || fr->out_port == hw_port)) {
+		    ((fr->in_port < 64U &&
+		      (hw_port_mask & BIT_ULL(fr->in_port)) != 0ULL) ||
+		     (fr->out_port < 64U &&
+		      (hw_port_mask & BIT_ULL(fr->out_port)) != 0ULL))) {
 			u64 c = fr->cookie;
 
 			if (nnp_zcam_flow_del_and_unbind_locked(
 				    vpriv, c, true) == 0) {
-				nnp_ft_stale_push(vpriv->v2_ft, c);
+				nnp_ft_stale_push(st, c);
+				flushed++;
+			}
+		}
+	}
+	for (i = 0U; i < ARRAY_SIZE(st->tnl_4in6_flows); ++i) {
+		if (!st->tnl_4in6_flows[i].active)
+			continue;
+		if ((st->tnl_4in6_flows[i].in_port < 64U &&
+		     (hw_port_mask &
+		      BIT_ULL(st->tnl_4in6_flows[i].in_port)) != 0ULL) ||
+		    nnp_nh_matches_port_mask(drv,
+					     st->tnl_4in6_flows[i].nh_idx9,
+					     hw_port_mask)) {
+			u64 c = st->tnl_4in6_flows[i].cookie;
+
+			if (nnp_ft_4in6_flow_del_locked(vpriv, c, false) == 0) {
+				nnp_ft_stale_push(st, c);
 				flushed++;
 			}
 		}
 	}
 	if (flushed > 0U)
-		vpriv->v2_ft->port_flushes++;
-	up_write(&vpriv->v2_ft->topology_rwsem);
+		st->port_flushes++;
+	up_write(&st->topology_rwsem);
+	return flushed;
+}
+
+/* Shared exported symbol called by `nnp_xmac.o`, `nnp_pon_dev.o`, and netdev stop */
+void nnp_flow_offload_flush_port(struct nnp_priv *priv, u8 hw_port)
+{
+	struct nnp_kmod_priv *vpriv;
+	u64 pmask;
+	u32 flushed;
+
+	if (!priv || hw_port == 0U || hw_port >= 64U)
+		return;
+	vpriv = nnp_from_base(priv);
+	if (!vpriv->v2_ft || !vpriv->v2_drv)
+		return;
+
+	pmask = BIT_ULL(hw_port);
+	mutex_lock(&priv->datapath_lock);
+	flushed = nnp_flow_offload_flush_port_mask_bidir_locked(vpriv, pmask);
+	flushed += nnp_xlate_offload_flush_ports_mask_count_locked(vpriv, pmask);
+	nnp_coord_record_inval_stats(vpriv, flushed);
 	mutex_unlock(&priv->datapath_lock);
+}
+
+static inline void nnp_ft_key_rw16_decode_v4(const u8 key_rw16[16],
+					     u32 *out_sip, u32 *out_dip,
+					     u16 *out_sport, u16 *out_dport)
+{
+	*out_sip = get_unaligned_le32(&key_rw16[12]);
+	*out_dip = get_unaligned_le32(&key_rw16[8]);
+	*out_dport = get_unaligned_le16(&key_rw16[4]);
+	*out_sport = get_unaligned_le16(&key_rw16[6]);
+}
+
+static inline void nnp_ft_key_rw40_decode_v6(const u8 key_rw40[40],
+					     u32 out_sip6[4], u32 out_dip6[4])
+{
+	out_sip6[0] = get_unaligned_le32(&key_rw40[36]);
+	out_sip6[1] = get_unaligned_le32(&key_rw40[32]);
+	out_sip6[2] = get_unaligned_le32(&key_rw40[28]);
+	out_sip6[3] = get_unaligned_le32(&key_rw40[24]);
+	out_dip6[0] = get_unaligned_le32(&key_rw40[20]);
+	out_dip6[1] = get_unaligned_le32(&key_rw40[16]);
+	out_dip6[2] = get_unaligned_le32(&key_rw40[12]);
+	out_dip6[3] = get_unaligned_le32(&key_rw40[8]);
+}
+
+static noinline bool nnp_ft_ddr_decode_v4_key(const struct nnp_kmod_priv *vpriv,
+					      const struct nnp_ft_state *st,
+					      const struct nnp_ddr_flow_entry *e,
+					      u32 *out_sip, u32 *out_dip,
+					      u16 *out_sport, u16 *out_dport)
+{
+	u8 key_rw16[16];
+
+	if (!e || e->sdt_no != NNP_SDT2_IPV4_FLOW_SDT_NO)
+		return false;
+	if (nnp_ddr_entry_in_zcam(e)) {
+		if (!st->zcam_victim_keys ||
+		    e->ddr_bucket16 >= st->zcam_victim_cap)
+			return false;
+		memcpy(key_rw16, st->zcam_victim_keys[e->ddr_bucket16], 16U);
+	} else {
+		u8 hdr_key[17];
+		u32 glob, k;
+
+		if (!vpriv->base.se_hash_mem)
+			return false;
+		glob = (u32)nnp_ddr_entry_way(e) * NNP_DDR_WAY_BUCKETS +
+		       e->ddr_bucket16;
+		memcpy_fromio(hdr_key,
+			      vpriv->base.se_hash_mem + ((size_t)glob << 6),
+			      sizeof(hdr_key));
+		if ((hdr_key[0] & BIT(7)) == 0U)
+			return false;
+		for (k = 0U; k < 16U; ++k)
+			key_rw16[k] = hdr_key[16U - k];
+	}
+	nnp_ft_key_rw16_decode_v4(key_rw16, out_sip, out_dip, out_sport,
+				  out_dport);
+	return true;
+}
+
+static noinline bool nnp_ft_ddr_decode_v6_key(const struct nnp_kmod_priv *vpriv,
+					      const struct nnp_ft_state *st,
+					      const struct nnp_ddr_flow_entry *e,
+					      u32 out_sip6[4], u32 out_dip6[4])
+{
+	u8 key_rw40[40];
+
+	if (!e || e->sdt_no != NNP_SDT3_IPV6_EXACT_FLOW_SDT_NO)
+		return false;
+	if (nnp_ddr_entry_in_zcam(e)) {
+		if (!st->zcam_victim_keys ||
+		    e->ddr_bucket16 >= st->zcam_victim_cap)
+			return false;
+		memcpy(key_rw40, st->zcam_victim_keys[e->ddr_bucket16], 40U);
+	} else {
+		u8 hdr_key[41];
+		u32 glob, k;
+
+		if (!vpriv->base.se_hash_mem)
+			return false;
+		glob = (u32)nnp_ddr_entry_way(e) * NNP_DDR_WAY_BUCKETS +
+		       e->ddr_bucket16;
+		memcpy_fromio(hdr_key,
+			      vpriv->base.se_hash_mem + ((size_t)glob << 6),
+			      sizeof(hdr_key));
+		if ((hdr_key[0] & BIT(7)) == 0U)
+			return false;
+		for (k = 0U; k < 40U; ++k)
+			key_rw40[k] = hdr_key[40U - k];
+	}
+	nnp_ft_key_rw40_decode_v6(key_rw40, out_sip6, out_dip6);
+	return true;
+}
+
+static bool nnp_ft_is_tun_conflict_v4(const struct nnp_kmod_priv *vpriv,
+				      const struct nnp_driver *drv,
+				      u32 sip, u32 dip, u16 sport, u16 dport)
+{
+	u8 bucket6 = 0U;
+
+	if (drv->fakeip_rss_configured > 0U &&
+	    nnp_fakeip_match_and_bucket6(sip, dip, sport, dport, &bucket6))
+		return true;
+	return nnp_ctl_tun_v2_is_fakeip_v4(vpriv, htonl(sip)) ||
+	       nnp_ctl_tun_v2_is_fakeip_v4(vpriv, htonl(dip));
+}
+
+static bool nnp_ft_is_tun_conflict_v6(const struct nnp_kmod_priv *vpriv,
+				      const u32 sip6[4], const u32 dip6[4])
+{
+	struct in6_addr s6, d6;
+	u32 k;
+
+	for (k = 0U; k < 4U; ++k) {
+		s6.s6_addr32[k] = htonl(sip6[k]);
+		d6.s6_addr32[k] = htonl(dip6[k]);
+	}
+	return nnp_ctl_tun_v2_is_fakeip_v6(vpriv, &s6) ||
+	       nnp_ctl_tun_v2_is_fakeip_v6(vpriv, &d6);
+}
+
+/* Caller holds `vpriv->base.datapath_lock`. */
+u32 nnp_flow_offload_flush_ip4_locked(struct nnp_kmod_priv *vpriv, u32 ip4_h)
+{
+	struct nnp_ft_state *st;
+	struct nnp_driver *drv;
+	u32 flushed = 0U, i;
+
+	if (!vpriv || ip4_h == 0U)
+		return 0U;
+	st = vpriv->v2_ft;
+	drv = vpriv->v2_drv;
+	if (!st || !drv)
+		return 0U;
+
+	down_write(&st->topology_rwsem);
+	if (st->ddr_enabled &&
+	    (READ_ONCE(st->ddr_active) + READ_ONCE(st->zcam_victim_active)) > 0U) {
+		u32 hw = READ_ONCE(st->ddr_high_water);
+
+		for (i = 0U; i < hw; ++i) {
+			struct nnp_ddr_flow_entry *e = nnp_ddr_entry_at(st, i);
+			u32 sip = 0U, dip = 0U;
+			u16 sport = 0U, dport = 0U;
+
+			if (!nnp_ddr_entry_occupied(e) ||
+			    (e->flags8 & NNP_DDR_F_EXT_OWNED) ||
+			    e->sdt_no != NNP_SDT2_IPV4_FLOW_SDT_NO)
+				continue;
+			if (!nnp_ft_ddr_decode_v4_key(vpriv, st, e, &sip, &dip,
+						      &sport, &dport))
+				continue;
+			if (sip == ip4_h || dip == ip4_h) {
+				u64 c = e->cookie;
+
+				if (nnp_ddr_v4_del_and_unbind_locked(
+					    vpriv, c, true) == 0) {
+					nnp_ft_stale_push(st, c);
+					flushed++;
+				}
+			}
+		}
+	}
+	for (i = 0U; i < NNP_MAX_FLOW_TRACK; ++i) {
+		const struct nnp_flow_record *fr = &drv->zcam_ledger.flows[i];
+		u32 sip = 0U, dip = 0U;
+		u16 sport = 0U, dport = 0U;
+
+		if (!fr->occupied ||
+		    fr->owner_sdt_no != NNP_SDT2_IPV4_FLOW_SDT_NO ||
+		    fr->key_bytes != 16U)
+			continue;
+		nnp_ft_key_rw16_decode_v4(fr->key_rw, &sip, &dip, &sport,
+					  &dport);
+		if (sip == ip4_h || dip == ip4_h) {
+			u64 c = fr->cookie;
+
+			if (nnp_zcam_flow_del_and_unbind_locked(
+				    vpriv, c, true) == 0) {
+				nnp_ft_stale_push(st, c);
+				flushed++;
+			}
+		}
+	}
+	for (i = 0U; i < ARRAY_SIZE(st->tnl_4in6_flows); ++i) {
+		if (!st->tnl_4in6_flows[i].active)
+			continue;
+		if (st->tnl_4in6_flows[i].sip == ip4_h ||
+		    st->tnl_4in6_flows[i].dip == ip4_h) {
+			u64 c = st->tnl_4in6_flows[i].cookie;
+
+			if (nnp_ft_4in6_flow_del_locked(vpriv, c, false) == 0) {
+				nnp_ft_stale_push(st, c);
+				flushed++;
+			}
+		}
+	}
+	up_write(&st->topology_rwsem);
+	return flushed;
+}
+
+/* Caller holds `vpriv->base.datapath_lock`. */
+u32 nnp_flow_offload_flush_ip6_locked(struct nnp_kmod_priv *vpriv,
+				      const u32 ip6_h[4])
+{
+	struct nnp_ft_state *st;
+	struct nnp_driver *drv;
+	u32 flushed = 0U, i;
+
+	if (!vpriv || !ip6_h)
+		return 0U;
+	st = vpriv->v2_ft;
+	drv = vpriv->v2_drv;
+	if (!st || !drv)
+		return 0U;
+
+	down_write(&st->topology_rwsem);
+	if (st->ddr_enabled &&
+	    (READ_ONCE(st->ddr_active) + READ_ONCE(st->zcam_victim_active)) > 0U) {
+		u32 hw = READ_ONCE(st->ddr_high_water);
+
+		for (i = 0U; i < hw; ++i) {
+			struct nnp_ddr_flow_entry *e = nnp_ddr_entry_at(st, i);
+			u32 sip6[4], dip6[4];
+
+			if (!nnp_ddr_entry_occupied(e) ||
+			    (e->flags8 & NNP_DDR_F_EXT_OWNED) ||
+			    e->sdt_no != NNP_SDT3_IPV6_EXACT_FLOW_SDT_NO)
+				continue;
+			if (!nnp_ft_ddr_decode_v6_key(vpriv, st, e, sip6, dip6))
+				continue;
+			if (memcmp(sip6, ip6_h, 16U) == 0 ||
+			    memcmp(dip6, ip6_h, 16U) == 0) {
+				u64 c = e->cookie;
+
+				if (nnp_ddr_v4_del_and_unbind_locked(
+					    vpriv, c, true) == 0) {
+					nnp_ft_stale_push(st, c);
+					flushed++;
+				}
+			}
+		}
+	}
+	for (i = 0U; i < NNP_MAX_FLOW_TRACK; ++i) {
+		const struct nnp_flow_record *fr = &drv->zcam_ledger.flows[i];
+		u32 sip6[4], dip6[4];
+
+		if (!fr->occupied ||
+		    fr->owner_sdt_no != NNP_SDT3_IPV6_EXACT_FLOW_SDT_NO ||
+		    fr->key_bytes != 40U)
+			continue;
+		nnp_ft_key_rw40_decode_v6(fr->key_rw, sip6, dip6);
+		if (memcmp(sip6, ip6_h, 16U) == 0 ||
+		    memcmp(dip6, ip6_h, 16U) == 0) {
+			u64 c = fr->cookie;
+
+			if (nnp_zcam_flow_del_and_unbind_locked(
+				    vpriv, c, true) == 0) {
+				nnp_ft_stale_push(st, c);
+				flushed++;
+			}
+		}
+	}
+	for (i = 0U; i < ARRAY_SIZE(st->tnl_4in6_flows); ++i) {
+		u8 pid;
+
+		if (!st->tnl_4in6_flows[i].active)
+			continue;
+		pid = st->tnl_4in6_flows[i].peer_id6;
+		if (pid < ARRAY_SIZE(st->tnl_4in6_peers) &&
+		    st->tnl_4in6_peers[pid].active &&
+		    (memcmp(st->tnl_4in6_peers[pid].src6, ip6_h, 16U) == 0 ||
+		     memcmp(st->tnl_4in6_peers[pid].dst6, ip6_h, 16U) == 0)) {
+			u64 c = st->tnl_4in6_flows[i].cookie;
+
+			if (nnp_ft_4in6_flow_del_locked(vpriv, c, false) == 0) {
+				nnp_ft_stale_push(st, c);
+				flushed++;
+			}
+		}
+	}
+	up_write(&st->topology_rwsem);
+	return flushed;
+}
+
+/* Caller holds `vpriv->base.datapath_lock`. */
+u32 nnp_flow_offload_evict_tun_conflicts_locked(struct nnp_kmod_priv *vpriv)
+{
+	struct nnp_ft_state *st;
+	struct nnp_driver *drv;
+	u32 evicted = 0U, i;
+
+	if (!vpriv)
+		return 0U;
+	st = vpriv->v2_ft;
+	drv = vpriv->v2_drv;
+	if (!st || !drv || !drv->fw_loaded)
+		return 0U;
+
+	down_write(&st->topology_rwsem);
+	if (st->ddr_enabled &&
+	    (READ_ONCE(st->ddr_active) + READ_ONCE(st->zcam_victim_active)) > 0U) {
+		u32 hw = READ_ONCE(st->ddr_high_water);
+
+		for (i = 0U; i < hw; ++i) {
+			struct nnp_ddr_flow_entry *e = nnp_ddr_entry_at(st, i);
+			bool hit = false;
+
+			if (!nnp_ddr_entry_occupied(e) ||
+			    (e->flags8 & NNP_DDR_F_EXT_OWNED))
+				continue;
+			if (e->sdt_no == NNP_SDT2_IPV4_FLOW_SDT_NO) {
+				u32 sip = 0U, dip = 0U;
+				u16 sport = 0U, dport = 0U;
+
+				if (nnp_ft_ddr_decode_v4_key(vpriv, st, e,
+							     &sip, &dip,
+							     &sport, &dport) &&
+				    nnp_ft_is_tun_conflict_v4(vpriv, drv, sip,
+							      dip, sport,
+							      dport))
+					hit = true;
+			} else if (e->sdt_no == NNP_SDT3_IPV6_EXACT_FLOW_SDT_NO) {
+				u32 sip6[4], dip6[4];
+
+				if (nnp_ft_ddr_decode_v6_key(vpriv, st, e,
+							     sip6, dip6) &&
+				    nnp_ft_is_tun_conflict_v6(vpriv, sip6,
+							      dip6))
+					hit = true;
+			}
+			if (hit) {
+				u64 c = e->cookie;
+
+				if (nnp_ddr_v4_del_and_unbind_locked(
+					    vpriv, c, true) == 0) {
+					nnp_ft_stale_push(st, c);
+					evicted++;
+				}
+			}
+		}
+	}
+	for (i = 0U; i < NNP_MAX_FLOW_TRACK; ++i) {
+		const struct nnp_flow_record *fr = &drv->zcam_ledger.flows[i];
+		bool hit = false;
+
+		if (!fr->occupied)
+			continue;
+		if (fr->owner_sdt_no == NNP_SDT2_IPV4_FLOW_SDT_NO &&
+		    fr->key_bytes == 16U) {
+			u32 sip = 0U, dip = 0U;
+			u16 sport = 0U, dport = 0U;
+
+			nnp_ft_key_rw16_decode_v4(fr->key_rw, &sip, &dip,
+						  &sport, &dport);
+			hit = nnp_ft_is_tun_conflict_v4(vpriv, drv, sip, dip,
+							sport, dport);
+		} else if (fr->owner_sdt_no == NNP_SDT3_IPV6_EXACT_FLOW_SDT_NO &&
+			   fr->key_bytes == 40U) {
+			u32 sip6[4], dip6[4];
+
+			nnp_ft_key_rw40_decode_v6(fr->key_rw, sip6, dip6);
+			hit = nnp_ft_is_tun_conflict_v6(vpriv, sip6, dip6);
+		}
+		if (hit) {
+			u64 c = fr->cookie;
+
+			if (nnp_zcam_flow_del_and_unbind_locked(
+				    vpriv, c, true) == 0) {
+				nnp_ft_stale_push(st, c);
+				evicted++;
+			}
+		}
+	}
+	for (i = 0U; i < ARRAY_SIZE(st->tnl_4in6_flows); ++i) {
+		u32 sip, dip;
+
+		if (!st->tnl_4in6_flows[i].active)
+			continue;
+		sip = st->tnl_4in6_flows[i].sip;
+		dip = st->tnl_4in6_flows[i].dip;
+		if (nnp_ft_is_tun_conflict_v4(vpriv, drv, sip, dip,
+					      st->tnl_4in6_flows[i].sport,
+					      st->tnl_4in6_flows[i].dport)) {
+			u64 c = st->tnl_4in6_flows[i].cookie;
+
+			if (nnp_ft_4in6_flow_del_locked(vpriv, c, false) == 0) {
+				nnp_ft_stale_push(st, c);
+				evicted++;
+			}
+		}
+	}
+	up_write(&st->topology_rwsem);
+	return evicted;
+}
+
+/*
+ * Pure RAM-shadow single-flow lookup for `NNP_IOC_PIPELINE_QUERY(OP=TRACE)`.
+ * Caller holds `vpriv->base.datapath_lock` + `down_read(&st->topology_rwsem)`.
+ * Performs 0 MMIO reads and covers 4in6, SE-DDR 4-Bulk, and ZCAM flows.
+ */
+/*
+ * Isolated noinline IPv6 SE-DDR / ZCAM trace helpers to keep per-function
+ * stack frames well under 512 bytes while using exact hardware key compilers.
+ */
+static noinline bool nnp_ft_trace_lookup_v6_sdt3_locked(
+	const struct nnp_kmod_priv *vpriv, u8 in_port, u8 proto, u16 in_vid12,
+	const u32 sip6[4], const u32 dip6[4], u16 sport, u16 dport,
+	u8 *out_sdt_no, bool *out_in_ddr, u32 *out_slot, u16 *out_nh_idx9,
+	u8 *out_port, u8 *out_qid)
+{
+	const struct nnp_ft_state *st = vpriv->v2_ft;
+	const struct nnp_driver *drv = vpriv->v2_drv;
+	struct nnp_ipv6_exact40_spec spec;
+	struct nnp_sdt3_ipv6_exact_flow_val val_le;
+	u8 key_rw40[40];
+	u32 i;
+
+	if (!sip6 || !dip6 || (proto != 6U && proto != 17U))
+		return false;
+
+	memset(&spec, 0, sizeof(spec));
+	for (i = 0U; i < 4U; ++i) {
+		spec.sip[i] = sip6[i];
+		spec.dip[i] = dip6[i];
+	}
+	spec.sport = sport;
+	spec.dport = dport;
+	spec.next_hdr = proto;
+	spec.in_hoplimit = 64U;
+	spec.ingress_vid = in_vid12 & 0x0fffU;
+	spec.dst_port6 = 1U;
+	if (nnp_compile_sdt3_ipv6_exact40(&spec, drv->zcam_ledger.active_gen4,
+					  drv->zcam_ledger.now_epoch16,
+					  key_rw40, &val_le) != 0)
+		return false;
+
+	/* 1. ZCAM exact match against compiled hardware key_rw40 */
+	for (i = 0U; i < NNP_MAX_FLOW_TRACK; ++i) {
+		const struct nnp_flow_record *fr = &drv->zcam_ledger.flows[i];
+
+		if (!fr->occupied ||
+		    fr->owner_sdt_no != NNP_SDT3_IPV6_EXACT_FLOW_SDT_NO ||
+		    fr->key_bytes != 40U)
+			continue;
+		if (in_port != 0U && fr->in_port != in_port)
+			continue;
+		if (memcmp(fr->key_rw, key_rw40, 40U) == 0) {
+			if (out_sdt_no)
+				*out_sdt_no = NNP_SDT3_IPV6_EXACT_FLOW_SDT_NO;
+			if (out_in_ddr)
+				*out_in_ddr = false;
+			if (out_slot)
+				*out_slot = i;
+			if (out_nh_idx9)
+				*out_nh_idx9 = fr->nh_idx9;
+			if (out_port)
+				*out_port = fr->out_port;
+			if (out_qid)
+				*out_qid = 0U;
+			return true;
+		}
+	}
+
+	/* 2. SE-DDR 4-Bulk exact 40B reversed key verification (0 MMIO regs) */
+	if (st->ddr_enabled && READ_ONCE(st->ddr_sdt_active[1]) > 0U &&
+	    vpriv->base.se_hash_mem) {
+		u8 w;
+
+		for (w = 0U; w < NNP_DDR_WAYS; ++w) {
+			u32 bw = nnp_ddr_way_bucket_sdt(
+				st, NNP_SDT3_IPV6_EXACT_FLOW_SDT_NO,
+				key_rw40, 40U, w);
+			u32 glob = (u32)w * NNP_DDR_WAY_BUCKETS + bw;
+			s32 idx = nnp_ddr_owner_get(st, glob);
+
+			if (idx >= 0) {
+				const struct nnp_ddr_flow_entry *e =
+					nnp_ddr_entry_at(st, (u32)idx);
+				u8 hdr_key[41];
+				bool key_ok = true;
+				u32 k;
+
+				if (!e || !nnp_ddr_entry_occupied(e) ||
+				    e->sdt_no != NNP_SDT3_IPV6_EXACT_FLOW_SDT_NO ||
+				    (in_port != 0U && e->in_port != in_port))
+					continue;
+				memcpy_fromio(
+					hdr_key,
+					vpriv->base.se_hash_mem +
+						((size_t)glob << 6),
+					sizeof(hdr_key));
+				if ((hdr_key[0] & BIT(7)) == 0U)
+					continue;
+				for (k = 0U; k < 40U; ++k) {
+					if (hdr_key[40U - k] != key_rw40[k]) {
+						key_ok = false;
+						break;
+					}
+				}
+				if (!key_ok)
+					continue;
+				if (out_sdt_no)
+					*out_sdt_no = NNP_SDT3_IPV6_EXACT_FLOW_SDT_NO;
+				if (out_in_ddr)
+					*out_in_ddr = true;
+				if (out_slot)
+					*out_slot = glob;
+				if (out_nh_idx9)
+					*out_nh_idx9 = e->nh_idx9;
+				if (out_port)
+					*out_port = e->out_port;
+				if (out_qid)
+					*out_qid = 0U;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static noinline bool nnp_ft_trace_lookup_v6_sdt9_locked(
+	const struct nnp_kmod_priv *vpriv, u8 in_port, u8 proto, u16 in_vid12,
+	const u32 sip6[4], const u32 dip6[4], u16 sport, u16 dport,
+	u8 *out_sdt_no, bool *out_in_ddr, u32 *out_slot, u16 *out_nh_idx9,
+	u8 *out_port, u8 *out_qid)
+{
+	const struct nnp_ft_state *st = vpriv->v2_ft;
+	const struct nnp_driver *drv = vpriv->v2_drv;
+	struct nnp_ipv6_napt66_spec spec;
+	struct nnp_sdt9_ipv6_napt66_val val_le;
+	u8 key_rw28[28];
+	u32 i;
+
+	if (!sip6 || !dip6 || (proto != 6U && proto != 17U))
+		return false;
+
+	memset(&spec, 0, sizeof(spec));
+	for (i = 0U; i < 4U; ++i) {
+		spec.sip[i] = sip6[i];
+		spec.dip[i] = dip6[i];
+	}
+	spec.sport = sport;
+	spec.dport = dport;
+	spec.next_hdr = proto;
+	spec.in_hoplimit = 64U;
+	spec.ingress_vid = in_vid12 & 0x0fffU;
+	spec.dst_port6 = 1U;
+	/* SDT 9 key is direction-agnostic; set minimal valid NAT fields for key compile. */
+	spec.is_snat66 = 1U;
+	spec.nat_ipv6[0] = 1U;
+	if (nnp_compile_sdt9_ipv6_napt66(&spec, drv->zcam_ledger.active_gen4,
+					 drv->zcam_ledger.now_epoch16,
+					 key_rw28, &val_le) != 0)
+		return false;
+
+	/* 1. ZCAM exact match against compiled hardware key_rw28 */
+	for (i = 0U; i < NNP_MAX_FLOW_TRACK; ++i) {
+		const struct nnp_flow_record *fr = &drv->zcam_ledger.flows[i];
+
+		if (!fr->occupied ||
+		    fr->owner_sdt_no != NNP_SDT9_IPV6_NAPT66_SDT_NO ||
+		    fr->key_bytes != 28U)
+			continue;
+		if (in_port != 0U && fr->in_port != in_port)
+			continue;
+		if (memcmp(fr->key_rw, key_rw28, 28U) == 0) {
+			if (out_sdt_no)
+				*out_sdt_no = NNP_SDT9_IPV6_NAPT66_SDT_NO;
+			if (out_in_ddr)
+				*out_in_ddr = false;
+			if (out_slot)
+				*out_slot = i;
+			if (out_nh_idx9)
+				*out_nh_idx9 = fr->nh_idx9;
+			if (out_port)
+				*out_port = fr->out_port;
+			if (out_qid)
+				*out_qid = 0U;
+			return true;
+		}
+	}
+
+	/* 2. SE-DDR 4-Bulk exact 28B reversed key verification (0 MMIO regs) */
+	if (st->ddr_enabled && READ_ONCE(st->ddr_sdt_active[2]) > 0U &&
+	    vpriv->base.se_hash_mem) {
+		u8 w;
+
+		for (w = 0U; w < NNP_DDR_WAYS; ++w) {
+			u32 bw = nnp_ddr_way_bucket_sdt(
+				st, NNP_SDT9_IPV6_NAPT66_SDT_NO,
+				key_rw28, 28U, w);
+			u32 glob = (u32)w * NNP_DDR_WAY_BUCKETS + bw;
+			s32 idx = nnp_ddr_owner_get(st, glob);
+
+			if (idx >= 0) {
+				const struct nnp_ddr_flow_entry *e =
+					nnp_ddr_entry_at(st, (u32)idx);
+				u8 hdr_key[29];
+				bool key_ok = true;
+				u32 k;
+
+				if (!e || !nnp_ddr_entry_occupied(e) ||
+				    e->sdt_no != NNP_SDT9_IPV6_NAPT66_SDT_NO ||
+				    (in_port != 0U && e->in_port != in_port))
+					continue;
+				memcpy_fromio(
+					hdr_key,
+					vpriv->base.se_hash_mem +
+						((size_t)glob << 6),
+					sizeof(hdr_key));
+				if ((hdr_key[0] & BIT(7)) == 0U)
+					continue;
+				for (k = 0U; k < 28U; ++k) {
+					if (hdr_key[28U - k] != key_rw28[k]) {
+						key_ok = false;
+						break;
+					}
+				}
+				if (!key_ok)
+					continue;
+				if (out_sdt_no)
+					*out_sdt_no = NNP_SDT9_IPV6_NAPT66_SDT_NO;
+				if (out_in_ddr)
+					*out_in_ddr = true;
+				if (out_slot)
+					*out_slot = glob;
+				if (out_nh_idx9)
+					*out_nh_idx9 = e->nh_idx9;
+				if (out_port)
+					*out_port = e->out_port;
+				if (out_qid)
+					*out_qid = 0U;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+bool nnp_flow_offload_trace_lookup_locked(const struct nnp_kmod_priv *vpriv,
+					  bool is_ipv6, u8 in_port, u8 proto,
+					  u16 in_vid12, u32 sip4, u32 dip4,
+					  const u32 sip6[4], const u32 dip6[4],
+					  u16 sport, u16 dport,
+					  u8 *out_sdt_no, bool *out_in_ddr,
+					  u32 *out_slot, u16 *out_nh_idx9,
+					  u8 *out_port, u8 *out_qid)
+{
+	const struct nnp_ft_state *st;
+	const struct nnp_driver *drv;
+	u32 i;
+
+	if (!vpriv || !vpriv->v2_ft || !vpriv->v2_drv)
+		return false;
+	st = vpriv->v2_ft;
+	drv = vpriv->v2_drv;
+
+	if (!is_ipv6) {
+		struct nnp_ipv4_flow_spec spec;
+		struct nnp_sdt2_ipv4_flow_val val_le;
+		u8 key_rw16[16];
+
+		/* 1. Check 4in6 encapsulated flows (`SDT 10` + `SDT 19`) */
+		for (i = 0U; i < ARRAY_SIZE(st->tnl_4in6_flows); ++i) {
+			if (!st->tnl_4in6_flows[i].active)
+				continue;
+			if (st->tnl_4in6_flows[i].sip == sip4 &&
+			    st->tnl_4in6_flows[i].dip == dip4 &&
+			    st->tnl_4in6_flows[i].sport == sport &&
+			    st->tnl_4in6_flows[i].dport == dport &&
+			    st->tnl_4in6_flows[i].proto == proto &&
+			    (in_port == 0U ||
+			     st->tnl_4in6_flows[i].in_port == in_port)) {
+				if (out_sdt_no)
+					*out_sdt_no = 10U;
+				if (out_in_ddr)
+					*out_in_ddr = false;
+				if (out_slot)
+					*out_slot = i;
+				if (out_nh_idx9)
+					*out_nh_idx9 = st->tnl_4in6_flows[i].nh_idx9;
+				if (out_port)
+					*out_port = 0U;
+				if (out_qid)
+					*out_qid = 0U;
+				return true;
+			}
+		}
+
+		/* Compile exact hardware SDT 2 16B key via HAL compiler */
+		memset(&spec, 0, sizeof(spec));
+		spec.src_ip = sip4;
+		spec.dst_ip = dip4;
+		spec.sport = sport;
+		spec.dport = dport;
+		spec.proto = proto;
+		spec.in_ttl = 64U;
+		spec.ingress_vid = in_vid12 & 0x0fffU;
+		spec.dst_port6 = 1U;
+		if (nnp_compile_sdt2_ipv4(&spec, drv->zcam_ledger.active_gen4,
+					  drv->zcam_ledger.now_epoch16,
+					  key_rw16, &val_le) != 0)
+			return false;
+
+		/* 2. Exact ZCAM lookup via HAL `nnp_zcam5120_lookup_sim` */
+		if (drv->zcam_ledger.sdt_bound[2]) {
+			struct nnp_zcam_coord coord;
+			u8 hit_val_le[32];
+
+			if (nnp_zcam5120_lookup_sim(
+				    &drv->zcam_ledger,
+				    drv->zcam_ledger.sdt_tid5[2],
+				    drv->zcam_ledger.sdt_cell_mask5[2],
+				    key_rw16, 16U, hit_val_le, &coord) == 0) {
+				for (i = 0U; i < NNP_MAX_FLOW_TRACK; ++i) {
+					const struct nnp_flow_record *fr =
+						&drv->zcam_ledger.flows[i];
+
+					if (fr->occupied &&
+					    fr->owner_sdt_no == 2U &&
+					    (in_port == 0U ||
+					     fr->in_port == in_port) &&
+					    memcmp(fr->key_rw, key_rw16, 16U) == 0) {
+						if (out_sdt_no)
+							*out_sdt_no = 2U;
+						if (out_in_ddr)
+							*out_in_ddr = false;
+						if (out_slot)
+							*out_slot = coord.linear_idx;
+						if (out_nh_idx9)
+							*out_nh_idx9 = fr->nh_idx9;
+						if (out_port)
+							*out_port = fr->out_port;
+						if (out_qid)
+							*out_qid = 0U;
+						return true;
+					}
+				}
+			}
+		}
+
+		/* 3. SE-DDR 4-Bulk lookup with exact 16B key verification (0 MMIO regs) */
+		if (st->ddr_enabled && st->ddr_active > 0U &&
+		    vpriv->base.se_hash_mem) {
+			u8 w;
+
+			for (w = 0U; w < NNP_DDR_WAYS; ++w) {
+				u32 bw = nnp_ddr_way_bucket_sdt(st, 2U, key_rw16,
+								16U, w);
+				u32 glob = (u32)w * NNP_DDR_WAY_BUCKETS + bw;
+				s32 idx = nnp_ddr_owner_get(st, glob);
+
+				if (idx >= 0) {
+					const struct nnp_ddr_flow_entry *e =
+						nnp_ddr_entry_at(st, (u32)idx);
+					u8 hdr_key[17];
+					bool key_ok = true;
+					u32 k;
+
+					if (!e || !nnp_ddr_entry_occupied(e) ||
+					    e->sdt_no != 2U ||
+					    (in_port != 0U &&
+					     e->in_port != in_port))
+						continue;
+					memcpy_fromio(
+						hdr_key,
+						vpriv->base.se_hash_mem +
+							((size_t)glob << 6),
+						sizeof(hdr_key));
+					if ((hdr_key[0] & BIT(7)) == 0U)
+						continue;
+					for (k = 0U; k < 16U; ++k) {
+						if (hdr_key[16U - k] != key_rw16[k]) {
+							key_ok = false;
+							break;
+						}
+					}
+					if (!key_ok)
+						continue;
+					if (out_sdt_no)
+						*out_sdt_no = 2U;
+					if (out_in_ddr)
+						*out_in_ddr = true;
+					if (out_slot)
+						*out_slot = glob;
+					if (out_nh_idx9)
+						*out_nh_idx9 = e->nh_idx9;
+					if (out_port)
+						*out_port = e->out_port;
+					if (out_qid)
+						*out_qid = 0U;
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/* IPv6: exact 40B (`SDT 3`) then NAPT66 (`SDT 9`) across ZCAM + SE-DDR */
+	if (nnp_ft_trace_lookup_v6_sdt3_locked(
+		    vpriv, in_port, proto, in_vid12, sip6, dip6, sport, dport,
+		    out_sdt_no, out_in_ddr, out_slot, out_nh_idx9, out_port,
+		    out_qid))
+		return true;
+	return nnp_ft_trace_lookup_v6_sdt9_locked(
+		vpriv, in_port, proto, in_vid12, sip6, dip6, sport, dport,
+		out_sdt_no, out_in_ddr, out_slot, out_nh_idx9, out_port,
+		out_qid);
 }
 
 /*
@@ -5085,7 +6045,35 @@ static u32 nnp_evict_wifi_peer_flows_locked(struct nnp_kmod_priv *vpriv,
 			evicted++;
 		}
 	}
+
+	for (i = 0U; i < ARRAY_SIZE(st->tnl_4in6_flows); ++i) {
+		bool match;
+		u64 c;
+
+		if (!st->tnl_4in6_flows[i].active)
+			continue;
+		match = nnp_wifi_peer_matches_flow(drv, wcid12, sta_mac,
+						   mld_mac, is_mlo, 0U,
+						   st->tnl_4in6_flows[i].nh_idx9);
+		if (!match)
+			continue;
+		c = st->tnl_4in6_flows[i].cookie;
+		if (nnp_ft_4in6_flow_del_locked(vpriv, c, false) == 0) {
+			if (soft_demote)
+				nnp_ft_demote_push(st, c);
+			else
+				nnp_ft_stale_push(st, c);
+			evicted++;
+		}
+	}
 	up_write(&st->topology_rwsem);
+	if (sta_mac)
+		evicted += nnp_xlate_offload_flush_mac_locked(vpriv, sta_mac,
+							      false);
+	if (is_mlo && mld_mac && (!sta_mac || !ether_addr_equal(sta_mac, mld_mac)))
+		evicted += nnp_xlate_offload_flush_mac_locked(vpriv, mld_mac,
+							      false);
+	nnp_coord_record_inval_stats(vpriv, evicted);
 	return evicted;
 }
 
@@ -5215,6 +6203,8 @@ u32 nnp_flow_offload_evict_roam_locked(struct nnp_kmod_priv *vpriv,
 	}
 
 	up_write(&st->topology_rwsem);
+	evicted += nnp_xlate_offload_flush_mac_locked(vpriv, sta_mac,
+						      flush_all);
 	return evicted;
 }
 
@@ -5785,6 +6775,12 @@ int nnp_flow_offload_debugfs_show(struct seq_file *m,
 			   st->stat_agg_calls,
 			   st->stat_agg_pkts, st->stat_agg_bytes,
 			   st->stat_hw_errors, st->stat_priv_active);
+		seq_printf(m,
+			   "ppp_in_attempts=%llu ppp_in_failures=%llu ppp_in_last_errno=%d "
+			   "ppp_push_attempts=%llu ppp_push_failures=%llu ppp_push_last_errno=%d\n",
+			   st->pppoe_in.attempts, st->pppoe_in.failures,
+			   st->pppoe_in.last_errno, st->pppoe_push.attempts,
+			   st->pppoe_push.failures, st->pppoe_push.last_errno);
 		if (st->stat_groups_active > 0U) {
 			u32 pr[4] = { 0 }, br[4] = { 0 };
 

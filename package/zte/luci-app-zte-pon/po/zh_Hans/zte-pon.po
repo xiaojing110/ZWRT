@@ -1656,8 +1656,8 @@ msgstr "OAM 认证中"
 msgid "OAM Discovery"
 msgstr "OAM 发现中"
 
-msgid "ONUs found: %d"
-msgstr "已发现 ONU：%d 台"
+msgid "Recorded ONUs (%d)"
+msgstr "已记录 %d 台 ONU"
 
 msgid "The ONU list could not be read."
 msgstr "无法读取 ONU 列表。"
@@ -1668,14 +1668,14 @@ msgstr "ONU 列表不可用：%s"
 msgid "Serial Number"
 msgstr "序列号"
 
-msgid "Registrations"
-msgstr "注册次数"
+msgid "ONU-ID Assignments"
+msgstr "ONU-ID 分配次数"
 
-msgid "First Seen"
-msgstr "首次发现"
+msgid "First Recorded"
+msgstr "首次记录"
 
-msgid "Last Registered"
-msgstr "最近一次注册"
+msgid "Last Recorded"
+msgstr "最近记录"
 
 msgid "Note"
 msgstr "备注"
@@ -1689,17 +1689,17 @@ msgstr "已被替换"
 msgid "No ONU has been recorded yet."
 msgstr "尚未记录到任何 ONU。"
 
-msgid "Recording since %s · replaced: %d · registrations heard since the driver was loaded: %d"
-msgstr "记录始于 %s · 已被替换：%d 台 · 驱动加载后监听到的注册消息：%d 条"
+msgid "History since %s · %d replaced · %d assignments since reset"
+msgstr "记录始于 %s · 已替换 %d 条 · 本轮分配 %d 次"
 
 msgid "Failed to read the ONU list: %s"
 msgstr "读取 ONU 列表失败：%s"
 
-msgid "ONUs on This PON Port"
-msgstr "同一 PON 口下的 ONU"
+msgid "ONU-ID Assignment History"
+msgstr "ONU-ID 分配记录"
 
-msgid "Every ONU is listed once, after it has registered with the OLT while this unit was listening. ONUs that stayed online all the time are not visible, so the number is a minimum that grows over time."
-msgstr "每台 ONU 只列一次，在本机监听期间向 OLT 注册后才会出现。一直在线、没有重新注册的 ONU 看不到，所以这个数量是下限，会随时间逐渐增加。"
+msgid "NNP counts only ONU-ID assignments accepted by this unit. The table includes saved history. After clearing, an online unit can show its ID with a count of zero until the next assignment."
+msgstr "NNP 仅统计本机接受的 ONU-ID 分配。表格包含历史记录。清空记录后，在线设备仍可显示当前 ONU-ID，直到下次分配才重新计数。"
 
 msgid "Forget all recorded ONUs? This cannot be undone."
 msgstr "清除所有 ONU 记录？此操作无法撤销。"

@@ -301,43 +301,36 @@ start_service() {
 }
 
 expand_cpulist() {
-	local list="$1" tok start end i
-	[ -n "$list" ] || return 0
-	for tok in $(printf '%s' "$list" | tr ',' ' '); do
-		case "$tok" in
-			*-*)
-				start="${tok%-*}"
-				end="${tok#*-}"
-				case "$start:$end" in
-					''|:*|*:*[!0-9]*|*[!0-9]*:*) continue ;;
-				esac
-				i="$start"
-				while [ "$i" -le "$end" ] 2>/dev/null; do
-					printf '%s ' "$i"
-					i=$((i + 1))
-				done
-				;;
-			''|*[!0-9]*)
-				;;
-			*)
-				printf '%s ' "$tok"
-				;;
-		esac
-	done
+	# Reject partial, descending or overlapping lists. Limit expansion to
+	# the 1024 bits in Linux libc's fixed-size cpu_set_t.
+	printf '%s\n' "$1" | awk -F, '
+		NR != 1 || !NF { exit 1 }
+		{
+			for (i = 1; i <= NF; i++) {
+				if ($i !~ /^[0-9]+(-[0-9]+)?$/) exit 1
+				n = split($i, a, "-")
+				first = a[1] + 0
+				last = a[n] + 0
+				if (first < next_cpu || last < first || last >= 1024) exit 1
+				for (j = first; j <= last; j++) printf "%d ", j
+				next_cpu = last + 1
+			}
+		}'
 }
 
 resolve_auto_cpu() {
-	local online_raw online_cpus="" rx_cpus="" irq aff c
-	[ -r /sys/devices/system/cpu/online ] || return 1
-	online_raw="$(cat /sys/devices/system/cpu/online 2>/dev/null)"
-	online_cpus="$(expand_cpulist "$online_raw")"
+	local online_cpus="$1" rx_cpus="" irq aff c
 	set -- $online_cpus
-	[ "$#" -ge 2 ] || return 1
+	if [ "$#" -lt 2 ]; then
+		logger -t zte-iptv-msd -p daemon.notice "No second online CPU for auto affinity, leaving scheduling to the kernel"
+		return 1
+	fi
 
 	for irq in $(awk -F: '/nnp.*rx|ppu.*rx|npu.*rx|zx27913[123].*rx|eth.*rx/ { gsub(/ /, "", $1); if ($1 ~ /^[0-9]+$/) print $1 }' /proc/interrupts 2>/dev/null); do
 		if [ -r "/proc/irq/$irq/smp_affinity_list" ]; then
 			aff="$(cat "/proc/irq/$irq/smp_affinity_list" 2>/dev/null)"
-			rx_cpus="$rx_cpus $(expand_cpulist "$aff")"
+			aff="$(expand_cpulist "$aff")" || continue
+			rx_cpus="$rx_cpus $aff"
 		fi
 	done
 
@@ -352,6 +345,37 @@ resolve_auto_cpu() {
 
 	printf '%s' "$2"
 	return 0
+}
+
+resolve_bind_cpu() {
+	local value="$1" online cpu
+	# The legacy UCI value 0 disables pinning, while cpu0 requests -C 0.
+	[ "$value" != 0 ] || return 0
+	if ! online="$(cat /sys/devices/system/cpu/online 2>/dev/null)" ||
+	   ! online="$(expand_cpulist "$online")" || [ -z "$online" ]; then
+		logger -t zte-iptv-msd -p daemon.warn "Cannot determine online CPUs, leaving scheduling to the kernel"
+		return 1
+	fi
+	if [ "$value" = auto ]; then
+		resolve_auto_cpu "$online"
+		return
+	fi
+
+	cpu="${value#cpu}"
+	case "$cpu" in
+		''|*[!0-9]*)
+			logger -t zte-iptv-msd -p daemon.warn "Ignoring invalid bind_cpu, leaving scheduling to the kernel"
+			return 1 ;;
+	esac
+	# Compare decimal IDs as strings so a large UCI value cannot wrap.
+	cpu="${cpu#"${cpu%%[!0]*}"}"
+	cpu="${cpu:-0}"
+	case " $online " in
+		*" $cpu "*) printf '%s' "$cpu" ;;
+		*)
+			logger -t zte-iptv-msd -p daemon.warn "CPU$cpu is not online, leaving scheduling to the kernel"
+			return 1 ;;
+	esac
 }
 
 start_main() {
@@ -487,26 +511,9 @@ start_main() {
 	[ "$en_rtsp" -eq 0 ] && procd_append_param command -X
 	[ -n "$rtsp_ua" ] && procd_append_param command -U "$rtsp_ua"
 	[ -n "$token" ] && procd_append_param command -k "$token"
-	case "$bind_cpu" in
-		auto)
-			eff_cpu="$(resolve_auto_cpu || true)"
-			;;
-		""|0)
-			;;
-		cpu*[!0-9]*|cpu)
-			logger -t zte-iptv-msd -p daemon.warn "Ignoring invalid bind_cpu ($bind_cpu)"
-			;;
-		cpu[0-9]*)
-			eff_cpu="${bind_cpu#cpu}"
-			;;
-		*[!0-9]*)
-			logger -t zte-iptv-msd -p daemon.warn "Ignoring invalid bind_cpu ($bind_cpu)"
-			;;
-		[0-9]*)
-			eff_cpu="$bind_cpu"
-			;;
-	esac
-	[ -n "$eff_cpu" ] && procd_append_param command -C "$eff_cpu"
+	if eff_cpu="$(resolve_bind_cpu "$bind_cpu")" && [ -n "$eff_cpu" ]; then
+		procd_append_param command -C "$eff_cpu"
+	fi
 
 	procd_set_param limits nofile="65535 65535"
 	procd_set_param respawn 3600 3 5

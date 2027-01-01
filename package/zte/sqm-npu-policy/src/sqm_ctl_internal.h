@@ -293,6 +293,7 @@ uint32_t count_custom_oaf_lines(const char *path);
 size_t collect_uci_mac_policies(const struct zc_uci_doc *doc, int cur_wday, int cur_min, struct parsed_mac_pol *out, size_t cap);
 size_t keep_device_block_policies(struct parsed_mac_pol *pols, size_t npol);
 void emit_kernel_mac_policy_line(struct zc_buf *kcmd, const struct parsed_mac_pol *mp);
+bool parse_uci_app_limit_target(const struct zc_uci_sec *s, struct parsed_app_limit *al);
 void emit_kernel_app_limits(const struct zc_uci_doc *doc, struct zc_buf *kcmd);
 void find_client_limit_entry(const struct zc_uci_doc *cl_doc, const uint8_t mac[6], uint64_t *up_bps_out, uint64_t *dn_bps_out, uint32_t *burst_out);
 int reconcile_orphan_mac_policers(const struct zc_uci_doc *doc, const uint8_t (*skip_macs)[6], size_t nskip);

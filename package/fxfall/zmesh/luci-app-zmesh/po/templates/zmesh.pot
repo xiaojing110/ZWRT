@@ -11,6 +11,12 @@ msgstr ""
 msgid "Wireless & Mesh"
 msgstr ""
 
+msgid "Changes here apply to this device only. To change the Wi-Fi name or password for the whole Mesh, use Wireless & Mesh."
+msgstr ""
+
+msgid "Open Wireless & Mesh"
+msgstr ""
+
 msgid "Nodes"
 msgstr ""
 
@@ -935,7 +941,10 @@ msgstr ""
 msgid "Mesh service disabled; background daemon stopped"
 msgstr ""
 
-msgid "Mesh service started; Wi-Fi and topology settings saved and synced to online nodes"
+msgid "Mesh settings saved. Check each node on the Nodes page."
+msgstr ""
+
+msgid "Could not confirm that the Mesh settings were saved. Reload this page to check."
 msgstr ""
 
 msgid "Currently in Agent mode; wireless settings are synced by the controller. To switch to Controller, change “Node Role” and save."
@@ -957,6 +966,15 @@ msgid "Node Role"
 msgstr ""
 
 msgid "Wireless Network Settings"
+msgstr ""
+
+msgid "This form was prefilled from local Wi-Fi. Review the name, encryption and passphrase, then choose “Save & Sync Mesh” to create the Mesh Wi-Fi profile."
+msgstr ""
+
+msgid "The Mesh Wi-Fi profile is unset. Change the default name or set a passphrase, check encryption, then choose “Save & Sync Mesh”."
+msgstr ""
+
+msgid "To change Mesh Wi-Fi, save your changes here. Changes under Network → Wireless apply to this device only."
 msgstr ""
 
 msgid "Smart Connect (Dual-Band Merge)"
@@ -1703,9 +1721,6 @@ msgstr ""
 msgid "Target BSSID"
 msgstr ""
 
-msgid "Signal"
-msgstr ""
-
 msgid "No recent roaming or BTM steering events recorded yet."
 msgstr ""
 
@@ -1958,7 +1973,7 @@ msgstr ""
 msgid "Not available: this unit does not route (for example access point mode), so guests could not be kept out of the home network"
 msgstr ""
 
-msgid "Names, passphrases and encryption of the main Wi-Fi are also sent to the joined nodes. Hidden name, IoT and guest networks apply to this unit only"
+msgid "The main Wi-Fi name, passphrase and encryption are shared Mesh settings. Hidden SSID, IoT and guest networks apply to this device only."
 msgstr ""
 
 msgid "For old printers and cameras: no Wi-Fi 6/7 on the IoT network and the additional networks. The main Wi-Fi is not changed"

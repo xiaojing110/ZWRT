@@ -2378,59 +2378,207 @@ static void make_app_limit_sec_id(bool has_mac, const uint8_t mac[6],
 	}
 }
 
-static void uci_persist_app_limit(bool has_mac, const uint8_t mac[6],
-				  uint16_t app_id, uint8_t cat_id,
-				  uint32_t up_k, uint32_t dn_k,
-				  const char *opt_name)
+/* The commit below covers the whole package, including pending edits. */
+static int app_limit_uci_ready(void)
 {
-	if (zc_root_prefix()[0] || access("/sbin/uci", X_OK) != 0)
-		return;
-	char sec_id[40], mac_s[20] = "";
-	make_app_limit_sec_id(has_mac, mac, app_id, cat_id, sec_id);
-	if (has_mac)
-		format_mac_str(mac, mac_s);
+	if (access("/sbin/uci", X_OK) != 0)
+		return -errno;
 
-	if (up_k == 0U && dn_k == 0U) {
-		char del_c[80];
-		int nd = snprintf(del_c, sizeof(del_c), "delete sqm-npu.%s", sec_id);
-		if (nd > 0 && (size_t)nd < sizeof(del_c)) {
-			const char *cmds[] = { del_c, "commit sqm-npu" };
-			(void)zc_uci_run_batch(cmds, 2);
+	char *argv[] = { "uci", "-q", "changes", "sqm-npu", NULL };
+	struct zc_buf pending;
+	zc_buf_init(&pending, 128);
+	int rc = zc_exec_capture(argv, &pending);
+	if (!rc && pending.oom)
+		rc = -ENOMEM;
+	if (!rc && pending.len)
+		rc = -EBUSY;
+	zc_buf_free(&pending);
+	return rc;
+}
+
+/* LuCI identifies a rule by its effective kernel key, not the UCI name. */
+static bool app_limit_matches(const struct zc_uci_sec *s,
+			      const struct parsed_app_limit *want)
+{
+	struct parsed_app_limit al;
+
+	return !strcmp(s->type, "app_limit") && parse_uci_app_limit_target(s, &al) &&
+	       al.app_id == want->app_id && (al.app_id || al.cat_id == want->cat_id) &&
+	       al.has_mac == want->has_mac && (!al.has_mac || !memcmp(al.mac, want->mac, 6));
+}
+
+static bool app_limit_safe_name(const struct zc_uci_doc *doc, const struct zc_uci_sec *s)
+{
+	/* Do not address anonymous sections by a potentially stale index. */
+	const char *allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+	if (!*s->name || s->name[strspn(s->name, allowed)])
+		return false;
+	for (const struct zc_uci_sec *p = doc->secs; p; p = p->next)
+		if (p != s && !strcmp(p->name, s->name))
+			return false;
+	return true;
+}
+
+static int app_limit_find(const struct zc_uci_doc *doc, const struct parsed_app_limit *want,
+			  const struct zc_uci_sec **match)
+{
+	*match = NULL;
+	for (const struct zc_uci_sec *s = doc->secs; s; s = s->next) {
+		if (!app_limit_matches(s, want)) {
+			if (!strcmp(s->name, want->sec_id))
+				return -EEXIST; /* ID belongs to a different rule or type */
+			continue;
 		}
-		return;
+		if (*match || !app_limit_safe_name(doc, s))
+			return -EINVAL;
+		*match = s;
 	}
+	return 0;
+}
 
-	char safe_nm[48] = "";
-	if (opt_name && *opt_name) {
-		size_t j = 0;
-		for (size_t i = 0; opt_name[i] && j + 1U < sizeof(safe_nm); i++) {
-			unsigned char ch = (unsigned char)opt_name[i];
-			if (ch < 0x20U || ch == '\'' || ch == '"' || ch == '\\' || ch == '`')
+/* NULL means clear all. Resolve every name before changing the live table. */
+static int app_limit_prepare(struct parsed_app_limit *want, struct zc_buf *batch)
+{
+	struct zc_uci_doc doc;
+	int rc = app_limit_uci_ready();
+	if (rc)
+		return rc;
+	rc = zc_uci_load(SQM_UCI_PATH, &doc);
+	if (rc)
+		return rc;
+
+	if (!want) {
+		for (const struct zc_uci_sec *s = doc.secs; s; s = s->next) {
+			if (strcmp(s->type, "app_limit"))
 				continue;
-			safe_nm[j++] = (char)ch;
+			if (!app_limit_safe_name(&doc, s)) {
+				rc = -EINVAL;
+				break;
+			}
+			zc_buf_printf(batch, "delete sqm-npu.%s\n", s->name);
 		}
-		safe_nm[j] = '\0';
+	} else {
+		const struct zc_uci_sec *s;
+		make_app_limit_sec_id(want->has_mac, want->mac, want->app_id,
+				      want->cat_id, want->sec_id);
+		rc = app_limit_find(&doc, want, &s);
+		if (!rc && s) {
+			if (strlen(s->name) >= sizeof(want->sec_id))
+				rc = -ENAMETOOLONG;
+			else
+				strcpy(want->sec_id, s->name);
+			if (!want->up_kbps && !want->down_kbps)
+				zc_buf_printf(batch, "delete sqm-npu.%s\n", s->name);
+		}
+	}
+	zc_uci_free(&doc);
+	if (rc)
+		return rc;
+	if (want && (want->up_kbps || want->down_kbps)) {
+		const char *id = want->sec_id;
+		char mac[20] = "";
+		if (want->has_mac)
+			format_mac_str(want->mac, mac);
+		zc_buf_printf(batch, "set sqm-npu.%s=app_limit\n", id);
+		zc_buf_printf(batch, "set sqm-npu.%s.enabled='1'\n", id);
+		zc_buf_printf(batch, "set sqm-npu.%s.app_id='%u'\n", id, (unsigned int)want->app_id);
+		zc_buf_printf(batch, "set sqm-npu.%s.cat_id='%u'\n", id, (unsigned int)want->cat_id);
+		zc_buf_printf(batch, "set sqm-npu.%s.mac='%s'\n", id, mac);
+		zc_buf_printf(batch, "set sqm-npu.%s.up_kbps='%u'\n", id, want->up_kbps);
+		zc_buf_printf(batch, "set sqm-npu.%s.down_kbps='%u'\n", id, want->down_kbps);
+		if (*want->name)
+			zc_buf_printf(batch, "set sqm-npu.%s.name='%s'\n", id, want->name);
+	}
+	return batch->oom ? -ENOMEM : 0;
+}
+
+/* A successful uci batch exit does not guarantee that each command succeeded. */
+static int app_limit_commit(const struct parsed_app_limit *want, const struct zc_buf *batch)
+{
+	const char *cmds[] = { batch->data, "commit sqm-npu" };
+	struct zc_uci_doc doc;
+	int rc = app_limit_uci_ready();
+	if (!rc)
+		rc = zc_uci_run_batch(cmds, 2);
+	if (!rc)
+		rc = zc_uci_load(SQM_UCI_PATH, &doc);
+	if (rc)
+		return rc;
+
+	if (!want) {
+		if (zc_uci_find_named(&doc, "app_limit", NULL))
+			rc = -EIO;
+	} else {
+		const struct zc_uci_sec *s;
+		rc = app_limit_find(&doc, want, &s);
+		if (!rc && !want->up_kbps && !want->down_kbps) {
+			if (s)
+				rc = -EIO;
+		} else if (!rc && (!s || strcmp(s->name, want->sec_id) ||
+			   !zc_uci_get_bool(s, "enabled", false) ||
+			   zc_uci_get_u32(s, "app_id", UINT32_MAX) != want->app_id ||
+			   zc_uci_get_u32(s, "cat_id", UINT32_MAX) != want->cat_id ||
+			   zc_uci_get_u32(s, "up_kbps", UINT32_MAX) != want->up_kbps ||
+			   zc_uci_get_u32(s, "down_kbps", UINT32_MAX) != want->down_kbps ||
+			   (*want->name && strcmp(zc_uci_get(s, "name", ""), want->name)))) {
+			rc = -EIO;
+		}
+	}
+	zc_uci_free(&doc);
+	return rc;
+}
+
+static int app_limit_runtime(const char *verb, const char *cmd, bool enable)
+{
+	/*
+	 * Never silently flip experimental_sqm=Y when SQM is disabled.
+	 * Only enable POLICE_ENABLED if SQM is already active, and roll back
+	 * if flow-cap programming fails.
+	 */
+	bool armed_police = false;
+	if (enable) {
+		struct zte_npu_qos_status *qst = calloc(1, sizeof(*qst));
+		uint32_t prev_flags = 0U;
+		if (qst) {
+			qst->version = NNP_UAPI_VERSION;
+			if (zc_npu_ctl_call(NNP_IOC_GET_QOS_STATUS, qst, false) == 0)
+				prev_flags = qst->flags;
+			free(qst);
+		}
+		if ((prev_flags & ZTE_NPU_QOS_F_SQM_ENABLED) &&
+		    !(prev_flags & ZTE_NPU_QOS_F_POLICE_ENABLED)) {
+			struct zte_npu_qos_op_req fl = {
+				.version = NNP_UAPI_VERSION,
+				.op = ZTE_NPU_QOS_OP_SET_FLAGS,
+				.flags_mask = ZTE_NPU_QOS_F_POLICE_ENABLED,
+				.flags_val = ZTE_NPU_QOS_F_POLICE_ENABLED,
+			};
+			int frc = zc_npu_ctl_call(NNP_IOC_QOS_OP, &fl, true);
+			if (frc < 0) {
+				fprintf(stderr, "sqm-npu-ctl: enable police flag failed: %s\n",
+					strerror(-frc));
+				return 1;
+			}
+			armed_police = true;
+		}
 	}
 
-	char c1[96], c2[96], c3[96], c4[96], c5[96], c6[96], c7[96], c8[128];
-	const char *cmds[9];
-	size_t nc = 0;
-
-	snprintf(c1, sizeof(c1), "set sqm-npu.%s=app_limit", sec_id);
-	snprintf(c2, sizeof(c2), "set sqm-npu.%s.enabled='1'", sec_id);
-	snprintf(c3, sizeof(c3), "set sqm-npu.%s.app_id='%u'", sec_id, (unsigned int)app_id);
-	snprintf(c4, sizeof(c4), "set sqm-npu.%s.cat_id='%u'", sec_id, (unsigned int)cat_id);
-	snprintf(c5, sizeof(c5), "set sqm-npu.%s.mac='%s'", sec_id, mac_s);
-	snprintf(c6, sizeof(c6), "set sqm-npu.%s.up_kbps='%u'", sec_id, up_k);
-	snprintf(c7, sizeof(c7), "set sqm-npu.%s.down_kbps='%u'", sec_id, dn_k);
-	cmds[nc++] = c1; cmds[nc++] = c2; cmds[nc++] = c3; cmds[nc++] = c4;
-	cmds[nc++] = c5; cmds[nc++] = c6; cmds[nc++] = c7;
-	if (safe_nm[0]) {
-		snprintf(c8, sizeof(c8), "set sqm-npu.%s.name='%s'", sec_id, safe_nm);
-		cmds[nc++] = c8;
+	int rc = zc_npu_sqm_cmd(cmd, strlen(cmd));
+	if (rc < 0) {
+		if (armed_police) {
+			struct zte_npu_qos_op_req fl = {
+				.version = NNP_UAPI_VERSION,
+				.op = ZTE_NPU_QOS_OP_SET_FLAGS,
+				.flags_mask = ZTE_NPU_QOS_F_POLICE_ENABLED,
+				.flags_val = 0U,
+			};
+			(void)zc_npu_ctl_call(NNP_IOC_QOS_OP, &fl, true);
+		}
+		fprintf(stderr, "sqm-npu-ctl: app-limit %s failed: %s\n",
+			verb, strerror(-rc));
+		return 1;
 	}
-	cmds[nc++] = "commit sqm-npu";
-	(void)zc_uci_run_batch(cmds, nc);
+	return 0;
 }
 
 static int cmd_app_limit(int argc, char **argv)
@@ -2465,166 +2613,81 @@ static int cmd_app_limit(int argc, char **argv)
 		return 0;
 	}
 
-	if (!strcmp(argv[2], "clear")) {
-		(void)zc_npu_sqm_cmd("flow-cap clear-l7\n", 18U);
-		if (!zc_root_prefix()[0] && access("/sbin/uci", X_OK) == 0) {
-			struct zc_uci_doc doc;
-			char del_bufs[128][64];
-			const char *batch_cmds[130];
-			size_t nbatch = 0;
-
-			if (zc_uci_load(SQM_UCI_PATH, &doc) == 0) {
-				for (const struct zc_uci_sec *s = doc.secs;
-				     s && nbatch < 128U; s = s->next) {
-					if (strcmp(s->type, "app_limit") != 0 ||
-					    !s->name || !*s->name ||
-					    !zc_valid_token_no_ctrl(s->name, 38U))
-						continue;
-					snprintf(del_bufs[nbatch], sizeof(del_bufs[0]),
-						 "delete sqm-npu.%s", s->name);
-					batch_cmds[nbatch] = del_bufs[nbatch];
-					nbatch++;
-				}
-				zc_uci_free(&doc);
-			}
-			if (nbatch > 0U) {
-				batch_cmds[nbatch++] = "commit sqm-npu";
-				(void)zc_uci_run_batch(batch_cmds, nbatch);
-			}
-		}
-		return 0;
+	bool clear = !strcmp(argv[2], "clear");
+	bool del = !strcmp(argv[2], "del") && argc >= 4;
+	bool set = !strcmp(argv[2], "set") && argc >= 7;
+	if (!clear && !del && !set) {
+		fprintf(stderr, "Usage: sqm-npu-ctl app-limit <set|del|clear|list> ...\n");
+		return 2;
 	}
 
-	if (!strcmp(argv[2], "del") && argc >= 4) {
-		uint16_t app_id = 0U;
-		uint8_t cat_id = 0U, mac[6] = { 0 };
-		bool has_mac = false;
-
-		if (!parse_l7_target_arg(argv[3], &app_id, &cat_id))
+	struct parsed_app_limit al = { 0 };
+	char cmd[160] = "flow-cap clear-l7\n";
+	if (!clear) {
+		if (!parse_l7_target_arg(argv[3], &al.app_id, &al.cat_id))
 			return 1;
-		if (argc >= 5 && argv[4][0] && strcasecmp(argv[4], "any") != 0 &&
-		    strcmp(argv[4], "*") != 0 && strcmp(argv[4], "-") != 0) {
-			char ip_tmp[64];
-			if (!resolve_mac_or_ip(argv[4], mac, ip_tmp))
-				return 1;
-			has_mac = true;
-		}
-		char lip[28], tag[24], cmd[160];
-		if (has_mac) {
-			char ms[20];
-			format_mac_str(mac, ms);
-			snprintf(lip, sizeof(lip), "mac:%s", ms);
-		} else {
-			snprintf(lip, sizeof(lip), "any");
-		}
-		if (app_id > 0U)
-			snprintf(tag, sizeof(tag), "app:%u", (unsigned int)app_id);
-		else
-			snprintf(tag, sizeof(tag), "cat:%u", (unsigned int)cat_id);
-		int n = snprintf(cmd, sizeof(cmd),
-				 "flow-cap set group any %s any any any 0 0 0 %s\n",
-				 lip, tag);
-		if (n > 0 && (size_t)n < sizeof(cmd))
-			(void)zc_npu_sqm_cmd(cmd, (size_t)n);
-		uci_persist_app_limit(has_mac, mac, app_id, cat_id, 0U, 0U, NULL);
-		return 0;
-	}
-
-	if (!strcmp(argv[2], "set") && argc >= 7) {
-		uint16_t app_id = 0U;
-		uint8_t cat_id = 0U, mac[6] = { 0 };
-		bool has_mac = false;
-		uint32_t up_k = 0U, dn_k = 0U;
-
-		if (!parse_l7_target_arg(argv[3], &app_id, &cat_id))
-			return 1;
-		if (strcasecmp(argv[4], "any") != 0 && strcmp(argv[4], "*") != 0 &&
+		if ((set || (argc >= 5 && argv[4][0])) &&
+		    strcasecmp(argv[4], "any") != 0 && strcmp(argv[4], "*") != 0 &&
 		    strcmp(argv[4], "-") != 0) {
 			char ip_tmp[64];
-			if (!resolve_mac_or_ip(argv[4], mac, ip_tmp)) {
+			if (!resolve_mac_or_ip(argv[4], al.mac, ip_tmp)) {
 				fprintf(stderr, "sqm-npu-ctl: invalid MAC/IP '%s'\n", argv[4]);
 				return 1;
 			}
-			has_mac = true;
+			al.has_mac = true;
 		}
-		if (!zc_parse_u32_strict(argv[5], 0U, 2500000U, &up_k) ||
-		    !zc_parse_u32_strict(argv[6], 0U, 2500000U, &dn_k))
+		if (set && (!zc_parse_u32_strict(argv[5], 0U, 2500000U, &al.up_kbps) ||
+			    !zc_parse_u32_strict(argv[6], 0U, 2500000U, &al.down_kbps)))
 			return 1;
 
-		char lip[28], tag[24], cmd[160];
-		if (has_mac) {
+		char lip[28], tag[24];
+		if (al.has_mac) {
 			char ms[20];
-			format_mac_str(mac, ms);
+			format_mac_str(al.mac, ms);
 			snprintf(lip, sizeof(lip), "mac:%s", ms);
 		} else {
 			snprintf(lip, sizeof(lip), "any");
 		}
-		if (app_id > 0U)
-			snprintf(tag, sizeof(tag), "app:%u", (unsigned int)app_id);
+		if (al.app_id > 0U)
+			snprintf(tag, sizeof(tag), "app:%u", (unsigned int)al.app_id);
 		else
-			snprintf(tag, sizeof(tag), "cat:%u", (unsigned int)cat_id);
+			snprintf(tag, sizeof(tag), "cat:%u", (unsigned int)al.cat_id);
 
 		int n = snprintf(cmd, sizeof(cmd),
 				 "flow-cap set group any %s any any any %u %u 0 %s\n",
-				 lip, up_k, dn_k, tag);
+				 lip, al.up_kbps, al.down_kbps, tag);
 		if (n < 0 || (size_t)n >= sizeof(cmd))
 			return 1;
-
-		/*
-		 * Never silently flip experimental_sqm=Y when SQM is disabled.
-		 * Only enable POLICE_ENABLED if SQM is already active, and roll back
-		 * if flow-cap programming fails.
-		 */
-		bool armed_police = false;
-		if (up_k > 0U || dn_k > 0U) {
-			struct zte_npu_qos_status *qst = calloc(1, sizeof(*qst));
-			uint32_t prev_flags = 0U;
-			if (qst) {
-				qst->version = NNP_UAPI_VERSION;
-				if (zc_npu_ctl_call(NNP_IOC_GET_QOS_STATUS, qst, false) == 0)
-					prev_flags = qst->flags;
-				free(qst);
+		if (set && argc >= 8) {
+			const char *opt_name = argv[7];
+			size_t j = 0;
+			for (size_t i = 0; opt_name[i] && j + 1U < sizeof(al.name); i++) {
+				unsigned char ch = (unsigned char)opt_name[i];
+				if (ch < 0x20U || ch == '\'' || ch == '"' || ch == '\\' || ch == '`')
+					continue;
+				al.name[j++] = (char)ch;
 			}
-			if ((prev_flags & ZTE_NPU_QOS_F_SQM_ENABLED) &&
-			    !(prev_flags & ZTE_NPU_QOS_F_POLICE_ENABLED)) {
-				struct zte_npu_qos_op_req fl = {
-					.version = NNP_UAPI_VERSION,
-					.op = ZTE_NPU_QOS_OP_SET_FLAGS,
-					.flags_mask = ZTE_NPU_QOS_F_POLICE_ENABLED,
-					.flags_val = ZTE_NPU_QOS_F_POLICE_ENABLED,
-				};
-				int frc = zc_npu_ctl_call(NNP_IOC_QOS_OP, &fl, true);
-				if (frc < 0) {
-					fprintf(stderr, "sqm-npu-ctl: enable police flag failed: %s\n",
-						strerror(-frc));
-					return 1;
-				}
-				armed_police = true;
-			}
+			al.name[j] = '\0';
 		}
-
-		int rc = zc_npu_sqm_cmd(cmd, (size_t)n);
-		if (rc < 0) {
-			if (armed_police) {
-				struct zte_npu_qos_op_req fl = {
-					.version = NNP_UAPI_VERSION,
-					.op = ZTE_NPU_QOS_OP_SET_FLAGS,
-					.flags_mask = ZTE_NPU_QOS_F_POLICE_ENABLED,
-					.flags_val = 0U,
-				};
-				(void)zc_npu_ctl_call(NNP_IOC_QOS_OP, &fl, true);
-			}
-			fprintf(stderr, "sqm-npu-ctl: app-limit set failed: %s\n",
-				strerror(-rc));
-			return 1;
-		}
-		uci_persist_app_limit(has_mac, mac, app_id, cat_id, up_k, dn_k,
-				      (argc >= 8) ? argv[7] : NULL);
-		return 0;
 	}
 
-	fprintf(stderr, "Usage: sqm-npu-ctl app-limit <set|del|clear|list> ...\n");
-	return 2;
+	struct parsed_app_limit *want = clear ? NULL : &al;
+	struct zc_buf batch = { 0 };
+	int rc = zc_root_prefix()[0] ? 0 : app_limit_prepare(want, &batch);
+	if (rc) {
+		fprintf(stderr, "sqm-npu-ctl: cannot update sqm-npu UCI: %s\n",
+			rc == -EBUSY ? "pending changes" : strerror(-rc));
+	} else {
+		rc = app_limit_runtime(argv[2], cmd, al.up_kbps || al.down_kbps);
+		if (!rc && batch.len) {
+			rc = app_limit_commit(want, &batch);
+			if (rc)
+				fprintf(stderr, "sqm-npu-ctl: app-limit runtime updated, UCI save failed: %s\n",
+					strerror(-rc));
+		}
+	}
+	zc_buf_free(&batch);
+	return rc ? 1 : 0;
 }
 
 static int sqm_ctl_lock_acquire(void)

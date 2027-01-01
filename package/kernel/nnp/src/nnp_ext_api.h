@@ -329,4 +329,159 @@ void nnp_wifi_sta_plcr_reset_all(void);
 int nnp_wifi_l2_fdb_touch(const u8 mac[6]);
 int nnp_wifi_get_wired_pressure(struct nnp_wifi_wired_pressure *out);
 
+/* =========================================================================
+ * Lightweight Coordination Layer (`nnp_coord.c`) — Lockless Views & Admit
+ * ========================================================================= */
+#define NNP_COORD_SNAP_VERSION		1U
+#define NNP_COORD_MAX_SDT_SNAPS		32U
+
+#define NNP_COORD_SDT_KIND_DYNAMIC	0U
+#define NNP_COORD_SDT_KIND_HYBRID	1U
+#define NNP_COORD_SDT_KIND_STATIC	2U
+#define NNP_COORD_SDT_KIND_FROZEN_WED	3U
+
+#define NNP_COORD_SDT_F_FROZEN_WED	(1U << 8)
+
+#define NNP_COORD_EXT_FW_LOADED		(1U << 0)
+#define NNP_COORD_EXT_WIFI_WOE		(1U << 1)
+#define NNP_COORD_EXT_TUN_GUARD		(1U << 2)
+#define NNP_COORD_EXT_DDR_4BULK		(1U << 3)
+
+struct nnp_coord_sdt_snap {
+	u8  sdt_no;
+	u8  kind;
+	u8  bound;
+	u8  stage;
+	u32 active;
+	u32 capacity;
+	u32 flags;
+};
+
+/*
+ * Full logical pipeline snapshot (~720 B). Callers MUST heap-allocate (`kzalloc`)
+ * and NEVER place this struct on a kernel stack frame.
+ */
+struct nnp_coord_snap {
+	u32 version;
+	u32 chip_id;
+	u32 abi_major;
+	u32 abi_minor;
+	u64 policy_epoch;
+	u64 snap_gen;
+	u64 updated_ns;
+	u32 supported_feat_mask;
+	u32 active_feat_mask;
+	u32 ddr_active;
+	u32 ddr_cap;
+	u32 zcam_active;
+	u32 zcam_cap;
+	u32 zcam_victim_active;
+	u32 zcam_victim_cap;
+	u32 installed_v4;
+	u32 installed_v6_exact;
+	u32 installed_v6_napt66;
+	u32 tnl_4in6_active;
+	u32 xlate_active;
+	u32 tc_rules_active;
+	u32 wifi_peers;
+	u32 ext_admit_cnt;
+	u32 ext_online_mask;
+	u32 tun_guard_mode;
+	u64 inval_events_total;
+	u64 inval_evicted_total;
+	u64 inval_overflow_cnt;
+	u64 admit_allow_cnt;
+	u64 admit_tag_cnt;
+	u64 admit_defer_cnt;
+	u64 admit_deny_cnt;
+	u64 tun_guard_deny_cnt;
+	u32 sdt_count;
+	u32 pad0;
+	struct nnp_coord_sdt_snap sdts[NNP_COORD_MAX_SDT_SNAPS];
+};
+
+/* Stack-safe (48 B) lockless summary for external modules (e.g. zte-nnp-wed) */
+struct nnp_coord_brief {
+	u64 policy_epoch;
+	u64 snap_gen;
+	u32 active_feat_mask;
+	u32 ddr_active;
+	u32 ddr_cap;
+	u32 zcam_active;
+	u32 zcam_cap;
+	u32 ext_online_mask;
+	u16 ddr_util_permille;
+	u16 zcam_util_permille;
+	u8  tun_guard_active;
+	u8  fw_loaded;
+	u8  is_zx279132;
+	u8  pad0;
+};
+
+int nnp_coord_read_snapshot(struct nnp_coord_snap *out);
+int nnp_coord_read_brief(struct nnp_coord_brief *out);
+
+enum nnp_admit_verdict {
+	NNP_ADMIT_ALLOW = 0,
+	NNP_ADMIT_TAG   = 1,
+	NNP_ADMIT_DEFER = 2,
+	NNP_ADMIT_DENY  = 3,
+};
+
+#define NNP_ADMIT_TAG_F_QUEUE		(1U << 0)
+#define NNP_ADMIT_TAG_F_DSCP		(1U << 1)
+#define NNP_ADMIT_TAG_F_PLCR		(1U << 2)
+
+/* Read-only flow snapshot passed to admission hooks (<= 64 B, stack-safe) */
+struct nnp_admit_flow_ctx {
+	u64 cookie;
+	union {
+		struct {
+			u32 sip_h;	/* IPv4 host-order src IP */
+			u32 dip_h;	/* IPv4 host-order dst IP */
+		};
+		struct {
+			u32 sip6_h[4];	/* IPv6 host-order src words [0..3] */
+			u32 dip6_h[4];	/* IPv6 host-order dst words [0..3] */
+		};
+	};
+	int in_ifindex;
+	u16 sport;
+	u16 dport;
+	u16 in_vid12;
+	u16 pad0;
+	u8  in_port;
+	u8  out_port;
+	u8  proto;
+	u8  is_ipv6;
+	u8  is_4in6;
+	u8  has_snat;
+	u8  has_dnat;
+	u8  pad1;
+};
+
+/* Optional QoS/queue tags returned when verdict == NNP_ADMIT_TAG (12 B) */
+struct nnp_admit_tags {
+	u32 mask;
+	u8  egress_queue;
+	u8  dscp;
+	u16 pad0;
+	u32 plcr_cir_kbps;
+};
+
+#define NNP_COORD_MAX_EXT_ADMIT		4U
+
+struct nnp_admit_ops {
+	const char *name;
+	u16 priority;		/* Lower value runs earlier; higher prio wins tags */
+	u16 flags;
+	enum nnp_admit_verdict (*check)(const struct nnp_admit_flow_ctx *ctx,
+					struct nnp_admit_tags *tags,
+					void *priv);
+	void *priv;
+};
+
+int nnp_coord_register_admit(const struct nnp_admit_ops *ops);
+void nnp_coord_unregister_admit(const char *name);
+
 #endif /* _NNP_EXT_API_H */

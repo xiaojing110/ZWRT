@@ -596,6 +596,8 @@ ZMESHD_FUNC zmesh_err_t zmeshd_dispatch_unicast_steer(struct zmeshd_state *st,
 						 const uint8_t dst_owner_al[6],
 						 const struct zmesh_roam_req_ir *rreq,
 						 uint64_t now_ms);
+enum zmeshd_nr_ft zmesh_owrt_radio_ft(const struct zmeshd_state *st, size_t idx,
+				       const struct zmesh_radio_ir *rad);
 ZMESHD_FUNC uint16_t zmeshd_ft_mdid(const struct zmeshd_state *st);
 ZMESHD_FUNC void zmeshd_load_cluster_ft_state(struct zmeshd_state *st);
 ZMESHD_FUNC bool zmeshd_locate_sta_owner(const struct zmeshd_state *st,

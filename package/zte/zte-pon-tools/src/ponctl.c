@@ -3080,8 +3080,8 @@ static void print_usage(void)
 		"  calibrate | recalibrate  Program GN28L96/GN28L97 BOSA LUTs\n"
 		"  calibrate-bin [--force] <blob> [bus]  Program 1028B/1024B binary BOSA image\n"
 		"  datapath | gemport       Show active OMCI T-CONT/GEM/VLAN flows\n"
-		"  peers [--json|-j]        List the ONUs seen on this PON port (deduplicated)\n"
-		"  peers clear              Forget the ONUs recorded so far\n"
+		"  peers [--json|-j]        Show ONU-ID assignment history (NNP records this unit only)\n"
+		"  peers clear              Clear the saved history and driver counters\n"
 		"  sn|mac|loid|loid-password|regid [val]  Get or set credential\n"
 		"  watch [secs]             Monitor live PON counters (default 15s)\n");
 }

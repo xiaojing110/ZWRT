@@ -134,6 +134,7 @@ struct zte_nnp_woe_band_ctx {
 
 	u32 irq_mask;
 	spinlock_t tx_lock;
+	u32 tx_seed_gen; /* Invalidate a sleeping BP reset on SER or teardown. */
 
 	/* M3 Per-Band TX Token Conservation Ledger (`EQ2`) */
 	u8  tok_state[ZTE_NNP_WOE_TX_BAND_SLOTS_MAX];

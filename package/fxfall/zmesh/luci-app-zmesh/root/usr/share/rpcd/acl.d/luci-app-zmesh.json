@@ -10,6 +10,7 @@
 			],
 			"ubus": {
 				"luci.zmesh": [
+					"get_wifi_hint",
 					"get_dashboard",
 					"get_config",
 					"get_roam_status",

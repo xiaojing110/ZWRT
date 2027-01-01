@@ -241,13 +241,13 @@ struct zte_pon_epon_info {
 
 #define ZTE_PON_MAX_PEERS		256U
 
-/* One ONU seen on this PON port, unique by serial number */
+/* NNP returns at most one record for this unit in the current epoch. */
 struct zte_pon_peer {
 	__u8  sn[8];            /* 4-byte vendor ID + 4-byte vendor-specific SN */
 	__u16 onu_id;           /* last ONU-ID the OLT assigned to this SN */
 	__u8  pon_mode;         /* enum zte_pon_mode it was seen in */
 	__u8  reserved;
-	__u32 reg_cnt;          /* registrations, repeated copies not counted */
+	__u32 reg_cnt;          /* accepted ONU-ID assignments, excluding repeats */
 	__u64 first_ns;         /* CLOCK_BOOTTIME */
 	__u64 last_ns;
 };
@@ -255,8 +255,9 @@ struct zte_pon_peer {
 struct zte_pon_peers {
 	__u64 epoch;            /* changes when the table starts over */
 	__u64 now_ns;           /* CLOCK_BOOTTIME of this snapshot */
-	__u32 assign_rx;        /* Assign_ONU-ID messages received */
-	__u32 assign_bad;       /* ... with a bad MIC, ONU-ID or SN */
+	__u32 assign_rx;        /* NNP counts accepted local assignments in this epoch */
+	/* NNP leaves the following four legacy counters at zero. */
+	__u32 assign_bad;       /* bad MIC, ONU-ID or SN */
 	__u32 foreign_rx;       /* PLOAM addressed to another ONU-ID */
 	__u32 unconfirmed;      /* SNs heard once without a valid MIC, not listed */
 	__u32 evicted;          /* entries dropped because the table was full */

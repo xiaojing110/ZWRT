@@ -29,7 +29,7 @@ after unlocking. A separate read-only file avoids touching TX statistics.
  static int
  mt7996_twt_stats(struct seq_file *s, void *data)
  {
-@@ -1260,6 +1276,7 @@
+@@ -1264,6 +1280,7 @@
  	debugfs_create_file("xmit-queues", 0400, dir, dev,
  			    &mt7996_xmit_queues_fops);
  	debugfs_create_file("tx_stats", 0400, dir, dev, &mt7996_tx_stats_fops);

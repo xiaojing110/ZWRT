@@ -1047,7 +1047,7 @@ static void nnp_pon_recompute_dual_msk(struct nnp_pon_ploam_fsm *fsm)
 	fsm->msk_locked = nz ? 0U : 1U;
 }
 
-static void nnp_pon_ploam_reset_activation(struct nnp_pon_ploam_fsm *fsm)
+void nnp_pon_ploam_reset_activation(struct nnp_pon_ploam_fsm *fsm)
 {
 	fsm->onu_state = fsm->emergency_stop ? 7U : 1U;
 	fsm->onu_id = NNP_PON_ONU_ID_BROADCAST_XGP;

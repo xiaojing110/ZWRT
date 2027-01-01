@@ -1181,7 +1181,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  
 --- /dev/null
 +++ b/net/netfilter/nf_flow_table_sqm.c
-@@ -0,0 +1,8275 @@
+@@ -0,0 +1,8272 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * NPU-SQM v5: 1000-slot PPU SRAM L3/L4/L7 DPI integration (D-07 + D-11),
@@ -2355,9 +2355,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	if (slot48 < NF_SQM_MAC_SLOTS_48)
 +		m->slot_bytes[slot48] += bytes;
 +
-+	if (!cat_id)
-+		cat_id = nf_sqm_default_cat_for_queue(q, q == 7 ? NF_SQM_F_BT : 0);
-+
++	/* Keep unclassified traffic in category zero for quotas and stats. */
 +	{
 +		u32 now_sec = nf_sqm_mono_sec();
 +		u32 r_idx;
@@ -5519,8 +5517,6 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +			spin_unlock_bh(&sqm->lock);
 +		}
 +	}
-+	if (!cat_id)
-+		cat_id = nf_sqm_default_cat_for_queue(q, flags);
 +
 +	if (mac_slot > 0 && mac_slot <= NF_SQM_MAX_MACS &&
 +	    READ_ONCE(sqm->mac_rules_count) > 0) {
@@ -5563,6 +5559,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +		flow->sqm_bound_queue = q;
 +		flow->sqm_mac_slot = mac_slot;
 +		flow->sqm_mac_gen = mac_gen;
++		/* Q4 defaults and hashed queues carry no application identity. */
 +		flow->sqm_cat_id = cat_id;
 +		flow->sqm_app_id = app_id;
 +		flow->sqm_mac_flush_ts = jiffies;

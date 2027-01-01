@@ -318,6 +318,7 @@ int zte_nnp_woe_tx_band_seed(struct zte_nnp_woe_band_ctx *bc)
 	const struct zte_nnp_woe_band_rings *br;
 	unsigned long flags;
 	unsigned int i;
+	u32 gen;
 
 	if (!bc || !bc->parent || !bc->parent->regs ||
 	    bc->token_count == 0U ||
@@ -335,6 +336,11 @@ int zte_nnp_woe_tx_band_seed(struct zte_nnp_woe_band_ctx *bc)
 		return -ERANGE;
 
 	spin_lock_irqsave(&bc->tx_lock, flags);
+	gen = ++bc->tx_seed_gen;
+	bc->tx_seeded = false;
+	bc->tok_free = bc->token_count;
+	bc->tok_inflight = 0U;
+	bc->tok_quarantined = 0U;
 	memset(bc->tok_state, ZTE_TOK_FREE, sizeof(bc->tok_state));
 	memset(bc->tok_slot_pa, 0, sizeof(bc->tok_slot_pa));
 	memset(bc->defer_fifo, 0, sizeof(bc->defer_fifo));
@@ -368,6 +374,7 @@ int zte_nnp_woe_tx_band_seed(struct zte_nnp_woe_band_ctx *bc)
 
 	if (!w->is_zx279132) {
 		u32 buf_slots = bc->token_count;
+		int ret;
 
 		for (i = 0U; i < buf_slots; ++i) {
 			u32 pa = br->tx_pool_pa + i * ZTE_NNP_WOE_TX_SLOT_BYTES;
@@ -391,8 +398,21 @@ int zte_nnp_woe_tx_band_seed(struct zte_nnp_woe_band_ctx *bc)
 		}
 		bc->buf_prod = (u16)(buf_slots - 1U);
 		wmb();
-		(void)nnp_wifi_hw_bp_reset_band(bc->band_idx, 0U,
-						buf_slots - 1U);
+		/*
+		 * BP reset takes the NNP bind and indirect-access mutexes.
+		 * Keep TX closed until the buffer pool is ready. SER may
+		 * finish while we sleep, so check the generation as well.
+		 */
+		spin_unlock_irqrestore(&bc->tx_lock, flags);
+		ret = nnp_wifi_hw_bp_reset_band(bc->band_idx, 0U, buf_slots - 1U);
+		if (ret)
+			return ret;
+		spin_lock_irqsave(&bc->tx_lock, flags);
+		if (gen != bc->tx_seed_gen || READ_ONCE(w->ser_in_progress) ||
+		    !bc->attached || !bc->tx_ring_ready) {
+			spin_unlock_irqrestore(&bc->tx_lock, flags);
+			return -EAGAIN;
+		}
 		writel(0U, w->regs + ZX133_WOE_TX_TOK_RING_RD(bc->band_idx));
 		(void)readl(w->regs + ZX133_WOE_TOK_SYNC_BARRIER);
 		writel((u32)bc->tok_prod,
@@ -430,9 +450,6 @@ int zte_nnp_woe_tx_band_seed(struct zte_nnp_woe_band_ctx *bc)
 		       w->regs + cbase + ZX132_WOE_TX_TOK_RING_WR);
 	}
 
-	bc->tok_free = bc->token_count;
-	bc->tok_inflight = 0U;
-	bc->tok_quarantined = 0U;
 	bc->tx_seeded = true;
 	spin_unlock_irqrestore(&bc->tx_lock, flags);
 	return 0;
@@ -465,6 +482,7 @@ void zte_nnp_woe_tx_band_enter_ser(struct zte_nnp_woe_band_ctx *bc)
 	bc->defer_tail = 0U;
 	bc->defer_pending = 0U;
 	WRITE_ONCE(bc->cpu_dmad_backpressure, false);
+	bc->tx_seed_gen++;
 	bc->tx_seeded = false;
 	spin_unlock_irqrestore(&bc->tx_lock, flags);
 }
@@ -488,6 +506,7 @@ void zte_nnp_woe_tx_band_quiesce(struct zte_nnp_woe_band_ctx *bc)
 	bc->tok_inflight = 0U;
 	bc->tok_quarantined = 0U;
 	WRITE_ONCE(bc->cpu_dmad_backpressure, false);
+	bc->tx_seed_gen++;
 	bc->tx_seeded = false;
 	spin_unlock_irqrestore(&bc->tx_lock, flags);
 }
@@ -587,8 +606,9 @@ u32 zte_nnp_woe_tx_poll_tkpla(struct zte_nnp_woe_dev *w, u32 budget)
 			struct zte_nnp_woe_band_ctx *bc = &w->bands[b];
 
 			spin_lock_irqsave(&bc->tx_lock, b_flags);
-			zte_woe_133_commit_pairs_locked(bc, band_bp_dirty[b],
-							band_tok_dirty[b]);
+			if (bc->tx_seeded)
+				zte_woe_133_commit_pairs_locked(bc, band_bp_dirty[b],
+								band_tok_dirty[b]);
 			spin_unlock_irqrestore(&bc->tx_lock, b_flags);
 		}
 	}
@@ -958,7 +978,8 @@ bool zte_nnp_woe_sync_tx_done_locked(struct zte_nnp_woe_band_ctx *bc)
 	u32 depth, didx, rd, cpu_lo, cpu_hi;
 	bool progressed = false;
 
-	if (!w || !w->regs || !bc->wfdma_tx_regs || !bc->tx_ring_depth)
+	if (!bc->tx_seeded || !w || !w->regs || !bc->wfdma_tx_regs ||
+	    !bc->tx_ring_depth)
 		return false;
 	depth = bc->tx_ring_depth;
 	didx = readl(bc->wfdma_tx_regs + 0x0cU); /* WFDMA ring DIDX */
@@ -1054,6 +1075,10 @@ bool zte_nnp_woe_direct_tx_has_space(struct zte_nnp_woe_band_ctx *bc)
 		return false;
 
 	spin_lock_irqsave(&bc->tx_lock, flags);
+	if (unlikely(!bc->tx_seeded)) {
+		spin_unlock_irqrestore(&bc->tx_lock, flags);
+		return false;
+	}
 	inflight = zte_woe_cpu_inflight(bc);
 	/*
 	 * No busy-wait: regular-data watermark reserves 16 slots (`111/127`)
@@ -1102,6 +1127,10 @@ int zte_nnp_woe_direct_tx_enqueue(struct zte_nnp_woe_band_ctx *bc,
 	ring = (struct zte_nnp_wfdma_desc __iomem *)br->cpu_dmad_va;
 
 	spin_lock_irqsave(&bc->tx_lock, flags);
+	if (unlikely(!bc->tx_seeded)) {
+		spin_unlock_irqrestore(&bc->tx_lock, flags);
+		return -EBUSY;
+	}
 	{
 		u16 inflight = zte_woe_cpu_inflight(bc);
 

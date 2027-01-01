@@ -33,7 +33,7 @@ restarted. Both steps run under the device mutex.
  	dev->recovery.hw_full_reset = false;
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2849,8 +2849,13 @@
+@@ -2879,8 +2879,13 @@
  			break;
  	}
  
@@ -48,7 +48,7 @@ restarted. Both steps run under the device mutex.
  
  	if (dev->rdd2_phy)
  		cfg80211_background_cac_abort(dev->rdd2_phy->mt76->hw->wiphy);
-@@ -2886,8 +2891,6 @@
+@@ -2916,8 +2921,6 @@
  			   msta_link->twt.flowid_mask & ~BIT(flow->id));
  		list_del_init(&flow->list);
  	}

@@ -1015,7 +1015,7 @@ static bool nr_cand_already_listed(const struct zmesh_nr_entry_ir *list,
 
 static void nr_try_append_radio(const struct zmeshd_state *st,
 				const struct zmesh_radio_ir *r,
-				bool node_has_11r,
+				size_t slot,
 				const uint8_t *exclude_bssid,
 				const char *require_ssid,
 				uint8_t want_high_band,
@@ -1023,6 +1023,7 @@ static void nr_try_append_radio(const struct zmeshd_state *st,
 				size_t max_out,
 				size_t *cnt_io)
 {
+	const struct zmesh_node_ir *nd = slot ? &st->nodes[slot - 1U] : NULL;
 	const char *cssid;
 	bool is_high, is_he, md_11r;
 	struct zmesh_nr_entry_ir *dst;
@@ -1054,7 +1055,10 @@ static void nr_try_append_radio(const struct zmeshd_state *st,
 	dst->op_class = zmesh_calc_global_opclass(r->band, r->channel, r->bw_mhz);
 	is_he  = (!r->htmode[0] || strncmp(r->htmode, "HE", 2U) == 0 ||
 		  strncmp(r->htmode, "EHT", 3U) == 0);
-	md_11r = (st->effective_11r && node_has_11r);
+	md_11r = st->effective_11r;
+	if (nd)
+		md_11r = node_has_11r(st, nd) &&
+			 zmeshd_nr_ft_enabled(zmesh_owrt_radio_ft(st, slot - 1U, r), md_11r);
 	if (zmesh_build_11k_nr_body(r->bssid, r->band, r->channel, r->bw_mhz,
 				    is_he, md_11r, false, 0U,
 				    NULL, 0U, dst->nr_hex26, sizeof(dst->nr_hex26)) != 13U)
@@ -1089,18 +1093,16 @@ static size_t zmeshd_synthesize_nr_for_radio(const struct zmeshd_state *st,
 	for (pass = 0U; pass < 2U; ++pass) {
 		uint8_t want_high = (pass == 0U) ? 1U : 0U;
 		for (r = 0U; r < ZMESHD_LOCAL_MAX_VAPS; ++r) {
-			nr_try_append_radio(st, &st->local_hapd.radios[r], true,
+			nr_try_append_radio(st, &st->local_hapd.radios[r], 0U,
 					    self_bssid, self_ssid, want_high,
 					    out, max_out, &cnt);
 		}
-		for (i = 0U; i < st->node_count; ++i) {
+		for (i = 0U; i < st->node_count && i < ZMESH_MAX_NODES; ++i) {
 			const struct zmesh_node_ir *nd = &st->nodes[i];
-			bool nd_11r;
 			if (!nd->online)
 				continue;
-			nd_11r = node_has_11r(st, nd);
 			for (r = 0U; r < nd->radio_count && r < ZMESH_MAX_RADIOS; ++r) {
-				nr_try_append_radio(st, &nd->radios[r], nd_11r,
+				nr_try_append_radio(st, &nd->radios[r], i + 1U,
 						    self_bssid, self_ssid, want_high,
 						    out, max_out, &cnt);
 			}
@@ -1137,17 +1139,15 @@ static size_t zmeshd_synthesize_nr_for_node(const struct zmeshd_state *st,
 			if (!req_ssid[0])
 				continue;
 			for (r = 0U; r < ZMESHD_LOCAL_MAX_VAPS; ++r)
-				nr_try_append_radio(st, &st->local_hapd.radios[r], true,
+				nr_try_append_radio(st, &st->local_hapd.radios[r], 0U,
 						    NULL, req_ssid, want_high, out, max_out, &cnt);
-			for (i = 0U; i < st->node_count; ++i) {
+			for (i = 0U; i < st->node_count && i < ZMESH_MAX_NODES; ++i) {
 				const struct zmesh_node_ir *nd = &st->nodes[i];
-				bool nd_11r;
 				if (!nd->online)
 					continue;
-				nd_11r = node_has_11r(st, nd);
 				for (r = 0U; r < nd->radio_count && r < ZMESH_MAX_RADIOS; ++r) {
 					/* Same-node cross-band same-SSID candidates included; module excludes self VAP BSSID */
-					nr_try_append_radio(st, &nd->radios[r], nd_11r,
+					nr_try_append_radio(st, &nd->radios[r], i + 1U,
 							    NULL, req_ssid, want_high, out, max_out, &cnt);
 				}
 			}
@@ -1182,8 +1182,9 @@ static uint32_t compute_cluster_nr_topo_sig(const struct zmeshd_state *st)
 		crc = nr_crc32_step(crc, &rad->channel, 1U);
 		crc = nr_crc32_step(crc, rad->ssid, strlen(rad->ssid));
 	}
-	for (i = 0U; i < st->node_count; ++i) {
+	for (i = 0U; i < st->node_count && i < ZMESH_MAX_NODES; ++i) {
 		const struct zmesh_node_ir *nd = &st->nodes[i];
+		uint8_t ft;
 		uint8_t on = nd->online ? 1U : 0U;
 		crc = nr_crc32_step(crc, nd->al_mac, 6U);
 		crc = nr_crc32_step(crc, &on, 1U);
@@ -1193,6 +1194,8 @@ static uint32_t compute_cluster_nr_topo_sig(const struct zmeshd_state *st)
 			const struct zmesh_radio_ir *rad = &nd->radios[r];
 			if (!zmeshd_roam_candidate_ready(st, rad) || !rad->bssid_verified)
 				continue;
+			ft = (uint8_t)zmesh_owrt_radio_ft(st, i, rad);
+			crc = nr_crc32_step(crc, &ft, 1U);
 			crc = nr_crc32_step(crc, rad->bssid, 6U);
 			crc = nr_crc32_step(crc, &rad->channel, 1U);
 			crc = nr_crc32_step(crc, rad->ssid, strlen(rad->ssid));
@@ -1757,6 +1760,7 @@ ZMESHD_FUNC size_t zmeshd_collect_roam_cand_pool(struct zmeshd_state *st)
 			cb->is_he = (!rad->htmode[0] || strncmp(rad->htmode, "HE", 2U) == 0 ||
 				     strncmp(rad->htmode, "EHT", 3U) == 0);
 			cb->has_11r = nd_11r;
+			cb->profile_ft = zmesh_owrt_radio_ft(st, ni, rad);
 			cb->est_sta_rssi_dbm = ZMESH_RSSI_INVALID;
 		}
 	}

@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Persistent, deduplicated list of the ONUs seen on this PON port.
+ * Persistent ONU-ID assignment history, indexed by serial number.
  *
- * The kernel keeps one entry per serial number since it was loaded. This merges
- * that snapshot into a file which survives reboots.
+ * NNP reports local assignments only. Preserve older records when merging
+ * the current snapshot into the file that survives reboots.
  *
  * Merging is idempotent: the registrations of the running kernel table (epoch)
  * are kept apart from those of earlier ones, so the same snapshot can be merged
@@ -185,6 +185,14 @@ static int peers_save(const struct peer_db *db, const char *path)
 	return err;
 }
 
+/* Keep the existing 32-bit history format even when the driver saturates. */
+static uint32_t peer_total(const struct peer_rec *r)
+{
+	if (r->regs_cur > UINT32_MAX - r->regs_prev)
+		return UINT32_MAX;
+	return r->regs_prev + r->regs_cur;
+}
+
 static void peers_merge(struct peer_db *db, const struct zte_pon_peers *k,
 			const struct zte_pon_info *info, int64_t now)
 {
@@ -194,7 +202,7 @@ static void peers_merge(struct peer_db *db, const struct zte_pon_peers *k,
 
 	if (db->epoch != k->epoch) {
 		for (j = 0; j < db->count; j++) {
-			db->recs[j].regs_prev += db->recs[j].regs_cur;
+			db->recs[j].regs_prev = peer_total(&db->recs[j]);
 			db->recs[j].regs_cur = 0;
 		}
 		db->epoch = k->epoch;
@@ -296,6 +304,33 @@ static bool peers_save_due(const struct peer_db *db, const char *path,
 	       llabs(now - (int64_t)st.st_mtime) >= PEERS_MINOR_SAVE_S;
 }
 
+/*
+ * GET_INFO and GET_PEERS are separate ioctls. Never overlay an old O5 ID
+ * on a newer assignment. Reuse the trailing INFO for one retry only.
+ */
+static int peers_snapshot(int fd, struct zte_pon_peers *k,
+			  struct zte_pon_info *info)
+{
+	struct zte_pon_info before;
+	unsigned int i;
+
+	if (ioctl(fd, ZTE_PON_IOC_GET_INFO, &before) < 0)
+		return -errno;
+	for (i = 0; i < 2; i++) {
+		if (ioctl(fd, ZTE_PON_IOC_GET_PEERS, k) < 0 ||
+		    ioctl(fd, ZTE_PON_IOC_GET_INFO, info) < 0)
+			return -errno;
+		if (before.state_seq == info->state_seq &&
+		    before.pon_mode == info->pon_mode &&
+		    before.onu_state == info->onu_state &&
+		    before.onu_id == info->onu_id &&
+		    !strncmp(before.sn, info->sn, sizeof(before.sn)))
+			return 0;
+		before = *info;
+	}
+	return -EAGAIN;
+}
+
 /* Read the kernel table, merge it into the file. Caller frees *db_out. */
 static int peers_update(int pon_fd, bool wait, bool flush,
 			struct peer_db **db_out, struct zte_pon_peers **k_out,
@@ -318,11 +353,9 @@ static int peers_update(int pon_fd, bool wait, bool flush,
 		err = lock;
 		goto out;
 	}
-	if (ioctl(pon_fd, ZTE_PON_IOC_GET_INFO, info) < 0 ||
-	    ioctl(pon_fd, ZTE_PON_IOC_GET_PEERS, k) < 0) {
-		err = -errno;
+	err = peers_snapshot(pon_fd, k, info);
+	if (err)
 		goto out_unlock;
-	}
 	now = (int64_t)time(NULL);
 	peers_load(db, ZTE_PON_PEERS_FILE);
 	peers_merge(db, k, info, now);
@@ -422,7 +455,7 @@ static void peers_format_json(struct peer_db *db, const struct zte_pon_peers *k,
 		sb_appendf(sb, "%s{\"sn\":\"%s\"", comma ? "," : "", sn);
 		sb_appendf(sb, ",\"onu_id\":%u,\"regs\":%u,\"first\":%" PRId64
 			   ",\"last\":%" PRId64 ",\"self\":%s,\"replaced\":%s}",
-			   r->onu_id, r->regs_prev + r->regs_cur, r->first,
+			   r->onu_id, peer_total(r), r->first,
 			   r->last, r->self ? "true" : "false",
 			   r->replaced ? "true" : "false");
 		comma = true;
@@ -446,8 +479,8 @@ static void peers_print(struct peer_db *db, const struct zte_pon_peers *k,
 	size_t i;
 
 	qsort(db->recs, db->count, sizeof(db->recs[0]), peer_cmp);
-	printf("%-7s %-17s %-5s %-17s %-17s %s\n", "ONU_ID", "SN", "REGS",
-	       "FIRST_SEEN", "LAST_REGISTERED", "NOTE");
+	printf("%-7s %-17s %-5s %-17s %-17s %s\n", "ONU_ID", "SN", "COUNT",
+	       "FIRST_RECORDED", "LAST_RECORDED", "NOTE");
 	for (i = 0; i < db->count; i++) {
 		const struct peer_rec *r = &db->recs[i];
 		char first[24], last[24], sn[17];
@@ -462,12 +495,13 @@ static void peers_print(struct peer_db *db, const struct zte_pon_peers *k,
 		peer_time_str(r->last, last, sizeof(last));
 		peer_sn_str(r->sn, sn);
 		printf("%-7u %-17s %-5u %-17s %-17s %s\n", r->onu_id, sn,
-		       r->regs_prev + r->regs_cur, first, last,
+		       peer_total(r), first, last,
 		       r->self ? "this unit" : r->replaced ? "replaced" : "");
 	}
-	printf("\nONUs found on this %s port: %u (including this unit), %u replaced\n",
+	printf("\n%s history includes %u ONUs plus %u replaced entries.\n",
 	       zte_mode_to_str(info->pon_mode), active, replaced);
-	printf("Since load: %u assignments heard (%u bad), %u PLOAM to other ONUs, %u SN unconfirmed\n",
+	printf("%u assignments since reset (NNP counts this unit only).\n"
+	       "Legacy counters (unused by NNP) show %u invalid assignments, %u foreign frames and %u unconfirmed entries.\n",
 	       k->assign_rx, k->assign_bad, k->foreign_rx, k->unconfirmed);
 }
 

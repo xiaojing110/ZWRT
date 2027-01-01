@@ -1203,6 +1203,23 @@ size_t keep_device_block_policies(struct parsed_mac_pol *pols, size_t npol)
 	return n;
 }
 
+/* Edits also need the target of disabled rules, independently of their rates. */
+bool parse_uci_app_limit_target(const struct zc_uci_sec *s, struct parsed_app_limit *al)
+{
+	uint32_t aid = zc_uci_get_u32(s, "app_id", 0U);
+	uint32_t cid = zc_uci_get_u32(s, "cat_id", 0U);
+	const char *ms = zc_uci_get(s, "mac", "");
+
+	if ((aid == 0U && (cid == 0U || cid > 12U)) || aid > 65535U)
+		return false;
+	al->has_mac = *ms && strcasecmp(ms, "any") != 0 && strcmp(ms, "*") != 0;
+	if (al->has_mac && !parse_mac_str(ms, al->mac))
+		return false;
+	al->app_id = (uint16_t)aid;
+	al->cat_id = (uint8_t)(cid <= 12U ? cid : 0U);
+	return true;
+}
+
 static size_t collect_uci_app_limits(const struct zc_uci_doc *doc,
 				     struct parsed_app_limit *out, size_t cap)
 {
@@ -1215,31 +1232,18 @@ static size_t collect_uci_app_limits(const struct zc_uci_doc *doc,
 			continue;
 		if (!zc_uci_get_bool(s, "enabled", true))
 			continue;
-		uint32_t aid = zc_uci_get_u32(s, "app_id", 0U);
-		uint32_t cid = zc_uci_get_u32(s, "cat_id", 0U);
 		uint32_t up_k = zc_uci_get_u32(s, "up_kbps", 0U);
 		uint32_t dn_k = zc_uci_get_u32(s, "down_kbps", 0U);
-		if ((aid == 0U && (cid == 0U || cid > 12U)) ||
-		    aid > 65535U || (up_k == 0U && dn_k == 0U))
+		if (up_k == 0U && dn_k == 0U)
 			continue;
-		uint8_t mac[6] = { 0 };
-		bool has_mac = false;
-		const char *ms = zc_uci_get(s, "mac", "");
-		if (ms && *ms && strcasecmp(ms, "any") != 0 && strcmp(ms, "*") != 0) {
-			if (!parse_mac_str(ms, mac))
-				continue;
-			has_mac = true;
-		}
-		struct parsed_app_limit *al = &out[n++];
+		struct parsed_app_limit *al = &out[n];
 		memset(al, 0, sizeof(*al));
+		if (!parse_uci_app_limit_target(s, al))
+			continue;
+		n++;
 		if (s->name)
 			snprintf(al->sec_id, sizeof(al->sec_id), "%s", s->name);
 		snprintf(al->name, sizeof(al->name), "%s", zc_uci_get(s, "name", ""));
-		al->has_mac = has_mac;
-		if (has_mac)
-			memcpy(al->mac, mac, 6);
-		al->app_id = (uint16_t)aid;
-		al->cat_id = (uint8_t)(cid <= 12U ? cid : 0U);
 		al->up_kbps = up_k;
 		al->down_kbps = dn_k;
 	}

@@ -54,6 +54,9 @@ function renderMutedSignalCell(label, text) {
 }
 
 function formatAuthStatus(drv, pond) {
+	/* A new OMCI session can start before the driver forgets the last result. */
+	if (pond && pond.protocol === 'omci' && pond.authentication_status === null)
+		return _('Unreported');
 	var code = (pond && pond.authentication_status !== null && pond.authentication_status !== undefined)
 		? Number(pond.authentication_status)
 		: (drv && drv.loid_auth_status !== '' && drv.loid_auth_status !== undefined ? Number(drv.loid_auth_status) : NaN);
@@ -136,6 +139,17 @@ function masterSwitchRaw(st) {
 	return (v == null) ? _('unset') : String(v);
 }
 
+/* An open O5 channel can stay in provisioning after a reported LOID error. */
+function omciProvisioningError(drv, pond) {
+	if (!pond || pond.protocol !== 'omci' || pond.backend_state !== 'provisioning' ||
+	    pond.channel_available !== true || !/^(gpon|xgpon|xgspon)$/.test(drv.mode) ||
+	    Number(drv.onu_state_num) !== 5 || api.flagOn(drv.service_ready) || Number(drv.flow_count) > 0)
+		return '';
+
+	var code = Number(pond.authentication_status);
+	return (code === 2 || code === 3 || code === 4) ? formatAuthStatus(drv, pond) : '';
+}
+
 function emptyFlowsMessage(st) {
 	var drv = st.driver || {};
 	var pond = st.pond || {};
@@ -151,6 +165,9 @@ function emptyFlowsMessage(st) {
 			return _('The driver reports O5, but zte-pond reports no OMCI channel. Check the daemon and its PON device.');
 		if (pond.backend_state === 'waiting_o5')
 			return _('Waiting for O5');
+		var authError = omciProvisioningError(drv, pond);
+		if (authError)
+			return _('Auth Failed') + ' · ' + authError;
 	}
 	if (pond.backend_state === 'oam_discovery')
 		return _('OAM Discovery');
@@ -569,6 +586,9 @@ return view.extend({
 			: ((masterOff || drv.init_stage === 'disabled') ? _('PON Disabled') : (drv.onu_state || _('Stopped')));
 		var modeText = api.modeLabel(drv.mode || uci.get('pon', 'main', 'mode') || 'xgpon');
 		var srvReady = api.flagOn(drv.service_ready) || (pond && pond.backend_state === 'ready');
+		var authError = omciProvisioningError(drv, pond);
+		var serviceTone = authError ? 'err' : (srvReady ? 'ok' : 'warn');
+		var serviceText = authError ? _('Auth Failed') : (srvReady ? _('Datapath Ready') : _('Provisioning'));
 		var rxLos = !drv.present || api.flagOn(drv.rx_los);
 
 		var oltParts = pond
@@ -588,7 +608,7 @@ return view.extend({
 			starting: _('Starting'),
 			waiting_link: _('Waiting for link'),
 			waiting_o5: _('Waiting for O5'),
-			provisioning: _('Provisioning'),
+			provisioning: authError || _('Provisioning'),
 			auth_failed: _('Auth Failed'),
 			disabled: _('Disabled'),
 			oam_auth: _('OAM Auth'),
@@ -614,7 +634,7 @@ return view.extend({
 								? api.pill('muted', _('Master Switch OFF'))
 								: (serdesInactive
 									? api.pill('muted', drv.init_stage === 'disabled' ? _('SerDes Disabled') : _('Initializing'))
-									: api.pill(srvReady ? 'ok' : 'warn', srvReady ? _('Datapath Ready') : _('Provisioning'))),
+									: api.pill(serviceTone, serviceText)),
 							(masterOff || serdesInactive)
 								? ''
 								: api.pill(rxLos ? 'err' : 'ok', rxLos ? _('Optical LOS') : _('Signal Present')),

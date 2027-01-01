@@ -764,4 +764,122 @@ struct nnp_xlate_stats_req {
 #define NNP_IOC_XLATE_STATS \
 	_IOWR(NNP_IOC_MAGIC, 0x11, struct nnp_xlate_stats_req)
 
+/* =========================================================================
+ * IOCTL 0x12: PIPELINE_QUERY (Lockless OVERVIEW & RAM-Shadow Single-Flow TRACE)
+ * ========================================================================= */
+#define NNP_PIPELINE_QUERY_VERSION	1U
+#define NNP_PIPELINE_OP_OVERVIEW	1U
+#define NNP_PIPELINE_OP_TRACE		2U
+
+#define NNP_PIPELINE_F_VID_EXPLICIT	(1U << 0)
+
+#define NNP_PIPELINE_MAX_SDTS		32U
+#define NNP_PIPELINE_MAX_STAGES		6U
+
+#define NNP_STAGE_RES_DISABLED		0U
+#define NNP_STAGE_RES_BYPASS		1U
+#define NNP_STAGE_RES_MISS		2U
+#define NNP_STAGE_RES_HIT		3U
+
+#define NNP_STAGE_F_IN_DDR		(1U << 0)
+#define NNP_STAGE_F_WOE_ROUTED		(1U << 1)
+#define NNP_STAGE_F_PUNT_CPU		(1U << 2)
+
+#define NNP_TRACE_ACT_MISS_CPU		0U
+#define NNP_TRACE_ACT_FWD		1U
+#define NNP_TRACE_ACT_PUNT_TUN		2U
+#define NNP_TRACE_ACT_DROP		3U
+
+struct nnp_pipeline_sdt_uapi {
+	__u8  sdt_no;
+	__u8  kind;
+	__u8  bound;
+	__u8  stage;
+	__u32 active;
+	__u32 capacity;
+	__u32 flags;
+};
+
+struct nnp_pipeline_stage_uapi {
+	__u8  stage_id;
+	__u8  result;
+	__u8  matched_sdt;
+	__u8  flags;
+	__u32 slot_or_bucket;
+	__u16 nh_idx9;
+	__u8  out_port;
+	__u8  egress_queue;
+	__u32 detail_word;
+};
+
+struct nnp_pipeline_query_req {
+	__u32 version;
+	__u32 struct_size;
+	__u32 op;
+	__u32 flags;
+
+	/* TRACE input key (host byte order for IPs/ports) */
+	__u8  in_port;
+	__u8  proto;
+	__u8  is_ipv6;
+	__u8  dscp6;
+	__u16 sport;
+	__u16 dport;
+	__u16 in_vid12;
+	__u16 reserved0;
+	__u32 sip4;
+	__u32 dip4;
+	__u32 reserved1;
+	__u32 sip6[4];
+	__u32 dip6[4];
+
+	/* OVERVIEW output (lockless seqlock snapshot) */
+	__u32 chip_id;
+	__u32 abi_major;
+	__u32 abi_minor;
+	__u32 supported_feat_mask;
+	__u32 active_feat_mask;
+	__u32 ext_online_mask;
+	__u64 policy_epoch;
+	__u64 snap_gen;
+	__u64 updated_ns;
+	__u32 ddr_active;
+	__u32 ddr_cap;
+	__u32 zcam_active;
+	__u32 zcam_cap;
+	__u32 zcam_victim_active;
+	__u32 zcam_victim_cap;
+	__u32 installed_v4;
+	__u32 installed_v6_exact;
+	__u32 installed_v6_napt66;
+	__u32 tnl_4in6_active;
+	__u32 xlate_active;
+	__u32 tc_rules_active;
+	__u32 wifi_peers;
+	__u32 ext_admit_cnt;
+	__u32 tun_guard_mode;
+	__u32 sdt_count;
+	__u64 inval_events_total;
+	__u64 inval_evicted_total;
+	__u64 inval_overflow_cnt;
+	__u64 admit_allow_cnt;
+	__u64 admit_tag_cnt;
+	__u64 admit_defer_cnt;
+	__u64 admit_deny_cnt;
+	__u64 tun_guard_deny_cnt;
+	struct nnp_pipeline_sdt_uapi sdts[NNP_PIPELINE_MAX_SDTS];
+
+	/* TRACE output (RAM-shadow S0..S5 walk + dry-run admit on MISS) */
+	__u8  trace_admit_verdict;
+	__u8  trace_admit_reason;
+	__u8  trace_final_action;
+	__u8  trace_out_port;
+	__u16 trace_nh_idx9;
+	__u16 trace_woe_wcid12;
+	struct nnp_pipeline_stage_uapi stages[NNP_PIPELINE_MAX_STAGES];
+};
+
+#define NNP_IOC_PIPELINE_QUERY \
+	_IOWR(NNP_IOC_MAGIC, 0x12, struct nnp_pipeline_query_req)
+
 #endif /* _NNP_UAPI_H */

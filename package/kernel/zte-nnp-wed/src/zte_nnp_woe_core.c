@@ -847,6 +847,11 @@ void zte_nnp_woe_hw_band_set_enable(struct zte_nnp_woe_band_ctx *b, bool en)
 	w = b->parent;
 
 	spin_lock_irqsave(&w->mmio_lock, flags);
+	/* Stop or SER may have closed the band since the late TX setup. */
+	if (en && !READ_ONCE(b->started)) {
+		spin_unlock_irqrestore(&w->mmio_lock, flags);
+		return;
+	}
 	if (!w->is_zx279132) {
 		u32 r = b->hw_ring_idx;
 		u32 bi = b->band_idx;
@@ -1405,8 +1410,8 @@ void zte_nnp_woe_ser_reset_exec(struct zte_nnp_woe_dev *w,
 
 		if (!bc->attached || (!reset_all && bc->wed != wed))
 			continue;
-		zte_nnp_woe_hw_band_set_enable(bc, false);
 		WRITE_ONCE(bc->started, false);
+		zte_nnp_woe_hw_band_set_enable(bc, false);
 		/*
 		 * Quiesce any concurrent `zte_nnp_woe_band_live_inflight()`
 		 * holder of `bc->tx_lock` before pulsing hardware pointer

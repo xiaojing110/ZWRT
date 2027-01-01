@@ -1010,7 +1010,7 @@ static void rpc_handle_roam_trigger(struct zmeshd_state *st, const char *req,
 			dst_ssid = cb->ssid;
 			if (zmesh_build_11k_nr_body(cb->bssid, cb->band, cb->channel,
 						    cb->bw_mhz, cb->is_he,
-						    st->effective_11r && cb->has_11r,
+						    zmeshd_candidate_ft(cb, st->effective_11r),
 						    true, prefs[0], NULL, 0U,
 						    rreq.cand_nr_hex[0],
 						    sizeof(rreq.cand_nr_hex[0])) == 16U) {
@@ -1048,7 +1048,7 @@ static void rpc_handle_roam_trigger(struct zmeshd_state *st, const char *req,
 			continue;
 		if (zmesh_build_11k_nr_body(cb->bssid, cb->band, cb->channel,
 					    cb->bw_mhz, cb->is_he,
-					    st->effective_11r && cb->has_11r,
+					    zmeshd_candidate_ft(cb, st->effective_11r),
 					    true, prefs[rreq.cand_count], NULL, 0U,
 					    rreq.cand_nr_hex[rreq.cand_count],
 					    sizeof(rreq.cand_nr_hex[0])) == 16U) {
@@ -1148,10 +1148,10 @@ static void format_roam_status_json(struct zmeshd_state *st, char *out, size_t o
 		zmesh_format_mac(cb->bssid, mac2);
 		zmesh_json_escape(essid, sizeof(essid), cb->ssid);
 		(void)zmesh_build_11k_nr_body(cb->bssid, cb->band, cb->channel, cb->bw_mhz,
-					      cb->is_he, st->effective_11r && cb->has_11r,
+					      cb->is_he, zmeshd_candidate_ft(cb, st->effective_11r),
 					      false, 0U, NULL, 0U, nr26, sizeof(nr26));
 		(void)zmesh_build_11k_nr_body(cb->bssid, cb->band, cb->channel, cb->bw_mhz,
-					      cb->is_he, st->effective_11r && cb->has_11r,
+					      cb->is_he, zmeshd_candidate_ft(cb, st->effective_11r),
 					      true, 0xFFU, NULL, 0U, btm32, sizeof(btm32));
 		off += (size_t)snprintf(
 			out + off, out_sz - off,

@@ -2920,12 +2920,31 @@ static void on_timer_tick(struct msd_ctx *ctx)
 	}
 }
 
+static void bind_to_cpu(const char *arg)
+{
+	cpu_set_t set;
+	char *end;
+	errno = 0;
+	unsigned long cpu = strtoul(arg, &end, 10);
+	if (!isdigit((unsigned char)*arg) || *end || errno || cpu >= CPU_SETSIZE) {
+		syslog(LOG_WARNING, "Invalid -C CPU, leaving scheduling to the kernel");
+		return;
+	}
+
+	/* The CPU may have gone offline since procd prepared the command. */
+	CPU_ZERO(&set);
+	CPU_SET(cpu, &set);
+	if (sched_setaffinity(0, sizeof(set), &set) < 0)
+		syslog(LOG_WARNING, "Cannot bind to CPU%lu (%s), leaving scheduling to the kernel",
+		       cpu, strerror(errno));
+}
+
 int main(int argc, char **argv)
 {
 	struct msd_ctx ctx;
 	int opt;
 	int ring_kb = 2048, precache_kb = 512, rcvbuf_kb = 1024;
-	int bind_cpu = -1;
+	const char *bind_cpu = NULL;
 
 	memset(&ctx, 0, sizeof(ctx));
 	snprintf(ctx.bind_ip, sizeof(ctx.bind_ip), "0.0.0.0");
@@ -2997,7 +3016,7 @@ int main(int argc, char **argv)
 			ctx.status_path = optarg;
 			break;
 		case 'C':
-			bind_cpu = atoi(optarg);
+			bind_cpu = optarg;
 			break;
 		case 'D':
 			ctx.drop_slow = true;
@@ -3032,14 +3051,9 @@ int main(int argc, char **argv)
 		ctx.precache_bytes = ctx.ring_bytes / 2U;
 	ctx.rcvbuf_bytes = (rcvbuf_kb < 128 ? 128 : rcvbuf_kb) * 1024;
 
-	if (bind_cpu >= 0 && bind_cpu < 16) {
-		cpu_set_t set;
-		CPU_ZERO(&set);
-		CPU_SET(bind_cpu, &set);
-		(void)sched_setaffinity(0, sizeof(set), &set);
-	}
-
 	openlog("zte-iptv-msd", LOG_PID, LOG_DAEMON);
+	if (bind_cpu)
+		bind_to_cpu(bind_cpu);
 	signal(SIGINT, on_sig);
 	signal(SIGTERM, on_sig);
 	signal(SIGPIPE, SIG_IGN);

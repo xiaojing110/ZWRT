@@ -278,6 +278,14 @@ function cleanAppLabel(raw) {
 	return s || _('Network apps');
 }
 
+function flowCapId(c) {
+	// Match the ID range accepted by sqm-npu-ctl flow-limit del (ZTE_NPU_SQM_MAX_FCAP_BATCH).
+	var id = c.cap_id;
+	if (typeof id === 'string' && /^[1-9][0-9]*$/.test(id))
+		id = Number(id);
+	return Number.isInteger(id) && id > 0 && id <= 1024 ? id : 0;
+}
+
 function clampFlowPct(v) {
 	var n = Number(v);
 	if (!isFinite(n)) return 0;
@@ -3042,8 +3050,8 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 					return self.runCtlAndRefresh(['app-limit', 'del', tv, mv], _('Removed limit on "') + (labelText || tv) + _('".'));
 				var args = ['app-limit', 'set', tv, mv, String(uk), String(dk)];
 				if (labelText) args.push(labelText);
-				return self.runCtlAndRefresh(args, _('Applied NPU PLCR-4K hardware limit to "') + (labelText || tv) + _('" (↑') + uk + ' / ↓' + dk + ' kbps）。',
-					{ kind: 'app', key: tv, mac: mv });
+				return self.runCtlAndRefresh(args, _('Saved the limit for %s (↑ %s / ↓ %s kbps) and found a runtime rule for this target.').format(labelText || tv, uk, dk),
+					{ kind: 'app', key: tv, mac: mv, notFoundMsg: _('No runtime limit could be confirmed for the selected app or category and client scope.') });
 			}
 		}, _('Save & Apply Hardware Limit')));
 
@@ -4355,14 +4363,15 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 
 	openFlowLimitModal: function(conn) {
 		var self = this;
-		var initScope = (conn.cap_scope === 'group') ? 'group' : 'flow';
+		var capId = flowCapId(conn);
+		var initScope = capId && conn.cap_scope === 'group' ? 'group' : 'flow';
 		var scopeSel = E('select', { 'class': 'cbi-input-select' }, [
 			E('option', { 'value': 'flow', 'selected': initScope === 'flow' ? '' : null }, _('Single Flow (5-Tuple Dedicated PLCR Bucket)')),
 			E('option', { 'value': 'group', 'selected': initScope === 'group' ? '' : null }, _('Same-Port Service Group (Multi-Thread Shared PLCR Bucket)')),
 			conn.lan_ip ? E('option', { 'value': 'mac' }, _('Whole LAN Device (Hardware MAC Policer 0x414/0x814)')) : ''
 		]);
-		var initUp = Number(conn.cap_up_kbps) || 0;
-		var initDn = conn.cap_id ? (Number(conn.cap_down_kbps) || 0) : (Number(conn.cap_down_kbps) || 20000);
+		var initUp = capId ? (Number(conn.cap_up_kbps) || 0) : 0;
+		var initDn = capId ? (Number(conn.cap_down_kbps) || 0) : 20000;
 		var upIn = E('input', { 'class': 'cbi-input-text', 'type': 'number', 'min': '0', 'value': String(initUp) });
 		var downIn = E('input', { 'class': 'cbi-input-text', 'type': 'number', 'min': '0', 'value': String(initDn) });
 
@@ -4594,11 +4603,11 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 			if (qf === 'active' && !((Number(c.up_kbps) || 0) > 0 || (Number(c.down_kbps) || 0) > 0 ||
 				(Number(c.kbps) || 0) > 0 || (Number(c.pps) || 0) > 0))
 				return false;
-			if (qf === 'capped' && !(c.cap_id || (Number(c.up_kbps) || 0) > 0 || (Number(c.down_kbps) || 0) > 0))
+			if (qf === 'capped' && !flowCapId(c))
 				return false;
 			if (kw) {
 				var hay = [ c.proto, c.src, c.dst, c.sport, c.dport, c.lan_ip, c.peer_ip,
-					'q' + c.queue, c.hw, c.origin, c.cap_id ? 'cap' : '' ].join(' ').toLowerCase();
+					'q' + c.queue, c.hw, c.origin, flowCapId(c) ? 'cap' : '' ].join(' ').toLowerCase();
 				if (hay.indexOf(kw) < 0)
 					return false;
 			}
@@ -4644,7 +4653,7 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 	},
 
 	flowCapText: function(c) {
-		if (!c.cap_id) return '';
+		if (!flowCapId(c)) return '';
 		var cu = Number(c.cap_up_kbps) || 0;
 		var cd = Number(c.cap_down_kbps) || 0;
 		if (cu > 0 && cd > 0) return _('Cap ↑') + fmtKbps(cu) + ' / ↓' + fmtKbps(cd);
@@ -4842,6 +4851,7 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 					var origin = String(c.origin == null ? '' : c.origin).trim();
 					var rateText = self.flowRateText(c);
 					var activeRate = ((Number(c.up_kbps) || 0) + (Number(c.down_kbps) || 0) + (Number(c.kbps) || 0)) > 0;
+					var capId = flowCapId(c);
 					var capText = self.flowCapText(c);
 					return E('tr', { 'class': 'zsqm-flow-row' }, [
 						E('td', {}, [ E('span', { 'class': 'zsqm-flow-proto' }, [ txt(String(c.proto || '-').toUpperCase()) ]) ]),
@@ -4880,12 +4890,12 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 								'class': 'cbi-button zsqm-btn-sm',
 								'click': function() { self.openFlowLimitModal(c); }
 							}, _('Limit')),
-							c.cap_id ? E('button', {
+							capId ? E('button', {
 								'type': 'button',
 								'class': 'cbi-button cbi-button-remove zsqm-btn-sm',
 								'style': 'margin-left:4px;',
 								'click': function() {
-									return self.runCtlAndRefresh(['flow-limit', 'del', String(c.cap_id)], _('Flow hardware limit removed.'));
+									return self.runCtlAndRefresh(['flow-limit', 'del', String(capId)], _('Flow hardware limit removed.'));
 								}
 							}, _('Remove')) : ''
 						])
@@ -4917,7 +4927,7 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 			var rate = (up + dn) || (Number(c.kbps) || 0);
 			if (rate > 0 || (Number(c.pps) || 0) > 0) stats.activeRateCount++;
 			stats.totalRate += rate;
-			if (c.cap_id || up > 0 || dn > 0) stats.cappedCount++;
+			if (flowCapId(c)) stats.cappedCount++;
 			stats.totalBytes += Number(c.bytes) || 0;
 			stats.totalPps += Number(c.pps) || 0;
 		});
@@ -5005,17 +5015,12 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 						'type': 'button',
 						'class': 'cbi-button cbi-button-reset',
 						'click': function() {
-							if (self.isReadOnly()) {
-								self.setFeedback('warn', _('This account is read-only'), _('Cannot clear hardware limit rules.'));
-								self.refreshActiveView(true);
-								return;
-							}
-							return Promise.all([
-								fs.exec('/usr/sbin/sqm-npu-ctl', self.withSession(['flow-limit', 'clear'])),
-								fs.exec('/usr/sbin/sqm-npu-ctl', self.withSession(['app-limit', 'clear']))
-							]).then(function() {
-								return self.runCtlAndRefresh(['host-limit', 'clear'], _('Cleared all per-flow, group, and MAC hardware rate limits.'));
-							});
+							// Let app-limit reject pending UCI changes before clearing other rules.
+							return self.runCtlAndRefresh([
+								['app-limit', 'clear'],
+								['flow-limit', 'clear'],
+								['host-limit', 'clear']
+							], _('Commands to clear app, flow, port group and device limits completed.'));
 						}
 					}, _('Clear All Caps')) : ''
 				].filter(Boolean))
@@ -5026,6 +5031,9 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 					filterIn
 				]),
 				E('div', { 'class': 'zsqm-flow-quick', 'role': 'group', 'aria-label': _('Quick filters') }, quickChips)
+			]),
+			E('div', { 'class': 'zsqm-flow-limit-note' }, [
+				txt(_('The rate-limited filter and count only include connections mapped to a flow or port group rule. They do not cover all app limits or indicate hardware drops.'))
 			]),
 			capsWrap,
 			bodyHost
@@ -5081,7 +5089,8 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 	},
 
 	/*
-	 * Runs a sqm-npu-ctl mutation and refreshes the panel afterwards.
+	 * Run one sqm-npu-ctl command or an ordered list of argument arrays.
+	 * Stop on the first error. Earlier commands are not rolled back.
 	 *
 	 * verifyOpts is optional. When the command reports success but the
 	 * hardware list does not actually contain the new entry, the daemon
@@ -5097,7 +5106,9 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 			self.refreshActiveView(true);
 			return Promise.resolve();
 		}
-		var action = self.describeCtlAction(args);
+		var commands = Array.isArray(args[0]) ? args : [args];
+		var action = commands.map(function(cmd) { return self.describeCtlAction(cmd); }).join(' → ');
+		var current;
 		self.busyCount++;
 		self.setFeedback('info', _('Running') + action + '…', _('Device state will be read back when done.'));
 		self.refreshActiveView(true);
@@ -5108,16 +5119,27 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 		};
 		var quietToast = !!(verifyOpts && verifyOpts.quietToast);
 		var hasVerify = !!(verifyOpts && verifyOpts.kind);
-		return fs.exec('/usr/sbin/sqm-npu-ctl', self.withSession(args)).then(function(res) {
-			if (res && res.code !== 0)
-				throw new Error((res.stderr || res.stdout || '').trim() || ('exit ' + res.code));
-			return self.fetchPanelData().then(function() {
+		return commands.reduce(function(prev, cmd) {
+			return prev.then(function() {
+				current = cmd;
+				return fs.exec('/usr/sbin/sqm-npu-ctl', self.withSession(cmd));
+			}).then(function(res) {
+				if (!res || typeof res.code !== 'number')
+					throw new Error(_('The command returned no exit code.'));
+				if (res.code !== 0)
+					throw new Error((res.stderr || res.stdout || '').trim() || ('exit ' + res.code));
+			});
+		}, Promise.resolve()).then(function() {
+			current = null;
+			return self.fetchPanelData().then(function(updated) {
 				if (!hasVerify) {
 					if (okMsg && !quietToast) ui.addTimeLimitedNotification(null, E('p', {}, [okMsg]), 3000, 'notice');
 					done('ok', okMsg || (action + _('Success')), '');
 					return;
 				}
-				var found = !verifyOpts.needsSqm && self.verifyCtlOutcome(verifyOpts);
+				// A superseded read leaves lastStatus untouched and may not set pollError.
+				var found = !verifyOpts.needsSqm && (verifyOpts.kind !== 'app' || updated === true) &&
+					self.verifyCtlOutcome(verifyOpts);
 				if (found) {
 					if (okMsg && !quietToast) ui.addTimeLimitedNotification(null, E('p', {}, [okMsg]), 3000, 'notice');
 					done('ok', okMsg || (action + _('Success')), '');
@@ -5127,7 +5149,8 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 					_('The command succeeded but the rule is not present in the hardware list, so it did not take effect.');
 				if (!quietToast) {
 					ui.addNotification(null, E('p', {}, [
-						E('strong', {}, [_('Command reported success but the rule did not take effect.')]),
+						E('strong', {}, [verifyOpts.kind === 'app' ? _('Command succeeded, but the change is not yet reflected in device state') :
+							_('Command reported success but the rule did not take effect.')]),
 						E('div', { 'class': 'zsqm-muted', 'style': 'margin-top:4px;' }, [why])
 					]), 'warning');
 				}
@@ -5135,9 +5158,13 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 			});
 		}).catch(function(err) {
 			var msg = (err && err.message ? err.message : String(err));
+			if (commands.length > 1 && current)
+				msg = self.describeCtlAction(current) + ' · ' + msg;
 			if (!quietToast)
 				ui.addNotification(null, E('p', {}, [_('Operation failed:') + msg]), 'danger');
 			done('danger', action + _('Failed'), msg);
+			if (commands.length > 1 && current)
+				return self.fetchPanelData();
 		});
 	},
 
@@ -5160,8 +5187,10 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 			list = Array.isArray(st.host_limits) ? st.host_limits : null;
 		else if (opts.kind === 'flow')
 			list = Array.isArray(st.flow_caps) ? st.flow_caps : null;
-		else if (opts.kind === 'app')
-			list = Array.isArray(st.app_limits) ? st.app_limits : null;
+		else if (opts.kind === 'app') {
+			if (this.pollError || !Array.isArray(st.app_limits)) return false;
+			list = st.app_limits;
+		}
 		if (!list)
 			/* The daemon does not expose this list in status; the
 			 * command's own exit code is the only signal we have. */
@@ -5174,7 +5203,16 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 			var am = /^app:(\d+)$/i.exec(ks);
 			var cm = /^cat:(\d+)$/i.exec(ks);
 			var wantMac = String(opts.mac || '').trim().toLowerCase();
-			if (wantMac === 'any' || wantMac === '*') wantMac = '';
+			if (wantMac === 'any' || wantMac === '*' || wantMac === '-') wantMac = '';
+			// The CLI also accepts an IP, but app_limits reports the resolved MAC.
+			if (wantMac && !/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(wantMac)) {
+				var clients = this.lastMacSnap && this.lastMacSnap.clients;
+				var client = Array.isArray(clients) && clients.find(function(c) {
+					return c && c.mac && String(c.ip || '').toLowerCase() === wantMac;
+				});
+				if (!client) return false;
+				wantMac = String(client.mac).toLowerCase();
+			}
 			for (var ai = 0; ai < list.length; ai++) {
 				var ait = list[ai] || {};
 				var hit = false;
@@ -5189,8 +5227,9 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 						(ait.label !== undefined && String(ait.label).toLowerCase() === kl) ||
 						(ait.app_id !== undefined && String(ait.app_id) === ks);
 				}
-				if (!hit) continue;
-				if (wantMac && String(ait.mac || '').toLowerCase() !== wantMac) continue;
+				// app_limits includes saved UCI rules even when no runtime cap was found.
+				if (!hit || !flowCapId(ait)) continue;
+				if (String(ait.mac || '').toLowerCase() !== wantMac) continue;
 				matched = ait;
 				break;
 			}
@@ -5303,7 +5342,7 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 
 		return Promise.all(tasks).then(function(res) {
 			if (seq !== self.panelReqSeq)
-				return;
+				return false;
 			if (res[0]) self.lastStatus = res[0];
 			if (wantMac && res[1]) {
 				self.lastMacSnap = res[1];
@@ -5315,13 +5354,15 @@ return view.extend(Object.assign({}, sqmWizard.methods, sqmAudit.methods, sqmDri
 			self.pollError = '';
 			self.lastRefreshTs = Date.now();
 			self.refreshActiveView(true);
+			return !!res[0];
 		}).catch(function(err) {
 			if (seq !== self.panelReqSeq)
-				return;
+				return false;
 			self.pollError = (err && err.message ? err.message : String(err || _('Unknown error')));
 			self.lastRefreshTs = Date.now();
 			if (self.dashRoot)
 				self.refreshActiveView(true);
+			return false;
 		});
 	},
 

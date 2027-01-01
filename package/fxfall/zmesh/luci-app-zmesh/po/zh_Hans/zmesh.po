@@ -19,6 +19,12 @@ msgstr "网络拓扑"
 msgid "Wireless & Mesh"
 msgstr "无线与组网"
 
+msgid "Changes here apply to this device only. To change the Wi-Fi name or password for the whole Mesh, use Wireless & Mesh."
+msgstr "此处的修改只对本机生效。要修改整个 Mesh 的 Wi-Fi 名称或密码，请前往「Mesh 组网 → 无线与组网」。"
+
+msgid "Open Wireless & Mesh"
+msgstr "打开无线与组网"
+
 msgid "Nodes"
 msgstr "节点管理"
 
@@ -943,8 +949,11 @@ msgstr "保存（关闭 Mesh 服务）"
 msgid "Mesh service disabled; background daemon stopped"
 msgstr "Mesh 服务已关闭，后台进程已停止"
 
-msgid "Mesh service started; Wi-Fi and topology settings saved and synced to online nodes"
-msgstr "Mesh 服务已启动，Wi-Fi 与组网设置已保存并同步下发至全网在线节点"
+msgid "Mesh settings saved. Check each node on the Nodes page."
+msgstr "Mesh 设置已保存。可在节点页面核对各节点状态。"
+
+msgid "Could not confirm that the Mesh settings were saved. Reload this page to check."
+msgstr "无法确认 Mesh 设置是否已保存，请刷新页面核对。"
 
 msgid "Currently in Agent mode; wireless settings are synced by the controller. To switch to Controller, change “Node Role” and save."
 msgstr "当前处于子节点模式，无线配置由主路由统一下发；如需切换为主路由，请修改“节点角色”后保存。"
@@ -966,6 +975,15 @@ msgstr "节点角色"
 
 msgid "Wireless Network Settings"
 msgstr "无线网络设置"
+
+msgid "This form was prefilled from local Wi-Fi. Review the name, encryption and passphrase, then choose “Save & Sync Mesh” to create the Mesh Wi-Fi profile."
+msgstr "表单已预填本机无线设置。Mesh 还没有可下发的主 Wi-Fi 配置，请核对名称、加密方式和密码后点「保存并全网同步」。"
+
+msgid "The Mesh Wi-Fi profile is unset. Change the default name or set a passphrase, check encryption, then choose “Save & Sync Mesh”."
+msgstr "Mesh 还没有可下发的主 Wi-Fi 配置。请修改默认名称或设置密码，核对加密方式后点「保存并全网同步」。"
+
+msgid "To change Mesh Wi-Fi, save your changes here. Changes under Network → Wireless apply to this device only."
+msgstr "要更新 Mesh 主 Wi-Fi，请在本页修改并保存。「网络 → 无线」里的修改只影响本机。"
 
 msgid "Smart Connect (Dual-Band Merge)"
 msgstr "双频合一"
@@ -2068,8 +2086,8 @@ msgstr "访客只能上网，不能访问家庭网络。仅在本机开启，不
 msgid "Not available: this unit does not route (for example access point mode), so guests could not be kept out of the home network"
 msgstr "不可用：本机没有做路由（例如 AP 模式），无法把访客与家庭网络隔开"
 
-msgid "Names, passphrases and encryption of the main Wi-Fi are also sent to the joined nodes. Hidden name, IoT and guest networks apply to this unit only"
-msgstr "主 Wi-Fi 的名称、密码和加密方式会同时下发到已入网节点；隐藏名称、IoT 和访客网络只对本机生效"
+msgid "The main Wi-Fi name, passphrase and encryption are shared Mesh settings. Hidden SSID, IoT and guest networks apply to this device only."
+msgstr "主 Wi-Fi 名称、密码和加密方式是 Mesh 共享设置。隐藏名称、IoT 和访客网络只对本机生效。"
 
 msgid "For old printers and cameras: no Wi-Fi 6/7 on the IoT network and the additional networks. The main Wi-Fi is not changed"
 msgstr "用于老旧打印机和摄像头：IoT 网络和附加网络不使用 Wi-Fi 6/7，主 Wi-Fi 不变"

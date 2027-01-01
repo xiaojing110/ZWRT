@@ -304,6 +304,7 @@ struct nnp_pon_ploam_out {
 };
 
 void nnp_pon_ploam_fsm_init(struct nnp_pon_ploam_fsm *fsm, uint8_t pon_mode);
+void nnp_pon_ploam_reset_activation(struct nnp_pon_ploam_fsm *fsm);
 void nnp_pon_ploam_set_credentials(struct nnp_pon_ploam_fsm *fsm,
 				   const uint8_t sn8[8],
 				   const uint8_t regid36[36],

@@ -95,6 +95,15 @@ struct nnp_pon_gem_cfg {
 	u16  gem_port_id;
 };
 
+/* Accepted assignments for this unit only. No copy of its identity. */
+struct nnp_pon_registration {
+	u64 epoch;
+	u64 first_ns;
+	u64 last_ns;
+	u32 reg_cnt;
+	u16 onu_id;
+};
+
 struct nnp_pon_ctx {
 	struct nnp_priv *core;
 	struct platform_device *pdev;
@@ -203,9 +212,14 @@ struct nnp_pon_ctx {
 	struct mutex cfg_lock;
 	struct delayed_work poll_work;
 	unsigned long next_o5_wd_jiffies;
+	unsigned long o5_reinit_not_before;
+	unsigned long ranging_deadline;
 	u32 o5_last_5949c;
 	bool o5_5949c_primed;
+	u8 o5_stall_consec;
+	u8 o5_reinit_backoff_stage;
 	u32 o5_stall_recoveries;
+	u32 ranging_timeouts;
 	u32 ploam_rx_cnt;
 	u32 ploam_tx_cnt;
 	u32 sn_burst_tx_cnt;
@@ -242,6 +256,9 @@ struct nnp_pon_ctx {
 	u8   sn8[8];
 	u8   regid36[36];
 	u8   pon_tag8[8];
+	bool pon_tag_valid;
+	bool custom_msk_active;
+	u8   custom_msk[16];
 	struct nnp_pon_vlan_cfg vlan_cfg;
 
 	/* Active UAPI datapath flows (`ZTE_PON_IOC_SET_DATAPATH`) */
@@ -279,7 +296,18 @@ struct nnp_pon_ctx {
 	struct nnp_pon_echo_slot echo_ring[NNP_PON_ECHO_BUCKETS][NNP_PON_ECHO_WAYS];
 	u8 echo_repl[NNP_PON_ECHO_BUCKETS];
 	u64 echo_drops;
+
+	/* Serialised by cfg_lock, outside the RX/TX fast path. */
+	struct nnp_pon_registration registration;
 };
+
+static inline void nnp_pon_reset_registration_locked(struct nnp_pon_ctx *pon)
+{
+	lockdep_assert_held(&pon->cfg_lock);
+	pon->registration = (struct nnp_pon_registration) {
+		.epoch = pon->registration.epoch + 1ULL,
+	};
+}
 
 /* nnp_pon_serdes.c */
 const struct nnp_pon_serdes_desc *
@@ -336,12 +364,14 @@ int nnp_pon_provision_gem(struct nnp_pon_ctx *pon, u16 gem_id,
 			   u8 tcont_idx, u8 prio_qid,
 			   bool ds_en, bool us_en, bool aes_en);
 void nnp_pon_clear_stale_data_hw(struct nnp_pon_ctx *pon);
+void nnp_pon_clear_stale_data_hw_keep_tconts(struct nnp_pon_ctx *pon);
 void nnp_pon_record_bcast_tx(struct nnp_priv *priv,
 			      const struct sk_buff *skb);
 bool nnp_pon_should_drop_bcast_echo(struct nnp_priv *priv,
 				     const struct sk_buff *skb);
 
 void nnp_pon_rx_ctrl_ingest(struct nnp_priv *priv,
+			     struct napi_struct *napi,
 			     const struct nnp_pon_rx_ctrl_info *info,
 			     const u8 *payload, u32 raw_w1);
 bool nnp_pon_select_tx_meta4(struct nnp_priv *priv, struct sk_buff *skb,

@@ -351,6 +351,13 @@ struct nnp_flow_stat_bind {
 	u16 frame_bytes;
 };
 
+/* Automatic SDT5 upsert calls only, excluding manual writes and packet hits. */
+struct nnp_pppoe_auto_stats {
+	u64 attempts;
+	u64 failures;
+	int last_errno; /* Most recent failure, zero until the first failure. */
+};
+
 struct nnp_ft_state {
 	struct list_head block_cb_list;
 	struct nnp_kmod_priv *vpriv;
@@ -434,6 +441,8 @@ struct nnp_ft_state {
 	struct nnp_ipv6_exact40_spec v6e_scratch;
 	struct nnp_ipv6_napt66_spec v6n_scratch;
 	struct nnp_pppoe_sess_spec ppp_scratch;
+	struct nnp_pppoe_auto_stats pppoe_in;
+	struct nnp_pppoe_auto_stats pppoe_push;
 
 	/* Zero-SLAB Hardware SE_STAT(0x1d) Static Pool (preserves 310 & 317) */
 	DECLARE_BITMAP(stat_used, NNP_SE_FAST_STAT_DEPTH);
@@ -573,6 +582,7 @@ struct nnp_kmod_priv {
 	struct nnp_ft_state *v2_ft;
 	struct nnp_wifi_accel_state *wifi_accel;
 	struct nnp_xlate_offload_state *xlate_offload;
+	struct nnp_coord_state *coord;
 	struct nnp_probe_workspace *probe_ws;
 	char *probe_json_buf;
 	size_t probe_json_len;
@@ -604,6 +614,7 @@ struct nnp_kmod_priv {
 		u16  untagged_vid12;
 		u8   port_count;
 	} l2_bridges[NNP_MAX_L2_BRIDGES];
+	u64 l2_port_retry;
 	u16 port_default_vid12[NNP_SDT0_MAX_PORTS];
 	u16 l2_subif_sink_vid12;
 	u16 br_pseudo_vid_ref[16];
@@ -645,10 +656,12 @@ struct nnp_kmod_priv {
 	struct list_head l2_fdb_q;
 	u32 l2_fdb_q_len;
 	bool l2_fdb_work_busy;
+	bool l2_flush_pending;
 	struct {
 		bool active;
 		bool has_stat;
 		bool ext_learned;
+		u8   flush_failures;
 		u8   dmac[6];
 		u16  vid12;
 		u16  br_raw_vid;
@@ -662,6 +675,7 @@ struct nnp_kmod_priv {
 	struct {
 		bool active;
 		u8   addr[6];
+		u8   flush_failures;
 		u16  vid12;
 		int  br_ifindex;
 		u64  port_mask;
@@ -694,6 +708,10 @@ struct nnp_kmod_priv {
 	struct nnp_fw_slot_metrics last_nnp_metrics;
 	struct nnp_fw_slot_metrics last_xlate_base_metrics;
 	struct nnp_fw_slot_metrics last_xlate_mc_metrics;
+	struct notifier_block inetaddr_nb;
+	bool inetaddr_nb_registered;
+	struct notifier_block inet6addr_nb;
+	bool inet6addr_nb_registered;
 };
 static_assert(offsetof(struct nnp_kmod_priv, base) == 0,
 	      "nnp_kmod_priv.base must be at offset 0");
@@ -812,6 +830,20 @@ int nnp_flow_offload_set_auto(struct nnp_kmod_priv *vpriv);
 void nnp_flow_offload_flush_all_locked(struct nnp_kmod_priv *vpriv);
 void nnp_flow_offload_flush_ports_mask_locked(struct nnp_kmod_priv *vpriv,
 					      u64 hw_port_mask);
+u32 nnp_flow_offload_flush_port_mask_bidir_locked(struct nnp_kmod_priv *vpriv,
+						  u64 hw_port_mask);
+u32 nnp_flow_offload_flush_ip4_locked(struct nnp_kmod_priv *vpriv, u32 ip4_h);
+u32 nnp_flow_offload_flush_ip6_locked(struct nnp_kmod_priv *vpriv,
+				      const u32 ip6_h[4]);
+u32 nnp_flow_offload_evict_tun_conflicts_locked(struct nnp_kmod_priv *vpriv);
+bool nnp_flow_offload_trace_lookup_locked(const struct nnp_kmod_priv *vpriv,
+					  bool is_ipv6, u8 in_port, u8 proto,
+					  u16 in_vid12, u32 sip4, u32 dip4,
+					  const u32 sip6[4], const u32 dip6[4],
+					  u16 sport, u16 dport,
+					  u8 *out_sdt_no, bool *out_in_ddr,
+					  u32 *out_slot, u16 *out_nh_idx9,
+					  u8 *out_port, u8 *out_qid);
 u32 nnp_flow_offload_evict_roam_locked(struct nnp_kmod_priv *vpriv,
 				       const u8 sta_mac[ETH_ALEN],
 				       u16 wcid_hint12, bool flush_all);

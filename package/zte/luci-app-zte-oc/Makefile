@@ -4,7 +4,7 @@ LUCI_TITLE:=ZTE ZX279133 / ZX279132 NPU / CCI / NPPT Frequency Control
 LUCI_DESCRIPTION:=Safe runtime NPU (PPU/SE/TM), independent CCI mux, and NPPT/WOE1 frequency control for ZX279133 and ZX279132 with automatic SQM/PLCR/WDT recalibration and 20s confirm-or-rollback protection
 LUCI_DEPENDS:=@TARGET_zte +luci-base
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 
 define Package/luci-app-zte-oc/conffiles
 /etc/config/zte_oc

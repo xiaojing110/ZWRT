@@ -4,9 +4,10 @@
  * One 2.5 GbE RTL8221B (MDIO0 address 1), three internal 1 GbE PHYs,
  * GN28L97 XG-PON BOSA, one POTS port and no external USB ports.
  *
- * The four LAN LED GPIOs were individually checked on the device. The PON
- * LED uses the F7005MV3 GPIO; the panel PON LED lights after registration.
- * LOS, Internet, POTS and power LED GPIOs have not been independently mapped.
+ * The four LAN LED GPIOs and the power LED GPIO (gpio2.6, active-low) were
+ * individually checked on the device. The PON LED uses the F7005MV3 GPIO;
+ * the panel PON LED lights after registration.
+ * LOS, Internet and POTS LED GPIOs have not been independently mapped.
  * POTS is not supported by the open-source driver stack.
  *
  * The factory "parameter tags" partition is 4 MiB, not 2 MiB as on the
@@ -22,8 +23,15 @@
 	model = "ZTE ZXHN F7015TV3";
 	compatible = "zte,f7015tv3", "zte,zxhn-f7015tv3", "zte,zx279133";
 
+	aliases {
+		led-boot = &led_power;
+		led-failsafe = &led_power;
+		led-running = &led_power;
+		led-upgrade = &led_power;
+	};
+
 	reserved-memory {
-		/* OEM EL3 Secure Monitor / PSCI, patch=9ff70000. */
+		/* EL3 Secure Monitor / PSCI reserved region. */
 		secmon_reserved: buffer@9ff70000 {
 			reg = <0x0 0x9ff70000 0x0 0x00090000>;
 			no-map;
@@ -32,6 +40,13 @@
 
 	leds {
 		compatible = "gpio-leds";
+
+		led_power: led-power {
+			function = LED_FUNCTION_POWER;
+			color = <LED_COLOR_ID_BLUE>;
+			gpios = <&gpio2 6 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
 
 		led-pon {
 			function = "pon";
@@ -70,7 +85,7 @@
 	};
 };
 
-/* OEM vid=1 pad settings for optical I2C and PON burst enable. */
+/* Board vid=1 pad settings for optical I2C and PON burst enable. */
 &pinctrl {
 	zte,pad-cfg = <0x58 0x228420a2>, <0x6c 0x228a2890>;
 };
