@@ -359,11 +359,6 @@
 	pinctrl-0 = <&mdio0_pins>;
 	status = "okay";
 
-	/* Candidate: PHY reset on gpio1.0 (p1-1), inherited from G100S. */
-	reset-gpios = <&gpio1 0 GPIO_ACTIVE_LOW>;
-	reset-delay-us = <50000>;
-	reset-post-delay-us = <300000>;
-
 	/* Companion XMAC3 2.5G PHY: stock jl_phy_probe finds JL4201 at addr 1. */
 	phy2g5: ethernet-phy@1 {
 		compatible = "ethernet-phy-ieee802.3-c45";
@@ -400,9 +395,13 @@
 	};
 };
 
-/* No PHY on MDIO1 on this board (stock: mdio_sel=0); keep it disabled. */
+/*
+ * Diagnostic: probe MDIO1 too.  Stock zx_mdio registers both controllers
+ * and its jl_phy driver found the JL4201 at addr 1; stock "mdio_sel=0" is
+ * ambiguous, so scan both buses until the chip answers somewhere.
+ */
 &mdio1 {
-	status = "disabled";
+	status = "okay";
 };
 
 /*
