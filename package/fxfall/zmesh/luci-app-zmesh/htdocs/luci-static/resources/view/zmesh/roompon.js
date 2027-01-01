@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 'use strict';
 'require view';
 'require dom';
@@ -8,21 +9,20 @@
 'require ui';
 
 /*
- * Stock ZTE FTTR slaves (G1615 family) registered over RoomPON
- * (zte_oem module of zmeshd). The fibre link of the same unit is in the FTTR overview;
- * both are joined here by serial number.
+ * RoomPON FTTR sub-gateway units (e.g. G1615 family) registered via the
+ * RoomPON protocol module in zmeshd. The fibre link of the same unit is shown
+ * in the FTTR overview; both are joined here by serial number.
  *
- * The module routes each query: MF (the slave's mf_mqtt) first, ZSCP
- * (the slave's fttr) for what MF lacks and, per call, when MF fails. Each
- * answer says which channel answered ("via").
+ * The module routes each query: MF first, ZSCP for operations MF lacks and,
+ * per call, when MF fails. Each answer reports which channel answered ("via").
  */
 
 /*
- * RoomPON runs in zmeshd (zte_oem module); luci.zmesh passes the calls on
- * (zmesh.mod.call). A call that waits for the slave gets a ticket at once
- * and the answer is fetched until it is in (rpPoll), so neither rpcd nor
- * zmeshd waits: MF (mf_timeout, 6 s) plus the ZSCP fallback (zscp_timeout,
- * 10 s) and the slave's queue fit in RP_WAIT.
+ * RoomPON runs in zmeshd; luci.zmesh passes the calls on (zmesh.mod.call).
+ * A call that waits for the slave gets a ticket at once and the answer is
+ * fetched until it is in (rpPoll), so neither rpcd nor zmeshd waits:
+ * MF (mf_timeout, 6 s) plus ZSCP fallback (zscp_timeout, 10 s) and the
+ * slave's queue fit in RP_WAIT.
  */
 var callRpQuery = rpc.declare({ object: 'luci.zmesh', method: 'roompon_query',
 	params: [ 'op', 'args' ], expect: { '': {} } });
@@ -192,7 +192,7 @@ function badge(state, yes, no, unknown) {
 	var bg = state === true ? '#2e7d32' : state === false ? '#9e9e9e' : '#f9a825';
 	return E('span', {
 		'style': 'display:inline-block;padding:0 .5em;border-radius:3px;color:#fff;background:' + bg
-	}, state === true ? yes : state === false ? no : unknown);
+	}, [ state === true ? yes : state === false ? no : unknown ]);
 }
 
 var UPLINK_REASONS = { TRANSMIT_OPTICAL_POWER: '发光功率', RECEIVE_OPTICAL_POWER: '收光功率' };
@@ -211,9 +211,12 @@ function uplinkRow(u) {
 
 /* the long messages of the module (perf) are translated in zmesh.po */
 function errText(err) {
-	if (err && err.message)
-		return _(err.message);
-	return String(err);
+	var msg = (err && err.message) ? String(err.message) : String(err);
+	if (msg.length > 320 || /(\/(?:etc|tmp|usr|var|root|www|proc|sys|run|lib|sbin|bin)\/|No such file|Permission denied|\bHTTP\s+\d{3}\b|\bat\s+\S+\s*\(|\buci:\b|\bssh:)/i.test(msg)) {
+		try { console.warn('[zmesh] suppressed RoomPON error detail:', err); } catch (e) {}
+		return _('Operation failed. Please try again.');
+	}
+	return _(msg);
 }
 
 function preJson(obj) {
@@ -235,7 +238,7 @@ function channels(s) {
 
 function closeBtn() {
 	return E('div', { 'class': 'right' }, [
-		E('button', { 'class': 'btn', 'click': ui.hideModal }, '关闭')
+		E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, '关闭')
 	]);
 }
 
@@ -309,8 +312,8 @@ return view.extend({
 			ui.showModal([ txt(title) ], [
 				E('p', {}, txt(msg)),
 				E('div', { 'class': 'right' }, [
-					E('button', { 'class': 'btn', 'click': function() { finish(false); } }, '取消'), ' ',
-					E('button', { 'class': 'btn cbi-button-action', 'click': function() { finish(true); } }, '确认')
+					E('button', { 'type': 'button', 'class': 'btn', 'click': function() { finish(false); } }, '取消'), ' ',
+					E('button', { 'type': 'button', 'class': 'btn cbi-button-action', 'click': function() { finish(true); } }, '确认')
 				])
 			], 'cbi-modal');
 		});
@@ -318,21 +321,21 @@ return view.extend({
 
 	showResult: function(title, promise) {
 		var self = this;
-		ui.showModal([ txt(title) ], [ E('p', { 'class': 'spinning' }, '正在向从光猫查询…') ]);
+		ui.showModal([ txt(title) ], [ E('p', { 'class': 'spinning' }, '正在向从光猫查询…') ], 'cbi-modal');
 		return promise.then(function(res) {
 			var body = Array.isArray(res) ?
 				res.reduce(function(a, r) { return a.concat(self.resultBody(r)); }, []) :
 				self.resultBody(res);
-			ui.showModal([ txt(title) ], body.concat([ closeBtn() ]));
+			ui.showModal([ txt(title) ], body.concat([ closeBtn() ]), 'cbi-modal');
 		}).catch(function(err) {
-			ui.showModal([ txt(title) ], [ E('p', {}, txt('调用失败：' + errText(err))), closeBtn() ]);
+			ui.showModal([ txt(title) ], [ E('p', {}, txt('调用失败：' + errText(err))), closeBtn() ], 'cbi-modal');
 		});
 	},
 
 	openDetails: function(s, st) {
 		var self = this;
 		var mac = s.mac;
-		ui.showModal([ txt('从光猫 ' + mac) ], [ E('p', { 'class': 'spinning' }, '正在读取…') ]);
+		ui.showModal([ txt('从光猫 ' + mac) ], [ E('p', { 'class': 'spinning' }, '正在读取…') ], 'cbi-modal');
 		callInfo(mac).then(function(info) {
 			var report = info.report || {};
 			var rows = [
@@ -377,7 +380,7 @@ return view.extend({
 				'no result': '未收到结果', report: '从光猫上报' };
 
 			var btn = function(label, fn, disabled, title) {
-				return E('button', { 'class': 'btn cbi-button', 'click': fn,
+				return E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': fn,
 					'disabled': disabled ? 'disabled' : null, 'title': title || null }, label);
 			};
 			var any = info.registered && (info.mf || info.zscp);
@@ -388,11 +391,11 @@ return view.extend({
 			ui.showModal([ txt('从光猫 ' + mac) ], [
 				E('table', { 'class': 'table' }, rows.map(function(r) {
 					return E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td left', 'style': 'width:30%' }, r[0]),
+						E('td', { 'class': 'td left', 'style': 'width:30%' }, [ r[0] ]),
 						E('td', { 'class': 'td left' }, txt(r[1]))
 					]);
 				})),
-				E('h4', {}, '已上报的终端（' + staRows.length + '）'),
+				E('h4', {}, [ '已上报的终端（' + staRows.length + '）' ]),
 				staRows.length ? E('table', { 'class': 'table' }, [
 					E('tr', { 'class': 'tr table-titles' }, [
 						E('th', { 'class': 'th' }, 'MAC'),
@@ -401,7 +404,7 @@ return view.extend({
 						E('th', { 'class': 'th' }, '协商速率 下/上 (Mbps)')
 					])
 				].concat(staRows)) : E('p', {}, '无'),
-				E('h4', {}, '当前告警（ZSCP，' + active.length + '）'),
+				E('h4', {}, [ '当前告警（ZSCP，' + active.length + '）' ]),
 				active.length ? E('table', { 'class': 'table' }, active.map(function(a) {
 					return E('tr', { 'class': 'tr' }, [
 						E('td', { 'class': 'td left', 'style': 'width:30%' }, txt(a.eventName || '-')),
@@ -410,7 +413,7 @@ return view.extend({
 				})) : E('p', {}, '无'),
 				uplinkKeys.length ? E('h4', {}, '上行光口异常（最近一次）') : '',
 				uplinkKeys.length ? E('p', {}, [
-					'原厂从光猫只上报、不发恢复，这里仅供参考；阈值是告警阈值范围。 ',
+					'RoomPON 从光猫只上报、不发恢复，这里仅供参考；阈值是告警阈值范围。 ',
 					btn('查询当前光功率', function() { self.showResult('上行光路', callPonInfo(mac)); },
 						!any, null)
 				]) : '',
@@ -418,11 +421,11 @@ return view.extend({
 					return uplinkRow(uplinkPon[k]);
 				})) : '',
 				history.length ? E('details', {}, [
-					E('summary', {}, '告警记录（MF 与 ZSCP，最近 ' + history.length + ' 条）'),
+					E('summary', {}, [ '告警记录（MF 与 ZSCP，最近 ' + history.length + ' 条）' ]),
 					E('table', { 'class': 'table' }, history.map(function(a) {
 						return E('tr', { 'class': 'tr' }, [
-							E('td', { 'class': 'td left', 'style': 'width:30%' }, fmtTime(a.time) +
-								' · ' + (a.event === 12 ? 'ZSCP' : 'MF')),
+							E('td', { 'class': 'td left', 'style': 'width:30%' }, [ fmtTime(a.time) +
+								' · ' + (a.event === 12 ? 'ZSCP' : 'MF') ]),
 							E('td', { 'class': 'td left' }, txt(a.eventName || '')),
 							E('td', { 'class': 'td left' }, preJson(a))
 						]);
@@ -438,7 +441,7 @@ return view.extend({
 					[ '信息', upg.message || upg.error || '-' ]
 				].map(function(r) {
 					return E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td left', 'style': 'width:30%' }, r[0]),
+						E('td', { 'class': 'td left', 'style': 'width:30%' }, [ r[0] ]),
 						E('td', { 'class': 'td left' }, txt(r[1]))
 					]);
 				})) : '',
@@ -457,8 +460,8 @@ return view.extend({
 						self.showResult('性能数据', callPerf(mac, +perfField.value));
 					}, !info.registered, null)
 				]),
-				E('p', {}, '调试用。G1615 只应答字段 6、7、9、18、19、20、23、24、33。' +
-					'默认不可用：需在 zmesh.roompon 的 master_cap 列表中写全默认事件并加上 44，再让从光猫重新登记（重启从光猫）。'),
+				E('p', {}, [ '调试用。G1615 只应答字段 6、7、9、18、19、20、23、24、33。' +
+					'默认不可用：需在 zmesh.roompon 的 master_cap 列表中写全默认事件并加上 44，再让从光猫重新登记（重启从光猫）。' ]),
 				E('h4', {}, '实时查询'),
 				E('div', {}, any ? [
 					btn('设备信息', function() { self.showResult('设备信息', callSfuInfo(mac)); }), ' ',
@@ -482,17 +485,17 @@ return view.extend({
 					btn('熄灭', function() { self.doWanled(s, false); })
 				]),
 				closeBtn()
-			]);
+			], 'cbi-modal');
 		}).catch(function(err) {
-			ui.addNotification(null, [ E('p', {}, txt('读取失败：' + errText(err))) ], 'danger');
 			ui.hideModal();
+			ui.addNotification(null, [ E('p', {}, txt('读取失败：' + errText(err))) ], 'danger');
 		});
 	},
 
 	editRadio: function(s) {
 		var self = this;
 		var mac = s.mac;
-		ui.showModal([ txt('射频设置 ' + mac) ], [ E('p', { 'class': 'spinning' }, '正在向从光猫读取射频参数…') ]);
+		ui.showModal([ txt('射频设置 ' + mac) ], [ E('p', { 'class': 'spinning' }, '正在向从光猫读取射频参数…') ], 'cbi-modal');
 		callRadio(mac, 'ALL').then(function(res) {
 			/* MF: radioInfo, ZSCP: FSUList.radioinfo */
 			var radios = findKey(res && res.response, [ 'radioInfo', 'radioinfo', 'RadioInfo' ]);
@@ -587,12 +590,12 @@ return view.extend({
 					])
 				].concat(rows.map(function(r) { return r.row; }))),
 				E('div', { 'class': 'right' }, [
-					E('button', { 'class': 'btn', 'click': ui.hideModal }, '取消'), ' ',
-					E('button', { 'class': 'btn cbi-button-action', 'click': apply }, '应用')
+					E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, '取消'), ' ',
+					E('button', { 'type': 'button', 'class': 'btn cbi-button-action', 'click': apply }, '应用')
 				])
-			]);
+			], 'cbi-modal');
 		}).catch(function(err) {
-			ui.showModal([ txt('射频设置 ' + mac) ], [ E('p', {}, txt('读取失败：' + errText(err))), closeBtn() ]);
+			ui.showModal([ txt('射频设置 ' + mac) ], [ E('p', {}, txt('读取失败：' + errText(err))), closeBtn() ], 'cbi-modal');
 		});
 	},
 
@@ -608,8 +611,8 @@ return view.extend({
 		var self = this;
 		ui.uploadFile(FW_PATH).then(function() {
 			return self.confirmModal('升级从光猫',
-				'把上传的原厂固件推送给从光猫 ' + s.mac + ' 并在升级后自动重启？\n' +
-				'只接受与该型号匹配的 ZTE 原厂升级包。'
+				'把上传的固件推送给从光猫 ' + s.mac + ' 并在升级后自动重启？\n' +
+				'只接受与该型号匹配的升级包。'
 			).then(function(ok) {
 				if (!ok)
 					return;
@@ -655,25 +658,25 @@ return view.extend({
 					E('td', { 'class': 'td left', 'style': 'width:30%' }, 'RoomPON 服务'),
 					E('td', { 'class': 'td left' }, st.listening ?
 						[ badge(true, '运行中', ''), ' ', (st.device || '*') + ':' + (st.port || 23003) ] :
-						badge(false, '', '未运行（默认关闭，需在 FTTR 主光猫上启用）'))
+						[ badge(false, '', '未运行（默认关闭，需在 FTTR 主光猫上启用）') ])
 				]),
 				E('tr', { 'class': 'tr' }, [
 					E('td', { 'class': 'td left' }, '从光猫 / 会话'),
-					E('td', { 'class': 'td left' }, (st.slaves || 0) + ' / ' + (st.sessions || 0))
+					E('td', { 'class': 'td left' }, [ (st.slaves || 0) + ' / ' + (st.sessions || 0) ])
 				]),
 				E('tr', { 'class': 'tr' }, [
 					E('td', { 'class': 'td left' }, '从光猫 WAN 灯'),
-					E('td', { 'class': 'td left' }, badge(st.push_wanled === true ? true :
+					E('td', { 'class': 'td left' }, [ badge(st.push_wanled === true ? true :
 						st.push_wanled === false ? false : null,
-						'连通即点亮', '不自动下发', '未知'))
+						'连通即点亮', '不自动下发', '未知') ])
 				]),
 				E('tr', { 'class': 'tr' }, [
 					E('td', { 'class': 'td left' }, 'Mesh 开关（下发给从光猫）'),
-					E('td', { 'class': 'td left' }, badge(!!st.mesh_enable, '开', '关'))
+					E('td', { 'class': 'td left' }, [ badge(!!st.mesh_enable, '开', '关') ])
 				]),
 				st.force_channel && st.force_channel !== 'off' ? E('tr', { 'class': 'tr' }, [
 					E('td', { 'class': 'td left' }, '调试：固定管理通道'),
-					E('td', { 'class': 'td left' }, viaText(st.force_channel))
+					E('td', { 'class': 'td left' }, [ viaText(st.force_channel) ])
 				]) : ''
 			])
 		]);
@@ -683,26 +686,26 @@ return view.extend({
 		var self = this;
 		if (!slaves.length)
 			return E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, '原厂从光猫'),
-				E('p', {}, '尚无原厂从光猫注册。原厂 ZTE 从光猫（如 G1615）在光纤注册并通过 DHCP 取得 LAN 地址后，' +
-					'会自动连接网关的 23003 端口。')
+				E('h3', {}, 'RoomPON 从光猫'),
+				E('p', {}, [ '尚无 RoomPON 从光猫注册。支持 RoomPON 协议的 ZTE 从光猫（如 G1615）在光纤注册并通过 DHCP 取得 LAN 地址后，' +
+					'会自动连接网关的 23003 端口。' ])
 			]);
 
 		var rows = slaves.map(function(s) {
 			var onu = self.onuBySn(fttr, s.SN);
 			var noMf = !s.mf ? '该从光猫未声明 MF（event 31），ZSCP 没有此操作' : null;
 			var acts = [
-				E('button', { 'class': 'btn cbi-button', 'click': function() { self.openDetails(s, st); } }, '详情'), ' ',
-				E('button', { 'class': 'btn cbi-button', 'click': function() { self.doReboot(s); },
+				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': function() { self.openDetails(s, st); } }, '详情'), ' ',
+				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': function() { self.doReboot(s); },
 					'title': noMf, 'disabled': (!s.registered || !s.mf) ? 'disabled' : null }, '重启'), ' ',
-				E('button', { 'class': 'btn cbi-button', 'click': function() { self.doUpgrade(s); },
+				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': function() { self.doUpgrade(s); },
 					'title': noMf, 'disabled': (!s.registered || !s.mf) ? 'disabled' : null }, '升级'), ' ',
-				E('button', { 'class': 'btn cbi-button', 'click': function() { self.doResync(s); } }, '重新同步'), ' ',
-				E('button', { 'class': 'btn cbi-button cbi-button-remove',
+				E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': function() { self.doResync(s); } }, '重新同步'), ' ',
+				E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-remove',
 					'click': function() { self.doForget(s, container); } }, '移除')
 			];
 			return E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td' }, [ E('strong', {}, txt(s.DeviceType || '原厂从光猫')), E('br'), s.mac ]),
+				E('td', { 'class': 'td' }, [ E('strong', {}, txt(s.DeviceType || 'RoomPON 从光猫')), E('br'), s.mac ]),
 				E('td', { 'class': 'td' }, txt(s.SN || '-')),
 				E('td', { 'class': 'td' }, txt(s.SoftwareVersion || '-')),
 				E('td', { 'class': 'td' }, txt(s.ip || '-')),
@@ -713,19 +716,19 @@ return view.extend({
 					s.rebooting ? badge(null, '', '', '重启中') : badge(!!s.online, '在线', '离线'),
 					s.alarms_active ? [ ' ', badge(null, '', '', s.alarms_active + ' 告警') ] : '',
 					s.uplink_pon ? [ ' ', E('span', { 'title': '最近一次：' + fmtTime(s.uplink_pon_time) },
-						badge(null, '', '', '曾报上行光口异常')) ] : '',
+						[ badge(null, '', '', '曾报上行光口异常') ]) ] : '',
 					E('br'),
 					s.registered ? '注册 ' + fmtAge(s.since) : '未注册', E('br'),
 					s.last_seen != null ? '上次通信 ' + fmtAge(s.last_seen) + '前' : '', E('br'),
 					'通道：' + channels(s)
 				]),
-				E('td', { 'class': 'td' }, String(s.clients || 0)),
+				E('td', { 'class': 'td' }, [ String(s.clients || 0) ]),
 				E('td', { 'class': 'td' }, acts)
 			]);
 		});
 
 		return E('div', { 'class': 'cbi-section' }, [
-			E('h3', {}, '原厂从光猫'),
+			E('h3', {}, 'RoomPON 从光猫'),
 			E('table', { 'class': 'table' }, [
 				E('tr', { 'class': 'tr table-titles' }, [
 					E('th', { 'class': 'th' }, '设备'),
@@ -759,11 +762,11 @@ return view.extend({
 			this.renderTable(res[1] || [], res[2] || {}, res[0] || {}, live)
 		]);
 
-		var m = new form.Map('zmesh', '原厂从光猫（RoomPON）',
-			'让原厂固件的 ZTE FTTR 从光猫（G1615 等）像接在原厂主光猫下一样注册和管理：' +
+		var m = new form.Map('zmesh', 'RoomPON 从光猫',
+			'让支持 RoomPON 协议的 FTTR 从光猫（G1615 等）在本机下完成注册和管理：' +
 			'主光猫在 LAN 网桥的 TCP 23003 端口接收从光猫的上报，并向从光猫的 23002 端口下发指令。' +
-			'指令优先走 MF（从光猫的 mf_mqtt），MF 没有的或失败时改走 ZSCP（从光猫的 fttr）。' +
-			'Wi-Fi 名称和密码按原厂方式通过 EasyMesh（Mesh 组网）同步。' +
+			'指令优先走 MF 通道，MF 没有的或失败时改走 ZSCP 通道。' +
+			'Wi-Fi 名称和密码按标准方式通过 EasyMesh（Mesh 组网）同步。' +
 			'RoomPON 没有认证，这里也不核对对方是否在光纤侧：局域网里的任何设备都能登记成从光猫。');
 		var s = m.section(form.NamedSection, 'roompon', 'roompon', '设置');
 		var o;
@@ -792,7 +795,7 @@ return view.extend({
 		o.default = 'auto';
 
 		o = s.option(form.Flag, 'allow_mf_set', '允许修改从光猫设置',
-			'射频设置等（原厂 MF SET_FU_RADIO_INFO 等 SET_* 指令），从光猫会保存到闪存；也放行会改变从光猫状态的 START_SEGMENT_SPEED 和 TRIGGER_WHOLE_NET_WIFI_CHANNEL_AUTO_SELECT。');
+			'射频设置等（MF SET_FU_RADIO_INFO 等 SET_* 指令），从光猫会保存到闪存；也放行会改变从光猫状态的 START_SEGMENT_SPEED 和 TRIGGER_WHOLE_NET_WIFI_CHANNEL_AUTO_SELECT。');
 		o.default = '0';
 
 		o = s.option(form.ListValue, 'debug', '日志');

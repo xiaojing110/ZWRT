@@ -7,7 +7,7 @@ LUCI_PKGARCH:=all
 
 PKG_NAME:=luci-app-zmesh
 PKG_VERSION:=1.1.0
-PKG_RELEASE:=40
+PKG_RELEASE:=43
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=fxfall <https://github.com/fxfall/zmesh>
 PKG_URL:=https://github.com/fxfall/zmesh
@@ -17,7 +17,6 @@ define Package/luci-app-zmesh/postinst
 [ -n "$${IPKG_INSTROOT}" ] || {
 	rm -f /tmp/luci-indexcache.*
 	rm -rf /tmp/luci-modulecache/
-	chmod 755 /www/cgi-bin/zmesh-fw 2>/dev/null
 	/etc/init.d/rpcd reload 2>/dev/null
 	exit 0
 }
