@@ -361,7 +361,12 @@
 
 	/* Companion XMAC3 2.5G PHY: stock jl_phy_probe finds JL4201 at addr 1. */
 	phy2g5: ethernet-phy@1 {
-		compatible = "ethernet-phy-ieee802.3-c45";
+		/*
+		 * The JL4201 vendor driver carries a PHY_ACCESS_TYPE_C22_TO_C45
+		 * path; standard C45 frames get no response on either bus, so
+		 * probe it with plain C22 ID reads first.
+		 */
+		compatible = "ethernet-phy-ieee802.3-c22";
 		reg = <0x1>;
 	};
 
