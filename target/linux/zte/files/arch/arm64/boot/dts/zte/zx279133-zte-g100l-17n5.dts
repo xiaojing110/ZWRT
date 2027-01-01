@@ -359,14 +359,21 @@
 	pinctrl-0 = <&mdio0_pins>;
 	status = "okay";
 
+	/*
+	 * JL4201 reset: stock bsp_xgphy_reset drives GPIO16 via
+	 * gpio_table[0x31] = {gpio=16, enabled=1} (read live from kcore).
+	 * The chip answers standard C45 frames (dev 1, reg 2/3 = 0x937c/0x4050
+	 * confirmed via devmem on the stock system) only once it is out of
+	 * reset; with GPIO_ACTIVE_LOW it never comes up, so the line is
+	 * active-high: the mdio core pulses it high, then holds it low.
+	 */
+	reset-gpios = <&gpio1 0 GPIO_ACTIVE_HIGH>;
+	reset-delay-us = <50000>;
+	reset-post-delay-us = <300000>;
+
 	/* Companion XMAC3 2.5G PHY: stock jl_phy_probe finds JL4201 at addr 1. */
 	phy2g5: ethernet-phy@1 {
-		/*
-		 * The JL4201 vendor driver carries a PHY_ACCESS_TYPE_C22_TO_C45
-		 * path; standard C45 frames get no response on either bus, so
-		 * probe it with plain C22 ID reads first.
-		 */
-		compatible = "ethernet-phy-ieee802.3-c22";
+		compatible = "ethernet-phy-ieee802.3-c45";
 		reg = <0x1>;
 	};
 
