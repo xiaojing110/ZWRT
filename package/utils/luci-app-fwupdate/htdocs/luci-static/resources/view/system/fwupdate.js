@@ -112,7 +112,7 @@ return view.extend({
 		var keep = E('input', { 'type': 'checkbox', 'checked': true });
 
 		ui.showModal(_('Install firmware %s').format(img.parsed.revision), [
-			E('p', _('The router downloads %s (%1024.2mB) from GitHub, checks its SHA-256 against the release and installs it into the other firmware slot. It then restarts into the new firmware. Do not switch the router off while it does this.').format(img.name, img.size)),
+			E('p', _('The router downloads %s (%1024.2mB) from GitHub, verifies its SHA-256 against the release, installs the firmware and restarts. Keep the router powered on until the upgrade finishes.').format(img.name, img.size)),
 			E('p', E('label', {}, [ keep, ' ', _('Keep settings and retain the current configuration') ])),
 			E('div', { 'class': 'button-row' }, [
 				E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-neutral', 'click': ui.hideModal }, _('Cancel')),

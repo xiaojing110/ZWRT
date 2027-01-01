@@ -386,7 +386,7 @@ static int run_daemon_loop(struct zmesh_agent_ctx *ag,
 	(void)zmesh_agent_refresh_telemetry(ag);
 	sync_and_notify_sta_assoc(ag, net, false);
 	zmesh_agent_net_init(net, bridge, udp_port, controller_ip);
-	if (!fttr_adopt || !zmesh_fttr_should_yield(fc, log_buf, sizeof(log_buf))) {
+	if (!zmesh_fttr_should_yield(fc, log_buf, sizeof(log_buf))) {
 		if (fttr_adopt)
 			zmesh_fttr_populate_sn(fc, ag);
 		(void)zmesh_agent_net_open(net, ag);
@@ -405,7 +405,8 @@ static int run_daemon_loop(struct zmesh_agent_ctx *ag,
 			net->l2_active ? "on" : "off",
 			(unsigned)(net->udp_active ? net->udp_port : 0U),
 			ag->radio_count,
-			fttr_adopt ? zmesh_fttr_state_name(fc->state) : "off",
+			(fttr_adopt || fc->state == ZMESH_FTTR_ST_YIELDED) ?
+				zmesh_fttr_state_name(fc->state) : "off",
 			fc->last_reason);
 	}
 
@@ -575,41 +576,37 @@ static int run_daemon_loop(struct zmesh_agent_ctx *ag,
 			;
 		zmesh_agent_tick(ag, now_ms);
 
-		if (fc->enabled) {
+		if (fc->enabled)
 			zmesh_fttr_adopt_tick(fc, ag, now_ms, &need_reopen_l2);
-			if (fc->state == ZMESH_FTTR_ST_YIELDED) {
-				if (net->l2_active || net->udp_active)
-					zmesh_agent_net_close(net);
-				/* No longer an agent: do not hold on to the old controller */
-				zmesh_agent_release_controller(ag);
-#ifdef ZMESH_AGENT_MOD_ZWRT
-				bh_forget(&bh, now_ms);
-#endif
-				continue;
-			}
-			if (need_reopen_l2 || (!net->l2_active && !net->udp_active)) {
+		else
+			(void)zmesh_fttr_yield_tick(fc, now_ms);
+
+		if (fc->state == ZMESH_FTTR_ST_YIELDED) {
+			if (net->l2_active || net->udp_active)
 				zmesh_agent_net_close(net);
-				(void)zmesh_agent_net_open(net, ag);
-				broadcast_onboarding_burst(ag, net, true);
-				last_disc_ms   = now_ms;
-				last_search_ms = now_ms;
-			} else if (zmesh_agent_net_check_reopen_l2(net, ag)) {
-				if (ag->verbose)
-					fprintf(stderr,
-						"zmesh-agent: %s ifindex changed -> reopened L2 (idx=%d)\n",
-						bridge, net->ifindex);
-				broadcast_onboarding_burst(ag, net, true);
-				last_disc_ms   = now_ms;
-				last_search_ms = now_ms;
-			}
-		} else if (need_reopen_l2) {
+			/* No longer an agent: do not hold on to the old controller */
+			zmesh_agent_release_controller(ag);
+#ifdef ZMESH_AGENT_MOD_ZWRT
+			bh_forget(&bh, now_ms);
+#endif
+			continue;
+		}
+		if (need_reopen_l2 || (!net->l2_active && !net->udp_active)) {
 			zmesh_agent_net_close(net);
 			(void)zmesh_agent_net_open(net, ag);
 			broadcast_onboarding_burst(ag, net, true);
 			last_disc_ms   = now_ms;
 			last_search_ms = now_ms;
 		} else if (zmesh_agent_net_check_reopen_l2(net, ag)) {
+			if (ag->verbose && fc->enabled)
+				fprintf(stderr,
+					"zmesh-agent: %s ifindex changed -> reopened L2 (idx=%d)\n",
+					bridge, net->ifindex);
 			broadcast_onboarding_burst(ag, net, true);
+			if (fc->enabled) {
+				last_disc_ms   = now_ms;
+				last_search_ms = now_ms;
+			}
 		}
 
 #ifdef ZMESH_AGENT_MOD_ZWRT

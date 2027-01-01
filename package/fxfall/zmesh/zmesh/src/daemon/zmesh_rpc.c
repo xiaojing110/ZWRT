@@ -28,7 +28,7 @@ static bool append_node_clients_json(const struct zmesh_remote_sta *clients,
 		const struct zmesh_client_ir *ci = &clients[c].info;
 		char smac[18], sbss[18], cip[64], chost[128], ctype[24];
 		char cband[24], cvap[32], cport[32], cphy[32];
-		char extra[64] = "";
+		char extra[96] = "";
 		uint8_t data = clients[c].metric_caps;
 		int sig = ci->signal_dbm;
 		int n;
@@ -37,14 +37,16 @@ static bool append_node_clients_json(const struct zmesh_remote_sta *clients,
 		if ((clients[c].source_mask & (ZMESH_CLI_SRC_OEM_WIFI | ZMESH_CLI_SRC_OEM_WIRED)) == 0U &&
 		    now_ms > clients[c].signal_ms + ZMESH_SIGNAL_STALE_MS)
 			sig = 0;
-		if (data && clients[c].metrics_ms && now_ms >= clients[c].metrics_ms &&
+		if ((data & (ZMESH_STA_GEN_MASK | ZMESH_STA_RRM | ZMESH_STA_BTM)) != 0U &&
+		    clients[c].metrics_ms && now_ms >= clients[c].metrics_ms &&
 		    now_ms - clients[c].metrics_ms <= ZMESH_SIGNAL_STALE_MS &&
 		    strcmp(ci->conn_type, "wired") != 0)
 			(void)snprintf(extra, sizeof(extra),
-				       ",\"wifi_gen\":%u,\"kv_11k\":%s,\"kv_11v\":%s",
+				       ",\"wifi_gen\":%u,\"kv_11k\":%s,\"kv_11v\":%s,\"kv_11r\":%s",
 				       (unsigned)(data & ZMESH_STA_GEN_MASK),
 				       (data & ZMESH_STA_RRM) ? "true" : "false",
-				       (data & ZMESH_STA_BTM) ? "true" : "false");
+				       (data & ZMESH_STA_BTM) ? "true" : "false",
+				       (data & ZMESH_STA_FT) ? "true" : "false");
 		zmesh_format_mac(ci->mac, smac);
 		zmesh_format_mac(ci->bssid, sbss);
 		zmesh_json_escape(cip, sizeof(cip), ci->ip);
@@ -431,6 +433,115 @@ static const char *err_to_str(zmesh_err_t rc)
  * it as their controller and send M1s nobody answers.
  */
 
+static unsigned phy_mode_to_gen(const char *phy)
+{
+	if (!phy || !phy[0])
+		return 0U;
+	if (strcmp(phy, "11be") == 0)
+		return 7U;
+	if (strcmp(phy, "11ax") == 0)
+		return 6U;
+	if (strcmp(phy, "11ac") == 0)
+		return 5U;
+	if (strcmp(phy, "11n") == 0)
+		return 4U;
+	return 0U;
+}
+
+ZMESH_NOINLINE
+static void append_local_hapd_json(const struct zmeshd_local_hapd *lh,
+				   char *out, size_t out_sz, size_t *pos_io)
+{
+	size_t pos = *pos_io;
+	size_t i, emitted = 0U;
+	int n;
+
+	if (!lh || !out || pos + 64U >= out_sz)
+		return;
+	n = snprintf(out + pos, out_sz - pos, ",\"local_hapd\":{\"radios\":[");
+	if (n < 0 || (size_t)n >= out_sz - pos - 32U)
+		return;
+	pos += (size_t)n;
+
+	for (i = 0U; i < lh->radio_count && i < ZMESHD_LOCAL_MAX_VAPS; ++i) {
+		const struct zmeshd_hapd_vap *v = &lh->vaps[i];
+		const struct zmesh_radio_ir *r = &lh->radios[i];
+		char eif[32], epar[48], bss_s[18], essid[72], eht[24];
+		int util;
+
+		if (!v->active || !r->present || r->disabled)
+			continue;
+		zmesh_json_escape(eif, sizeof(eif), v->ifname);
+		zmesh_json_escape(epar, sizeof(epar), v->parent_dev);
+		zmesh_format_mac(r->bssid, bss_s);
+		zmesh_json_escape(essid, sizeof(essid), r->ssid);
+		zmesh_json_escape(eht, sizeof(eht), r->htmode);
+		util = ((r->valid & ZMESH_RV_UTIL) != 0U) ? (int)r->chan_util_pct : -1;
+		n = snprintf(out + pos, out_sz - pos,
+			     "%s{\"ifname\":\"%s\",\"parent\":\"%s\",\"bssid\":\"%s\","
+			     "\"ssid\":\"%s\",\"band\":%u,\"channel\":%u,\"bw_mhz\":%u,"
+			     "\"htmode\":\"%s\",\"txpower\":%d,\"chan_util_pct\":%d,\"sta_count\":%u}",
+			     emitted ? "," : "", eif, epar, bss_s, essid,
+			     (unsigned)r->band, (unsigned)r->channel, (unsigned)r->bw_mhz,
+			     eht, (int)r->txpower, util, (unsigned)r->sta_count);
+		if (n < 0 || pos + 32U >= out_sz || (size_t)n >= out_sz - pos - 32U)
+			break;
+		pos += (size_t)n;
+		emitted++;
+	}
+
+	n = snprintf(out + pos, out_sz - pos, "],\"clients\":[");
+	if (n < 0 || (size_t)n >= out_sz - pos - 16U)
+		return;
+	pos += (size_t)n;
+
+	emitted = 0U;
+	for (i = 0U; i < lh->client_count && i < ZMESHD_LOCAL_MAX_STAS; ++i) {
+		const struct zmesh_client_ir *ci = &lh->clients[i];
+		const char *ifn = "", *r_ssid = "";
+		char smac[18], sbss[18], eif[32], essid[72], cband[24], cphy[24];
+		size_t ri;
+
+		for (ri = 0U; ri < lh->radio_count && ri < ZMESHD_LOCAL_MAX_VAPS; ++ri) {
+			if (lh->vaps[ri].active && lh->radios[ri].present &&
+			    memcmp(lh->radios[ri].bssid, ci->bssid, 6U) == 0) {
+				ifn = lh->vaps[ri].ifname;
+				r_ssid = lh->radios[ri].ssid;
+				break;
+			}
+		}
+		zmesh_format_mac(ci->mac, smac);
+		zmesh_format_mac(ci->bssid, sbss);
+		zmesh_json_escape(eif, sizeof(eif), ifn);
+		zmesh_json_escape(essid, sizeof(essid), r_ssid);
+		zmesh_json_escape(cband, sizeof(cband), ci->band);
+		zmesh_json_escape(cphy, sizeof(cphy), ci->phy_mode);
+		n = snprintf(out + pos, out_sz - pos,
+			     "%s{\"mac\":\"%s\",\"bssid\":\"%s\",\"ifname\":\"%s\","
+			     "\"ssid\":\"%s\",\"band\":\"%s\",\"phy_mode\":\"%s\","
+			     "\"wifi_gen\":%u,\"signal\":%d,\"tx_mbps\":%u,\"rx_mbps\":%u,"
+			     "\"online_sec\":%u,\"kv_11k\":%s,\"kv_11v\":%s,\"kv_11r\":%s}",
+			     emitted ? "," : "", smac, sbss, eif, essid, cband, cphy,
+			     phy_mode_to_gen(ci->phy_mode), (int)ci->signal_dbm,
+			     (unsigned)ci->tx_mbps, (unsigned)ci->rx_mbps,
+			     (unsigned)ci->online_sec,
+			     ci->rrm_capable ? "true" : "false",
+			     ci->btm_capable ? "true" : "false",
+			     ci->ft_capable ? "true" : "false");
+		if (n < 0 || pos + 16U >= out_sz || (size_t)n >= out_sz - pos - 16U)
+			break;
+		pos += (size_t)n;
+		emitted++;
+	}
+
+	if (pos + 4U < out_sz) {
+		out[pos++] = ']';
+		out[pos++] = '}';
+		out[pos] = '\0';
+		*pos_io = pos;
+	}
+}
+
 ZMESH_NOINLINE
 static void rpc_handle_status(struct zmeshd_state *st, char *resp, size_t resp_sz)
 {
@@ -448,42 +559,55 @@ static void rpc_handle_status(struct zmeshd_state *st, char *resp, size_t resp_s
 			online_cnt++;
 	}
 	zmesh_json_escape(essid, sizeof(essid), st->intent.ssid);
-	(void)snprintf(resp, resp_sz,
-		       "{\"jsonrpc\":\"2.0\",\"result\":{"
-		       "\"version\":\"%s\",\"role\":\"%s\",\"bridge\":\"%.31s\","
-		       "\"al_mac\":\"%s\",\"l2_active\":%s,\"udp_active\":%s,"
-		       "\"uptime_ms\":%llu,\"nodes_total\":%zu,\"nodes_online\":%zu,"
-		       "\"modules_loaded\":%zu,\"profiles_loaded\":%zu,"
-		       "\"zmesh_ext_loaded\":%s,\"zmesh_agent_status\":\"wip\","
-		       "\"pair_mode\":\"%s\",\"pair_remaining\":%u,"
-		       "\"ssid\":\"%s\",\"roam_events\":%llu,"
-		       "\"roam_stats\":{\"total\":%llu,\"hooks_executed\":%llu,"
-		       "\"reactive_migrations\":%llu,\"npu_roam_flushes\":%llu,"
-		       "\"fdb_flushes\":%llu,\"rarp_sent\":%llu,"
-		       "\"last_mac\":\"%s\",\"last_ts_ms\":%llu},"
-		       "\"rx_frames\":%llu,\"tx_frames\":%llu,"
-		       "\"wsc_handshakes\":%llu,\"rpc_count\":%llu}}\n",
-		       ZMESH_VERSION_STR, zmesh_role_name(st->role), st->bridge,
-		       al_mac_s,
-		       st->net.l2_active ? "true" : "false",
-		       st->net.udp_active ? "true" : "false",
-		       (unsigned long long)up_ms, st->node_count, online_cnt,
-		       st->ir.module_count, st->ir.profile_count,
-		       ext_avail ? "true" : "false",
-		       pair_rem > 0U ? "wps" : "idle", pair_rem,
-		       essid, (unsigned long long)st->roam_events,
-		       (unsigned long long)st->roam_events,
-		       (unsigned long long)st->roam_hooks_ran,
-		       (unsigned long long)st->dp.reactive_migrations,
-		       (unsigned long long)st->dp.npu_roam_flushes,
-		       (unsigned long long)st->dp.fdb_flushes,
-		       (unsigned long long)st->dp.rarp_sent,
-		       st->last_roam_mac,
-		       (unsigned long long)st->last_roam_ms,
-		       (unsigned long long)st->net.rx_frames,
-		       (unsigned long long)st->net.tx_frames,
-		       (unsigned long long)st->wsc_handshakes,
-		       (unsigned long long)st->rpc_count);
+	{
+		int hn = snprintf(resp, resp_sz,
+				  "{\"jsonrpc\":\"2.0\",\"result\":{"
+				  "\"version\":\"%s\",\"role\":\"%s\",\"bridge\":\"%.31s\","
+				  "\"al_mac\":\"%s\",\"l2_active\":%s,\"udp_active\":%s,"
+				  "\"uptime_ms\":%llu,\"nodes_total\":%zu,\"nodes_online\":%zu,"
+				  "\"modules_loaded\":%zu,\"profiles_loaded\":%zu,"
+				  "\"zmesh_ext_loaded\":%s,\"zmesh_agent_status\":\"wip\","
+				  "\"pair_mode\":\"%s\",\"pair_remaining\":%u,"
+				  "\"ssid\":\"%s\",\"roam_events\":%llu,"
+				  "\"roam_stats\":{\"total\":%llu,\"hooks_executed\":%llu,"
+				  "\"reactive_migrations\":%llu,\"npu_roam_flushes\":%llu,"
+				  "\"fdb_flushes\":%llu,\"rarp_sent\":%llu,"
+				  "\"last_mac\":\"%s\",\"last_ts_ms\":%llu},"
+				  "\"rx_frames\":%llu,\"tx_frames\":%llu,"
+				  "\"wsc_handshakes\":%llu,\"rpc_count\":%llu",
+				  ZMESH_VERSION_STR, zmesh_role_name(st->role), st->bridge,
+				  al_mac_s,
+				  st->net.l2_active ? "true" : "false",
+				  st->net.udp_active ? "true" : "false",
+				  (unsigned long long)up_ms, st->node_count, online_cnt,
+				  st->ir.module_count, st->ir.profile_count,
+				  ext_avail ? "true" : "false",
+				  pair_rem > 0U ? "wps" : "idle", pair_rem,
+				  essid, (unsigned long long)st->roam_events,
+				  (unsigned long long)st->roam_events,
+				  (unsigned long long)st->roam_hooks_ran,
+				  (unsigned long long)st->dp.reactive_migrations,
+				  (unsigned long long)st->dp.npu_roam_flushes,
+				  (unsigned long long)st->dp.fdb_flushes,
+				  (unsigned long long)st->dp.rarp_sent,
+				  st->last_roam_mac,
+				  (unsigned long long)st->last_roam_ms,
+				  (unsigned long long)st->net.rx_frames,
+				  (unsigned long long)st->net.tx_frames,
+				  (unsigned long long)st->wsc_handshakes,
+				  (unsigned long long)st->rpc_count);
+		if (hn > 0 && (size_t)hn + 4U < resp_sz) {
+			size_t pos = (size_t)hn;
+
+			append_local_hapd_json(&st->local_hapd, resp, resp_sz, &pos);
+			if (pos + 4U < resp_sz) {
+				resp[pos++] = '}';
+				resp[pos++] = '}';
+				resp[pos++] = '\n';
+				resp[pos] = '\0';
+			}
+		}
+	}
 }
 
 ZMESH_NOINLINE
@@ -1178,7 +1302,7 @@ static void format_roam_status_json(struct zmeshd_state *st, char *out, size_t o
 		"\"recent_events\":[",
 		(unsigned long long)st->dp.reactive_migrations,
 		(unsigned long long)st->roam_events,
-		(st->dp.npu_fd >= 0 || st->dp.npu_hook != NULL) ? "true" : "false",
+		(st->dp.npu_fd >= 0 || st->dp.ecm_available || st->dp.npu_hook != NULL) ? "true" : "false",
 		(unsigned long long)st->dp.npu_roam_flushes,
 		(unsigned long long)st->dp.npu_flushed_fdb,
 		(unsigned long long)st->dp.npu_flushed_flows,

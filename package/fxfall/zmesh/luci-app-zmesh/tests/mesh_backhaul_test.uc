@@ -51,30 +51,47 @@ function check(cond, name) {
 }
 const other = 'Survey data from mesh0\n frequency: 5180 MHz\n noise: -80 dBm\n';
 const active = 'Survey data from mesh0\n frequency: 5200 MHz [in use]\n';
-/* Production policy: prefer the first valid [in use] survey noise; when no active
- * survey has valid noise, fall back to the first valid noise in [-110, -40] dBm. */
+/* Only a unique active survey or a single unmarked survey describes this link. */
 global.__survey = other + active;
-check(rpc.read_wifi_noise_dbm('mesh1') == -80, 'fallback to first valid noise when active noise missing');
+check(rpc.read_wifi_noise_dbm('mesh1') == null, 'missing active noise cannot borrow from an earlier channel');
 global.__survey = active;
 check(rpc.read_wifi_noise_dbm('mesh_n1') == null, 'missing on-channel noise without any valid noise is unknown');
 global.__survey = active + ' noise: -125 dBm\n' + other;
-check(rpc.read_wifi_noise_dbm('mesh2') == -80, 'ignore invalid active noise and fallback to valid noise');
+check(rpc.read_wifi_noise_dbm('mesh2') == null, 'invalid active noise cannot borrow from a later channel');
 global.__survey = active + ' noise: -125 dBm\n';
 check(rpc.read_wifi_noise_dbm('mesh_n2') == null, 'only invalid active noise is unknown');
 global.__survey = other;
 check(rpc.read_wifi_noise_dbm('mesh3') == -80, 'one unmarked channel');
 global.__survey = other + 'Survey data from mesh0\n frequency: 5200 MHz\n noise: -81 dBm\n';
-check(rpc.read_wifi_noise_dbm('mesh4') == -80, 'multiple unmarked channels use first valid noise');
+check(rpc.read_wifi_noise_dbm('mesh4') == null, 'multiple unmarked channels have no identifiable active noise');
 global.__survey = active + ' noise: -93 dBm\n' + active + ' noise: -92 dBm\n';
-check(rpc.read_wifi_noise_dbm('mesh5') == -93, 'ambiguous active survey uses first active valid noise');
+check(rpc.read_wifi_noise_dbm('mesh5') == null, 'multiple active survey records are ambiguous');
 global.__survey = other + active + ' noise: -92 dBm\n';
 check(rpc.read_wifi_noise_dbm('mesh_n3') == -92, 'active survey noise preferred over other channel');
+global.__survey = active + ' noise: -92 dBm\n' + other;
+check(rpc.read_wifi_noise_dbm('mesh_n4') == -92, 'a later survey does not replace the active noise');
+global.__survey = other + 'Survey data from mesh0\n frequency: 5200 MHz\n';
+check(rpc.read_wifi_noise_dbm('mesh_n5') == null, 'one noise reading among unmarked channels is ambiguous');
+global.__survey = active + other + ' in use\n';
+check(rpc.read_wifi_noise_dbm('mesh_n6') == null, 'an active block without noise still counts as active');
+global.__survey = other + 'Survey data from mesh0\n frequency: 5200 MHz\n in use\n noise: -91 dBm\n';
+check(rpc.read_wifi_noise_dbm('mesh_n7') == -91, 'standalone active marker selects the right channel');
 for (let c in [ [ 'mesh_b110', '-110', -110 ], [ 'mesh_b40', '-40', -40 ], [ 'mesh_b111', '-111', null ], [ 'mesh_b39', '-39', null ] ]) {
 	global.__survey = 'Survey data from mesh0\n frequency: 5200 MHz [in use]\n noise: ' + c[1] + ' dBm\n';
 	check(rpc.read_wifi_noise_dbm(c[0]) == c[2], 'noise range boundary ' + c[1] + ' -> ' + c[2]);
 }
 check(rpc.read_wifi_noise_dbm('bad;ifname') == null, 'invalid ifname rejected');
 check(rpc.read_wifi_noise_dbm('-bad0') == null, 'leading-dash ifname rejected');
+
+/* Use another interface so this negative survey never reuses the mesh0 cache. */
+global.__survey = other + active;
+const off = topology([ { ...agent(A), backhaul_port: 'phy1-mesh0' }, { ...agent(B), backhaul_port: 'phy1-mesh0' } ], sa + sb);
+check(off[A].link_rssi_dbm == -55 && off[A].noise_floor_dbm == null &&
+	off[A].mesh_links[0]?.peer_mac == A && off[A].mesh_links[0].noise_dbm == null &&
+	off[A].mesh_links[0].mesh_snr == null, 'no measured SNR from a different channel');
+check(off[B].noise_floor_dbm == -95 && off[B].mesh_links[0]?.mesh_snr == 28,
+	'station noise remains valid without an on-channel survey');
+
 global.__survey = other + active + ' noise: -92 dBm\n';
 const empty = (n) => n.link_rssi_dbm == null && n.noise_floor_dbm == null && !length(n.mesh_links);
 let a = agent(A), b = agent(B);
@@ -124,4 +141,8 @@ check(n.backhaul_type == 'fttr' && empty(n), 'active FTTR replaces mesh measurem
 onu.online = false;
 n = topology([ a ], sa, onu)[A];
 check(n.backhaul_type == '80211s' && n.mesh_links[0]?.mesh_snr == 37, 'offline ONU retains live wireless path');
+n = topology([ a ], sa, { ...onu, state: 'ONLINE', blocked: true })[A];
+check(n.backhaul_type == '80211s' && n.mesh_links[0]?.mesh_snr == 37 &&
+	!n.fttr_merged && !n.blocked && !n.fttr_sn && n.onu_rx_dbm == null,
+	'explicit offline flag protects mesh telemetry and isolation from stale optical state');
 exit(fails ? 1 : 0);

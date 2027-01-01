@@ -251,5 +251,39 @@ check "restore: txpower was not set" "$(opt "$W" radio1 txpower)" "<unset>"
 check "restore: 2.4G was on" "$(opt "$W" radio0 disabled)" "<unset>"
 check "restore: no markers left" "$(grep -c zmesh_ "$W" || true)" 0
 
+# Single inferred 5G radio (qcawificfg80211, hwmode=11a, channel=149, no band)
+# with stale band_5gh_* overrides must stay 5g (Lab-5G, txpower 15, enabled).
+mkdir -p "$T/c"
+cat > "$W" <<'EOF'
+config wifi-device 'wifi0'
+	option type 'qcawificfg80211'
+	option hwmode '11a'
+	option channel '149'
+
+config wifi-iface 'ap0'
+	option device 'wifi0'
+	option mode 'ap'
+	option network 'lan'
+	option ssid 'Old'
+EOF
+cat > "$T/c/zmesh" <<'EOF'
+config global 'global'
+	option enabled '1'
+	option ssid 'Lab'
+	option smart_connect '0'
+
+config node 'local'
+	option node_id '02:00:00:00:00:01'
+	option band_5g_txpower '15'
+	option band_5gh_disabled '1'
+	option band_5gh_channel '36'
+EOF
+ZMESH_UCI_CONFDIR="$T/c" ZMESH_LOCAL_MAC="02:00:00:00:00:01" ZMESH_DRY_RUN=1 LD_LIBRARY_PATH="${UCODE_LIB:-}" "$UCODE" "$SCRIPT" --no-reload
+check "single inferred 5G: ssid" "$(opt "$W" ap0 ssid)" Lab-5G
+check "single inferred 5G: txpower" "$(opt "$W" wifi0 txpower)" 15
+check "single inferred 5G: stays enabled" "$(opt "$W" wifi0 disabled)" "<unset>"
+check "single inferred 5G: stale 5gh disabled cleared" "$(opt "$T/c/zmesh" local band_5gh_disabled)" "<unset>"
+check "single inferred 5G: stale 5gh channel cleared" "$(opt "$T/c/zmesh" local band_5gh_channel)" "<unset>"
+
 [ "$fails" -eq 0 ] || { echo "$fails check(s) FAILED"; exit 1; }
 echo "all sync-local-wifi radio checks passed"

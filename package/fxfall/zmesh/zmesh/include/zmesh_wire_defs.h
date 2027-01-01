@@ -197,16 +197,24 @@ typedef enum {
 
 /* STA_CAPS: flags 0, one byte per single-BSSID 0x96 in this CMDU, in wire
  * order. Zero means unreported. Bits 0..2: Wi-Fi generation (0 or 4..7).
- * Bits 3..4: RRM and BSS transition support. Bits 5..7 are reserved. */
+ * Bits 3..4: RRM and BSS transition support. Bit 5: 802.11r FT association
+ * (emitted only when the controller advertises ZMESH_EXT_CAP_STA_FT). Bit 6:
+ * 802.11v BTM capability explicitly known from extended_capabilities (emitted
+ * only when the controller advertises ZMESH_EXT_CAP_STA_BTM_KNOWN). Bit 7 is
+ * reserved. */
 #define ZMESH_STA_GEN_MASK   0x07U
 #define ZMESH_STA_RRM        0x08U
 #define ZMESH_STA_BTM        0x10U
+#define ZMESH_STA_FT         0x20U
+#define ZMESH_STA_BTM_KNOWN  0x40U
 
 #define ZMESH_EXT_SUB_AC_WIDS_REPORT  ZMESH_EXT_SUB_AC_WIDS_RPT
 
-/* Collision-free unified ZMesh-Ext Capability Bitmap (bits 0..25):
+/* Collision-free unified ZMesh-Ext Capability Bitmap (bits 0..27):
  *   bits  0..15: published open-source ZMesh-Ext v1 caps (wire-frozen)
  *   bits 16..25: PR #523/#543/#571, v2.0 takeover & v3.1 Enterprise AC caps
+ *   bit  26:     STA_CAPS bit 5 (802.11r FT) negotiation
+ *   bit  27:     STA_CAPS bit 6 (802.11v BTM capability known) negotiation
  */
 #define ZMESH_EXT_CAP_EASYMESH_R2          (1U << 0)
 #define ZMESH_EXT_CAP_WSC_M1M2             (1U << 1)
@@ -234,6 +242,8 @@ typedef enum {
 #define ZMESH_EXT_CAP_AC_PORT_VLAN         (1U << 23) /* v3.1 switch port VLAN */
 #define ZMESH_EXT_CAP_AC_RATELIMIT         (1U << 24) /* v3.1 L2 VAP/node rate limit */
 #define ZMESH_EXT_CAP_AC_WIDS              (1U << 25) /* v3.1 passive WIDS scan report */
+#define ZMESH_EXT_CAP_STA_FT               (1U << 26) /* STA_CAPS bit 5 (802.11r FT) */
+#define ZMESH_EXT_CAP_STA_BTM_KNOWN        (1U << 27) /* STA_CAPS bit 6 (802.11v BTM capability known) */
 
 /* Symbolic capability aliases for backend feature wiring */
 #define ZMESH_EXT_CAP_WAN_ADOPT            ZMESH_EXT_CAP_NODE_TAKEOVER
@@ -480,6 +490,9 @@ _Static_assert(ZMESH_EXT_CAP_NODE_TAKEOVER == (1U << 19) &&
 _Static_assert(ZMESH_EXT_CAP_AC_VAP_VLAN == (1U << 22) &&
 	       ZMESH_EXT_CAP_AC_WIDS == (1U << 25),
 	       "v3.1 Enterprise AC caps must occupy bits 22..25");
+_Static_assert(ZMESH_STA_BTM_KNOWN == 0x40U &&
+	       ZMESH_EXT_CAP_STA_BTM_KNOWN == (1U << 27),
+	       "STA_CAPS BTM_KNOWN bit 6 and EXT_CAPS bit 27 must remain wire-stable");
 
 #ifdef __cplusplus
 }

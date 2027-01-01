@@ -52,7 +52,7 @@
 #define NNP_FW_MANIFEST_HDR_BYTES         128U
 #define NNP_FW_TLV_ABI_SPEC_HASH64        0x0307U
 #define NNP_FW_TLV_ABI_SPEC_HASH64_LEN    8U
-#define NNP_FW_ABI_SPEC_HASH64            0xbaf38ade02c4b89dULL
+#define NNP_FW_ABI_SPEC_HASH64            0xca719d7a14e9401aULL
 #define NNP_FW_MF_FLAGS_KNOWN_MASK        0x001fU
 #define NNP_FW_DROP_REASON_BRIDGE_ISO     9U
 #define NNP_FW_DROP_REASON_UDP6_ZERO_CSUM 11U
@@ -226,6 +226,11 @@ NNP_HAL_INLINE uint32_t nnp_fw_unpack_sdt0_w2_l2_non_ip_deny(uint32_t raw) { ret
 #define NNP_FW_BF_SDT0_W2_COMP_LAN_0703_MASK  0x20000000U
 NNP_HAL_INLINE uint32_t nnp_fw_pack_sdt0_w2_comp_lan_0703(uint32_t v) { return nnp_fw_bf_pack32(v, 29U, 1U); }
 NNP_HAL_INLINE uint32_t nnp_fw_unpack_sdt0_w2_comp_lan_0703(uint32_t raw) { return nnp_fw_bf_unpack32(raw, 29U, 1U); }
+#define NNP_FW_BF_SDT0_W2_L2_STRICT_UNTAGGED_LSB   30U
+#define NNP_FW_BF_SDT0_W2_L2_STRICT_UNTAGGED_WIDTH 1U
+#define NNP_FW_BF_SDT0_W2_L2_STRICT_UNTAGGED_MASK  0x40000000U
+NNP_HAL_INLINE uint32_t nnp_fw_pack_sdt0_w2_l2_strict_untagged(uint32_t v) { return nnp_fw_bf_pack32(v, 30U, 1U); }
+NNP_HAL_INLINE uint32_t nnp_fw_unpack_sdt0_w2_l2_strict_untagged(uint32_t raw) { return nnp_fw_bf_unpack32(raw, 30U, 1U); }
 #define NNP_FW_BF_SDT0_W2_FTTR_COMPANION_0702_LSB   31U
 #define NNP_FW_BF_SDT0_W2_FTTR_COMPANION_0702_WIDTH 1U
 #define NNP_FW_BF_SDT0_W2_FTTR_COMPANION_0702_MASK  0x80000000U
@@ -278,11 +283,33 @@ NNP_HAL_INLINE uint32_t nnp_fw_unpack_sdt1_w0_mc2uc_rewrite(uint32_t raw) { retu
 #define NNP_FW_BF_SDT1_W0_PUSH_COMP_0703_MASK  0x00200000U
 NNP_HAL_INLINE uint32_t nnp_fw_pack_sdt1_w0_push_comp_0703(uint32_t v) { return nnp_fw_bf_pack32(v, 21U, 1U); }
 NNP_HAL_INLINE uint32_t nnp_fw_unpack_sdt1_w0_push_comp_0703(uint32_t raw) { return nnp_fw_bf_unpack32(raw, 21U, 1U); }
+#define NNP_FW_BF_SDT1_W0_PON_UPLINK_LSB   22U
+#define NNP_FW_BF_SDT1_W0_PON_UPLINK_WIDTH 1U
+#define NNP_FW_BF_SDT1_W0_PON_UPLINK_MASK  0x00400000U
+NNP_HAL_INLINE uint32_t nnp_fw_pack_sdt1_w0_pon_uplink(uint32_t v) { return nnp_fw_bf_pack32(v, 22U, 1U); }
+NNP_HAL_INLINE uint32_t nnp_fw_unpack_sdt1_w0_pon_uplink(uint32_t raw) { return nnp_fw_bf_unpack32(raw, 22U, 1U); }
 #define NNP_FW_BF_SDT1_W0_SW_VALID_LSB   30U
 #define NNP_FW_BF_SDT1_W0_SW_VALID_WIDTH 1U
 #define NNP_FW_BF_SDT1_W0_SW_VALID_MASK  0x40000000U
 NNP_HAL_INLINE uint32_t nnp_fw_pack_sdt1_w0_sw_valid(uint32_t v) { return nnp_fw_bf_pack32(v, 30U, 1U); }
 NNP_HAL_INLINE uint32_t nnp_fw_unpack_sdt1_w0_sw_valid(uint32_t raw) { return nnp_fw_bf_unpack32(raw, 30U, 1U); }
+
+/* Group: SDT1_W3_PON */
+#define NNP_FW_BF_SDT1_W3_PON_GEM_ID16_LSB   0U
+#define NNP_FW_BF_SDT1_W3_PON_GEM_ID16_WIDTH 16U
+#define NNP_FW_BF_SDT1_W3_PON_GEM_ID16_MASK  0x0000ffffU
+NNP_HAL_INLINE uint32_t nnp_fw_pack_sdt1_w3_pon_gem_id16(uint32_t v) { return nnp_fw_bf_pack32(v, 0U, 16U); }
+NNP_HAL_INLINE uint32_t nnp_fw_unpack_sdt1_w3_pon_gem_id16(uint32_t raw) { return nnp_fw_bf_unpack32(raw, 0U, 16U); }
+#define NNP_FW_BF_SDT1_W3_PON_QID9_LSB   16U
+#define NNP_FW_BF_SDT1_W3_PON_QID9_WIDTH 9U
+#define NNP_FW_BF_SDT1_W3_PON_QID9_MASK  0x01ff0000U
+NNP_HAL_INLINE uint32_t nnp_fw_pack_sdt1_w3_pon_qid9(uint32_t v) { return nnp_fw_bf_pack32(v, 16U, 9U); }
+NNP_HAL_INLINE uint32_t nnp_fw_unpack_sdt1_w3_pon_qid9(uint32_t raw) { return nnp_fw_bf_unpack32(raw, 16U, 9U); }
+#define NNP_FW_BF_SDT1_W3_PON_LLID0_LSB   25U
+#define NNP_FW_BF_SDT1_W3_PON_LLID0_WIDTH 1U
+#define NNP_FW_BF_SDT1_W3_PON_LLID0_MASK  0x02000000U
+NNP_HAL_INLINE uint32_t nnp_fw_pack_sdt1_w3_pon_llid0(uint32_t v) { return nnp_fw_bf_pack32(v, 25U, 1U); }
+NNP_HAL_INLINE uint32_t nnp_fw_unpack_sdt1_w3_pon_llid0(uint32_t raw) { return nnp_fw_bf_unpack32(raw, 25U, 1U); }
 
 /* Group: FLOW_W0 */
 #define NNP_FW_BF_FLOW_W0_DST_PORT6_LSB   0U
@@ -392,11 +419,11 @@ NNP_HAL_INLINE uint32_t nnp_fw_unpack_nh_w0_pon_uplink(uint32_t raw) { return nn
 #define NNP_FW_BF_NH_W0_PON_QID9_MASK  0x003fe000U
 NNP_HAL_INLINE uint32_t nnp_fw_pack_nh_w0_pon_qid9(uint32_t v) { return nnp_fw_bf_pack32(v, 13U, 9U); }
 NNP_HAL_INLINE uint32_t nnp_fw_unpack_nh_w0_pon_qid9(uint32_t raw) { return nnp_fw_bf_unpack32(raw, 13U, 9U); }
-#define NNP_FW_BF_NH_W0_WOE_BA_MASK8_LSB   22U
-#define NNP_FW_BF_NH_W0_WOE_BA_MASK8_WIDTH 8U
-#define NNP_FW_BF_NH_W0_WOE_BA_MASK8_MASK  0x3fc00000U
-NNP_HAL_INLINE uint32_t nnp_fw_pack_nh_w0_woe_ba_mask8(uint32_t v) { return nnp_fw_bf_pack32(v, 22U, 8U); }
-NNP_HAL_INLINE uint32_t nnp_fw_unpack_nh_w0_woe_ba_mask8(uint32_t raw) { return nnp_fw_bf_unpack32(raw, 22U, 8U); }
+#define NNP_FW_BF_NH_W0_PON_LLID0_LSB   22U
+#define NNP_FW_BF_NH_W0_PON_LLID0_WIDTH 1U
+#define NNP_FW_BF_NH_W0_PON_LLID0_MASK  0x00400000U
+NNP_HAL_INLINE uint32_t nnp_fw_pack_nh_w0_pon_llid0(uint32_t v) { return nnp_fw_bf_pack32(v, 22U, 1U); }
+NNP_HAL_INLINE uint32_t nnp_fw_unpack_nh_w0_pon_llid0(uint32_t raw) { return nnp_fw_bf_unpack32(raw, 22U, 1U); }
 #define NNP_FW_BF_NH_W0_SW_VALID_LSB   30U
 #define NNP_FW_BF_NH_W0_SW_VALID_WIDTH 1U
 #define NNP_FW_BF_NH_W0_SW_VALID_MASK  0x40000000U
@@ -419,6 +446,11 @@ NNP_HAL_INLINE uint32_t nnp_fw_unpack_nh_w0_woe_use_dscp_tid(uint32_t raw) { ret
 #define NNP_FW_BF_NH_W0_WOE_DEF_TID3_MASK  0x00038000U
 NNP_HAL_INLINE uint32_t nnp_fw_pack_nh_w0_woe_def_tid3(uint32_t v) { return nnp_fw_bf_pack32(v, 15U, 3U); }
 NNP_HAL_INLINE uint32_t nnp_fw_unpack_nh_w0_woe_def_tid3(uint32_t raw) { return nnp_fw_bf_unpack32(raw, 15U, 3U); }
+#define NNP_FW_BF_NH_W0_WOE_BA_MASK8_LSB   22U
+#define NNP_FW_BF_NH_W0_WOE_BA_MASK8_WIDTH 8U
+#define NNP_FW_BF_NH_W0_WOE_BA_MASK8_MASK  0x3fc00000U
+NNP_HAL_INLINE uint32_t nnp_fw_pack_nh_w0_woe_ba_mask8(uint32_t v) { return nnp_fw_bf_pack32(v, 22U, 8U); }
+NNP_HAL_INLINE uint32_t nnp_fw_unpack_nh_w0_woe_ba_mask8(uint32_t raw) { return nnp_fw_bf_unpack32(raw, 22U, 8U); }
 
 /* Group: SDT7_DDOS_W0 */
 #define NNP_FW_BF_SDT7_DDOS_W0_ACT2_LSB   0U
@@ -581,7 +613,8 @@ NNP_HAL_INLINE uint32_t nnp_fw_unpack_idm_desc_src_port6(uint32_t raw) { return 
 NNP_HAL_INLINE uint32_t nnp_fw_sdt0_w2_encode(uint16_t default_plcr_id,
 	uint8_t fttr_phys_port, bool xlate46_en, bool xlate64_en,
 	bool tnl_rss_en, bool l2_bridge_en, bool l2_non_ip_deny,
-	bool comp_lan_0703, bool fttr_companion_0702)
+	bool comp_lan_0703, bool l2_strict_untagged,
+	bool fttr_companion_0702)
 {
 	return nnp_fw_pack_sdt0_w2_default_plcr_id((uint32_t)default_plcr_id) |
 	       nnp_fw_pack_sdt0_w2_fttr_phys_port((uint32_t)fttr_phys_port) |
@@ -591,12 +624,14 @@ NNP_HAL_INLINE uint32_t nnp_fw_sdt0_w2_encode(uint16_t default_plcr_id,
 	       nnp_fw_pack_sdt0_w2_l2_bridge_en(l2_bridge_en ? 1U : 0U) |
 	       nnp_fw_pack_sdt0_w2_l2_non_ip_deny(l2_non_ip_deny ? 1U : 0U) |
 	       nnp_fw_pack_sdt0_w2_comp_lan_0703(comp_lan_0703 ? 1U : 0U) |
+	       nnp_fw_pack_sdt0_w2_l2_strict_untagged(l2_strict_untagged ? 1U : 0U) |
 	       nnp_fw_pack_sdt0_w2_fttr_companion_0702(fttr_companion_0702 ? 1U : 0U);
 }
 
 NNP_HAL_INLINE uint32_t nnp_fw_sdt1_w0_encode(uint8_t dst_port6, uint8_t tm_qid3,
 	uint8_t vlan_op, bool static_pin, bool dst_isolated, uint8_t iso_group4,
-	bool is_mc2uc, bool mc2uc_rewrite, bool push_comp_0703)
+	bool is_mc2uc, bool mc2uc_rewrite, bool push_comp_0703,
+	bool pon_uplink)
 {
 	return nnp_fw_zcam_w0_hit_safe(
 		nnp_fw_pack_sdt1_w0_dst_port6((uint32_t)dst_port6) |
@@ -608,7 +643,16 @@ NNP_HAL_INLINE uint32_t nnp_fw_sdt1_w0_encode(uint8_t dst_port6, uint8_t tm_qid3
 		nnp_fw_pack_sdt1_w0_is_mc2uc(is_mc2uc ? 1U : 0U) |
 		nnp_fw_pack_sdt1_w0_mc2uc_rewrite(mc2uc_rewrite ? 1U : 0U) |
 		nnp_fw_pack_sdt1_w0_push_comp_0703(push_comp_0703 ? 1U : 0U) |
+		nnp_fw_pack_sdt1_w0_pon_uplink(pon_uplink ? 1U : 0U) |
 		nnp_fw_pack_sdt1_w0_sw_valid(1U));
+}
+
+NNP_HAL_INLINE uint32_t nnp_fw_sdt1_w3_pon_encode(uint16_t pon_gem_id16,
+	uint16_t pon_qid9, bool pon_llid0)
+{
+	return nnp_fw_pack_sdt1_w3_pon_gem_id16((uint32_t)pon_gem_id16) |
+	       nnp_fw_pack_sdt1_w3_pon_qid9((uint32_t)pon_qid9) |
+	       nnp_fw_pack_sdt1_w3_pon_llid0(pon_llid0 ? 1U : 0U);
 }
 
 NNP_HAL_INLINE uint32_t nnp_fw_flow_w0_encode(uint8_t dst_port6, bool flag_a,
@@ -630,8 +674,9 @@ NNP_HAL_INLINE uint32_t nnp_fw_flow_w0_encode(uint8_t dst_port6, bool flag_a,
 
 NNP_HAL_INLINE uint32_t nnp_fw_nh_w0_encode(uint8_t dst_port6, bool rewrite_mac,
 	bool vlan_push, bool vlan_pop, bool vlan_mangle, bool pppoe_push,
-	bool qinq_push, bool pon_uplink, uint16_t pon_qid9, bool woe_routed,
-	bool woe_use_dscp_tid, uint8_t woe_def_tid3, uint8_t woe_ba_mask8)
+	bool qinq_push, bool pon_uplink, uint16_t pon_qid9, bool pon_llid0,
+	bool woe_routed, bool woe_use_dscp_tid, uint8_t woe_def_tid3,
+	uint8_t woe_ba_mask8)
 {
 	uint32_t w0 = nnp_fw_pack_nh_w0_dst_port6((uint32_t)dst_port6) |
 	              nnp_fw_pack_nh_w0_rewrite_mac(rewrite_mac ? 1U : 0U) |
@@ -643,7 +688,8 @@ NNP_HAL_INLINE uint32_t nnp_fw_nh_w0_encode(uint8_t dst_port6, bool rewrite_mac,
 	              nnp_fw_pack_nh_w0_sw_valid(1U);
 	if (pon_uplink) {
 		w0 |= nnp_fw_pack_nh_w0_pon_uplink(1U) |
-		      nnp_fw_pack_nh_w0_pon_qid9((uint32_t)pon_qid9);
+		      nnp_fw_pack_nh_w0_pon_qid9((uint32_t)pon_qid9) |
+		      nnp_fw_pack_nh_w0_pon_llid0(pon_llid0 ? 1U : 0U);
 	} else if (woe_routed) {
 		w0 |= nnp_fw_pack_nh_w0_woe_routed(1U) |
 		      nnp_fw_pack_nh_w0_woe_use_dscp_tid(woe_use_dscp_tid ? 1U : 0U) |
@@ -744,22 +790,26 @@ NNP_HAL_STATIC_ASSERT(NNP_FW_SDT26_BASE_133 == 40960U && NNP_FW_SDT26_BASE_132 =
 	"SDT 26 PLCR ERAM base blocks must match ZX279133/ZX279132 silicon truth");
 NNP_HAL_STATIC_ASSERT(NNP_FW_BF_SDT0_W2_COMP_LAN_0703_LSB == 29U && NNP_FW_BF_SDT1_W0_PUSH_COMP_0703_LSB == 21U,
 	"0x0703 companion LAN control bits drifted");
+NNP_HAL_STATIC_ASSERT(NNP_FW_BF_SDT0_W2_L2_STRICT_UNTAGGED_LSB == 30U && NNP_FW_BF_SDT1_W0_PON_UPLINK_LSB == 22U,
+	"L2B strict-untagged / PON uplink control bits drifted");
+NNP_HAL_STATIC_ASSERT(NNP_FW_BF_SDT1_W3_PON_GEM_ID16_LSB == 0U && NNP_FW_BF_SDT1_W3_PON_QID9_LSB == 16U && NNP_FW_BF_SDT1_W3_PON_LLID0_LSB == 25U,
+	"SDT 1 word3 PON uplink bit layout drifted");
 NNP_HAL_STATIC_ASSERT(NNP_FW_WED_TRAP_RX == 0x62U && NNP_FW_WED_TRAP_IDM_Q == 11U,
 	"Frozen WED trap/queue reservation drifted");
 NNP_HAL_STATIC_ASSERT(NNP_FW_WOE_VPORT_2G4 == 49U && NNP_FW_WIFI_132_RX_VPORT_BASE == 16U,
 	"Frozen WED vport reservation drifted");
-NNP_HAL_STATIC_ASSERT((0x403fff3fU & 0x80000000U) == 0U, "SDT1_W0 ZCAM BIT(31) must remain 0");
+NNP_HAL_STATIC_ASSERT((0x407fff3fU & 0x80000000U) == 0U, "SDT1_W0 ZCAM BIT(31) must remain 0");
 NNP_HAL_STATIC_ASSERT((0x7fffffffU & 0x80000000U) == 0U, "FLOW_W0 ZCAM BIT(31) must remain 0");
-NNP_HAL_STATIC_ASSERT((0x7fffffffU & 0x80000000U) == 0U, "NH_W0_PON ZCAM BIT(31) must remain 0");
+NNP_HAL_STATIC_ASSERT((0x407fffffU & 0x80000000U) == 0U, "NH_W0_PON ZCAM BIT(31) must remain 0");
 NNP_HAL_STATIC_ASSERT((0x7fc3ffffU & 0x80000000U) == 0U, "NH_W0_WOE ZCAM BIT(31) must remain 0");
 NNP_HAL_STATIC_ASSERT((0x400f3fffU & 0x80000000U) == 0U, "SDT14_ACL_W0 ZCAM BIT(31) must remain 0");
 
 /* Joint 32-byte SHA-256 over canonical(nnp_abi.h) || canonical(nnp_fw_hal.h) (TLV 0x0304) */
 static const uint8_t NNP_FW_HAL_JOINT_ABI_SHA256[32] NNP_HAL_MAYBE_UNUSED = {
-	0xa1U, 0x0dU, 0x68U, 0x39U, 0x78U, 0x07U, 0x1fU, 0x52U,
-	0x47U, 0xe6U, 0x4aU, 0xdfU, 0x3aU, 0x00U, 0xfaU, 0x5dU,
-	0xe4U, 0xb7U, 0x13U, 0xe2U, 0x2cU, 0x1eU, 0x5bU, 0x11U,
-	0xa1U, 0xfaU, 0x86U, 0x1dU, 0x37U, 0x2bU, 0x0fU, 0xfdU
+	0x5aU, 0x69U, 0x8dU, 0x3eU, 0xf6U, 0x9bU, 0xd8U, 0x48U,
+	0x85U, 0xd6U, 0x26U, 0x25U, 0x78U, 0x88U, 0x04U, 0xb7U,
+	0xf9U, 0x9cU, 0x62U, 0x3aU, 0xc4U, 0x13U, 0xacU, 0x6cU,
+	0x07U, 0x7bU, 0x48U, 0x6cU, 0xe4U, 0x97U, 0xf7U, 0x73U
 };
 
 #endif /* NNP_FW_HAL_H */

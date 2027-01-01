@@ -208,7 +208,7 @@ static void load_sysfs_extra(const char *netdev, struct pon_sysfs_extra *ex)
 
 		if (!strcmp(line, "irq_cnt"))
 			ex->irq_cnt = (uint64_t)strtoull(eq, NULL, 0);
-		else if (!strcmp(line, "sn_burst_tx_cnt"))
+		else if (!strcmp(line, "sn_burst_tx_cnt") || !strcmp(line, "sn_burst_tx"))
 			ex->sn_burst_tx_cnt = (uint32_t)strtoul(eq, NULL, 0);
 		else if (!strcmp(line, "key_ctrl_rx"))
 			ex->key_ctrl_rx = (uint32_t)strtoul(eq, NULL, 0);
@@ -218,7 +218,7 @@ static void load_sysfs_extra(const char *netdev, struct pon_sysfs_extra *ex)
 			snprintf(ex->xgmac_sn_reg, sizeof(ex->xgmac_sn_reg), "%s", eq);
 		else if (!strcmp(line, "last_ploam_id"))
 			snprintf(ex->last_ploam_id, sizeof(ex->last_ploam_id), "%s", eq);
-		else if (!strcmp(line, "serdes_sequence"))
+		else if (!strcmp(line, "serdes_sequence") || !strcmp(line, "serdes_seq"))
 			snprintf(ex->serdes_sequence, sizeof(ex->serdes_sequence), "%s", eq);
 		else if (!strcmp(line, "init_stage"))
 			snprintf(ex->init_stage, sizeof(ex->init_stage), "%s", eq);
@@ -1174,7 +1174,7 @@ static int cmd_status_human(const char *dev_path, const char *pon_cfg_path,
 		       (unsigned int)einfo.red_fec_en);
 		if (!einfo.registered && einfo.mpcp_rx_disgate > 20U &&
 		    einfo.mpcp_tx_reg_req > 10U && einfo.mpcp_tx_reg_ack == 0U) {
-			printf("Diagnostic Hint    : DisGate=%u & RegReq=%u active but 0 RegAck from OLT — check (1) 1270nm XG-PON BOSA vs pure 1310nm narrowband OLT filter wavelength mismatch, (2) cloned PON MAC, and (3) OLT LOID/MAC whitelist.\n",
+			printf("Diagnostic Hint    : DisGate=%u & RegReq=%u active but no RegAck sent by ONU — check (1) 1270nm XG-PON BOSA vs pure 1310nm narrowband OLT filter wavelength mismatch, (2) cloned PON MAC, and (3) OLT LOID/MAC whitelist.\n",
 			       (unsigned int)einfo.mpcp_rx_disgate,
 			       (unsigned int)einfo.mpcp_tx_reg_req);
 		}

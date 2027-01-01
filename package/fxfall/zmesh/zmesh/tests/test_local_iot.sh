@@ -89,6 +89,424 @@ opt() {
 check() { [ "$2" = "$3" ] || { echo "FAIL $1: got '$2', expected '$3'"; exit 1; }; }
 count() { check "$1" "$(grep -c "option ssid '$1'" wireless || true)" "$2"; }
 
+# Split-band profiles in the compiler must also survive the daemon store.
+(
+	mkdir split
+	cp plan split/
+	cd split
+	export ZMESH_UCI_CONFDIR="$PWD"
+	policy=wired
+	cat > zmesh <<'EOF'
+config zmesh 'global'
+	option ssid '1234567890123456789012345678家'
+	option encryption 'psk2'
+	option passphrase 'example-main'
+	option smart_connect '0'
+EOF
+	compile
+	show_split() {
+		LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+			const cfg = json(require("fs").readfile("desired.json"));
+			const five = cfg.profiles[1] || {};
+			const high = cfg.profiles[2] || {};
+			print(join(" ", cfg.groups[0].profiles), "|", five.ssid, "|", five.bands);
+			if (high.id)
+				print("|", high.ssid, "|", high.bands, "|", high.encryption, "|", length(high.passphrase));
+		'
+	}
+	check "derived 5G name" "$(show_split)" "corp_main corp_5g|1234567890123456789012345678-5G|5g 5gh 6g"
+	cp zmesh main-only
+	cat >> zmesh <<'EOF'
+	option encryption_5g 'none'
+	option ssid_5gh 'High'
+	option encryption_5gh 'psk2'
+EOF
+	check_inherited() {
+		compile
+		EXPECTED_HIGH="$1" LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+			const p = json(require("fs").readfile("desired.json")).profiles;
+			assert(p[1].encryption == "none" && !length(p[1].passphrase));
+			assert(p[2].encryption == "psk2" && p[2].passphrase == getenv("EXPECTED_HIGH"));
+		'
+	}
+	check_inherited 'example-main'
+	echo " option passphrase_5g 'legacy-five'" >> zmesh
+	check_inherited 'legacy-five'
+	sed -e "s/option passphrase 'example-main'/option passphrase ''/" main-only > zmesh
+	echo " option key 'legacy-main'" >> zmesh
+	compile
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+		const p = json(require("fs").readfile("desired.json")).profiles;
+		assert(p[0].passphrase == "legacy-main" && p[1].passphrase == "legacy-main");
+	'
+	echo " option encryption 'none'" >> zmesh
+	compile
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+		const p = json(require("fs").readfile("desired.json")).profiles;
+		assert(!length(p[0].passphrase) && !length(p[1].passphrase));
+	'
+	cp main-only zmesh
+	cat >> zmesh <<'EOF'
+	option ssid_5g 'Five'
+	option ssid_5gh 'High'
+	option key_5gh 'example-high'
+	option encryption_5gh 'psk2'
+EOF
+	compile
+	check "high band" "$(show_split)" "corp_main corp_5g corp_5gh|Five|5g|High|5gh 6g|psk2|12"
+	sed -i "s/encryption_5gh 'psk2'/encryption_5gh 'none'/" zmesh
+	compile
+	check "open high band" "$(show_split)" "corp_main corp_5g corp_5gh|Five|5g|High|5gh 6g|none|0"
+	# The old 5g ID covered both upper bands, including in explicit groups.
+	# A normal compile must never edit UCI. Migration runs at upgrade only.
+	cp zmesh tri
+	cat >> zmesh <<'EOF'
+config ap_group 'default'
+	list profiles 'corp_main'
+	list profiles 'corp_5g'
+config ap_group 'low'
+	list profiles 'corp_main'
+config ap_group 'upper'
+	option profiles 'unavailable corp_5g'
+config ap_group 'empty'
+EOF
+	cp zmesh unmigrated
+	compile
+	cmp unmigrated zmesh
+	check "separate upper band present" "$(uc zmesh-compile-cfg --migrate-flat-groups)" split
+	compile
+	check "legacy default binding" "$(show_split)" "corp_main corp_5g corp_5gh|Five|5g|High|5gh 6g|none|0"
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+		const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+		assert(join(" ", c.get("zmesh", "low", "profiles")) == "corp_main");
+		assert(join(" ", c.get("zmesh", "upper", "profiles")) == "unavailable corp_5g corp_5gh");
+		assert(c.get("zmesh", "empty", "profiles") == null);
+	'
+	cp zmesh migrated
+	uc zmesh-compile-cfg --migrate-flat-groups >/dev/null
+	cmp migrated zmesh
+	cp unmigrated zmesh
+	printf "config ap_group 'manual'\n list profiles 'corp_5gh'\n" >>zmesh
+	uc zmesh-compile-cfg --migrate-flat-groups >/dev/null
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+		const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+		assert(join(" ", c.get("zmesh", "default", "profiles")) == "corp_main corp_5g");
+		assert(c.delete("zmesh", "manual") && c.commit("zmesh"));
+	'
+	cp zmesh single
+	uc zmesh-compile-cfg --migrate-flat-groups >/dev/null
+	cmp single zmesh
+	cp unmigrated zmesh
+	printf "config wlan_profile 'disabled'\n option enabled '0'\n" >>zmesh
+	cp zmesh real
+	check "never migrate explicit profiles" "$(uc zmesh-compile-cfg --migrate-flat-groups)" ""
+	cmp real zmesh
+	cp tri zmesh
+	cat >> zmesh <<'EOF'
+	option guest_enabled '1'
+	option guest_ssid 'Visitor'
+	option iot_enabled '1'
+	option iot_ssid 'IoT'
+EOF
+	for n in 1 2 3 4; do
+		printf "config bss 'bss_%s'\n option ssid 'Extra%s'\n option encryption 'none'\n" "$n" "$n" >> zmesh
+	done
+	compile
+	check "legacy full profile set" "$(show_split)" "corp_main corp_5g guest_net iot_net bss_1 bss_2 bss_3 bss_4|Five|5g 5gh 6g|Visitor|2g 5g|none|0"
+	printf "config ap_group 'default'\n list profiles 'corp_5g'\n" >>zmesh
+	cp zmesh full
+	check "no phantom binding on overflow" "$(uc zmesh-compile-cfg --migrate-flat-groups)" ""
+	cmp full zmesh
+
+	# The upgrade uses the same synthesized profiles as the normal compiler.
+	# Creating the first real profile must not discard any of the others.
+	materialize() {
+		uc zmesh-compile-cfg --materialize-flat >/dev/null
+		cp zmesh once
+		uc zmesh-compile-cfg --materialize-flat >/dev/null
+		cmp once zmesh
+		compile
+		LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+			const cfg = json(require("fs").readfile("desired.json"));
+			assert(cfg.flat === false);
+			const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+			assert(c.get("zmesh", "corp_main") == "wlan_profile");
+		'
+	}
+	# Guest/IoT may be enabled before the user has completed Quick Setup.
+	# A real, disabled corp_main would reserve the name and block that setup.
+	for kind in guest iot; do
+		cat > zmesh <<EOF
+config zmesh 'global'
+	option ssid 'ZMesh'
+	option encryption 'sae-mixed'
+	option passphrase ''
+	option ${kind}_enabled '1'
+	option ${kind}_ssid 'Separate'
+	option ${kind}_key 'separate-key'
+EOF
+		cp zmesh initial
+		uc zmesh-compile-cfg --materialize-flat >/dev/null
+		cmp initial zmesh
+		uc zmesh-compile-cfg --out desired.json
+		KIND="$kind" LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+			const cfg = json(require("fs").readfile("desired.json"));
+			const aux = cfg.profiles[1];
+			assert(cfg.flat && !cfg.profiles[0].enabled && aux.kind == getenv("KIND"));
+			assert(aux.enabled && aux.ssid == "Separate" && aux.passphrase == "separate-key");
+		'
+	done
+	# An intentionally open primary with the stock name is configured.
+	sed "s/encryption 'sae-mixed'/encryption 'none'/" initial > zmesh
+	materialize
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+		const cfg = json(require("fs").readfile("desired.json"));
+		assert(cfg.profiles[0].enabled && cfg.profiles[0].encryption == "none");
+	'
+	cat >> zmesh <<'EOF'
+config wlan_profile 'disabled_staff'
+	option enabled '0'
+	option ssid 'Staff'
+EOF
+	cp zmesh with-disabled
+	uc zmesh-compile-cfg --materialize-flat >/dev/null
+	cmp with-disabled zmesh
+
+	# The simple settings and sync-local-wifi prefer key, even when an
+	# older passphrase option exists. Check the plan on both sides of migration.
+	check_keys() {
+		uc zmesh-compile-cfg --out desired.json
+		PREFERRED="$preferred" LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+			const p = {};
+			for (let row in json(require("fs").readfile("desired.json")).profiles)
+				p[row.id] = row;
+			for (let id in [ "guest_net", "iot_net", "bss_1", "bss_2", "bss_3" ])
+				assert(p[id].encryption == "psk2");
+			assert(p.guest_net.passphrase == (getenv("PREFERRED") || "guest-alias"));
+			assert(p.iot_net.passphrase == (getenv("PREFERRED") || "iot-alias"));
+			assert(p.bss_1.passphrase == "valid-test-key");
+			assert(p.bss_2.passphrase == "bss-preferred");
+			assert(p.bss_3.passphrase == "bss-alias");
+		'
+	}
+	for preferred in '' preferred-key; do
+		cp main-only zmesh
+		cat >> zmesh <<EOF
+	option guest_enabled '1'
+	option guest_ssid 'Guest'
+	option guest_key '$preferred'
+	option guest_passphrase 'guest-alias'
+	option iot_enabled '1'
+	option iot_ssid 'IoT'
+	option iot_key '$preferred'
+	option iot_passphrase 'iot-alias'
+config bss 'bss_1'
+	option ssid 'Extra'
+	option encryption 'psk2'
+	option passphrase ''
+	option key 'valid-test-key'
+config bss 'bss_2'
+	option ssid 'Extra2'
+	option encryption 'psk2'
+	option passphrase 'obsolete-key'
+	option key 'bss-preferred'
+config bss 'bss_3'
+	option ssid 'Extra3'
+	option encryption 'psk2'
+	option passphrase 'bss-alias'
+	option key ''
+EOF
+		check_keys
+		materialize
+		check_keys
+	done
+
+	cp full zmesh
+	materialize
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+		const cfg = json(require("fs").readfile("desired.json"));
+		const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+		assert(length(cfg.profiles) == 8 && c.get("zmesh", "bss_4") == "wlan_profile");
+		assert(c.get("zmesh", "corp_5g", "bands") == "5g 5gh 6g");
+		assert(join(" ", cfg.groups[0].profiles) == "corp_5g");
+	'
+	cp tri zmesh
+	materialize
+	check "created default" "$(show_split)" "corp_main corp_5g corp_5gh|Five|5g|High|5gh 6g|none|0"
+	cp unmigrated zmesh
+	materialize
+	check "expanded legacy default" "$(show_split)" "corp_main corp_5g corp_5gh|Five|5g|High|5gh 6g|none|0"
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+		const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+		assert(join(" ", c.get("zmesh", "low", "profiles")) == "corp_main");
+		assert(join(" ", c.get("zmesh", "upper", "profiles")) == "unavailable corp_5g corp_5gh");
+		assert(c.get("zmesh", "empty", "profiles") == null);
+		assert(c.get("zmesh", "corp_5gh", "passphrase") == null);
+	'
+	cp single zmesh
+	materialize
+	check "deliberate single band" "$(show_split)" "corp_main corp_5g|Five|5g|High|5gh 6g|none|0"
+	cp main-only zmesh
+	materialize
+	check "shared upper bands" "$(show_split)" "corp_main corp_5g|1234567890123456789012345678-5G|5g 5gh 6g"
+	cp main-only zmesh
+	cat >> zmesh <<'EOF'
+	option default_group 'east'
+	option encryption_5g 'none'
+	option passphrase_5g 'legacy-five'
+	option ssid_5gh 'High'
+	option encryption_5gh 'psk2'
+config ap_group 'east'
+	list profiles 'corp_5g'
+EOF
+	materialize
+	check_inherited 'legacy-five'
+	check "custom default" "$(show_split)" "corp_5g corp_5gh|1234567890123456789012345678-5G|5g|High|5gh 6g|psk2|11"
+	cp real zmesh
+	uc zmesh-compile-cfg --materialize-flat >/dev/null
+	cmp real zmesh
+	cp tri zmesh
+	printf "\nconfig ap_group 'corp_5gh'\n list profiles 'corp_5g'\n" >> zmesh
+	cp zmesh conflict
+	if uc zmesh-compile-cfg --materialize-flat >/dev/null 2>&1; then
+		echo 'FAIL occupied section ID'; exit 1
+	fi
+	cmp conflict zmesh
+)
+
+# The split corp_5g profile must not also claim the second 5 GHz radio. Test the
+# real appliers as well as the masks and group bindings in desired.json.
+(
+	mkdir radios
+	cp plan radios/
+	cd radios
+	export ZMESH_UCI_CONFDIR="$PWD"
+	tri_setup() {
+		config wired 0
+		cat > wireless <<'EOF'
+config wifi-device 'radio0'
+	option band '2g'
+config wifi-device 'radio1'
+	option band '5g'
+config wifi-device 'radio2'
+	option band '5g'
+config wifi-device 'radio3'
+	option band '6g'
+EOF
+		ap default_radio0 radio0 User
+		ap default_radio1 radio1 LowUser
+		ap default_radio2 radio2 HighUser
+		ap default_radio3 radio3 SixUser
+	}
+	check_bands() {
+		check "2g" "$(opt default_radio0 ssid)" Main
+		check "first 5g" "$(opt default_radio1 ssid)" Main_5G
+		check "second 5g" "$(opt default_radio2 ssid)" "$1"
+		check "6g" "$(opt default_radio3 ssid)" "$2"
+		check "no duplicate AP" "$(grep -c '^config wifi-iface ' wireless)" 4
+	}
+	for mode in flat ac; do
+		tri_setup
+		printf "\toption ssid_5gh 'High'\n" >> zmesh
+		if [ "$mode" = ac ]; then
+			uc zmesh-compile-cfg --materialize-flat
+		fi
+		compile; sync_wifi; apply
+		check_bands High High
+		apply; sync_wifi
+		check_bands High High
+	done
+	# Disable just the higher-band profile, then bring it back.
+	for enabled in 0 1; do
+		ENABLED="$enabled" LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+			const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+			assert(c.set("zmesh", "corp_5gh", "enabled", getenv("ENABLED")));
+			assert(c.commit("zmesh"));
+		'
+		compile; sync_wifi; apply
+		if [ "$enabled" = 0 ]; then
+			check_bands HighUser SixUser
+		else
+			check_bands High High
+		fi
+	done
+	# An explicit group can also leave the upper-band profile unassigned.
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+		const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+		assert(c.set("zmesh", "default", "profiles", [ "corp_main", "corp_5g" ]));
+		assert(c.commit("zmesh"));
+	'
+	compile; apply; sync_wifi
+	check_bands HighUser SixUser
+	# Without a dedicated high profile, the compiler covers all upper bands.
+	tri_setup
+	uc zmesh-compile-cfg --materialize-flat
+	compile; sync_wifi; apply
+	check_bands Main_5G Main_5G
+	# A tagged legacy BSS selecting 5 GHz has always used both radios.
+	check_tagged() {
+		compile; sync_wifi; apply
+		WANT="$1" LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+			const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+			const devices = [];
+			c.foreach("wireless", "wifi-iface", (s) => {
+				if (s.ssid != "Equipment")
+					return;
+				assert(s.network == "zmesh_vlan_20" && s.key == "equipment-pw");
+				assert(s.isolate == "1");
+				push(devices, s.device);
+			});
+			assert(join(" ", sort(devices)) == getenv("WANT"));
+		'
+	}
+	for band in 5g both 2g; do
+		tri_setup
+		printf "\nconfig bss 'equipment'\n\toption ssid 'Equipment'\n\toption encryption 'psk2'\n\toption key 'equipment-pw'\n\toption band '%s'\n\toption vlan_id '20'\n\toption isolate '1'\n" "$band" >>zmesh
+		case "$band" in
+			5g) want="radio1 radio2" ;;
+			both) want="radio0 radio1 radio2" ;;
+			2g) want="radio0" ;;
+		esac
+		check_tagged "$want"
+		# The AC path must keep its active credential when both aliases exist.
+		sed -i "s/option key 'equipment-pw'/option key 'legacy-pw'/" zmesh
+		printf "\toption passphrase 'equipment-pw'\n" >>zmesh
+		check_tagged "$want"
+		uc zmesh-compile-cfg --materialize-flat
+		check_tagged "$want"
+	done
+	# Preserve separate, manually defined AC networks that also use 5g.
+	tri_setup
+	cat >>zmesh <<'EOF'
+config wlan_profile 'office'
+	option ssid 'Office'
+	option encryption 'psk2'
+	option passphrase 'office-test-5g'
+	option bands '5g'
+EOF
+	compile; apply; sync_wifi
+	count Office 2
+	check "office low" "$(opt default_radio1 ssid)" Office
+	check "office high" "$(opt default_radio2 ssid)" Office
+	# Sharing the reserved name alone must not narrow a different profile.
+	for kind in primary extra; do
+		tri_setup
+		vid=0
+		[ "$kind" != primary ] || vid=20
+		cat >>zmesh <<EOF
+config wlan_profile 'corp_5g'
+	option kind '$kind'
+	option vlan_id '$vid'
+	option ssid 'Custom'
+	option passphrase 'custom-test-5g'
+	option encryption 'psk2'
+	option bands '5g'
+EOF
+		compile; apply; sync_wifi
+		count Custom 2
+	done
+)
+
 # A borrowed AP's FT key-holder lists and ACL belong to the user on release.
 # Start directly in AC mode, without an earlier simple sync saving the lists.
 (

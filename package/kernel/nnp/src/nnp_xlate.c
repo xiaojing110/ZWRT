@@ -541,7 +541,7 @@ xl_prepare_nh_pon(const struct nnp_driver *drv,
 	nh->pon_uplink = 1U;
 	if (nh->dst_port6 == 0U)
 		nh->dst_port6 = drv->pon_hw_port;
-	if (nh->pon_gem_id == 0U) {
+	if (nh->pon_gem_id == 0U && !nh->pon_llid0) {
 		rc = nnp_pon_lookup_gem_by_vlan(drv, vid12, &gem, &qid9);
 		if (rc != 0)
 			return rc;

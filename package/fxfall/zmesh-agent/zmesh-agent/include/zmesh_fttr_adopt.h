@@ -117,6 +117,13 @@ void zmesh_fttr_adopt_tick(struct zmesh_fttr_adopt_ctx *fc,
 			   uint64_t now_ms,
 			   bool *need_reopen_l2);
 
+/*
+ * Periodic L0 controller/FTTR-master yield check when FTTR auto-adoption
+ * (`--fttr-adopt` / `fc->enabled`) is disabled. Transitions between
+ * ZMESH_FTTR_ST_YIELDED and ZMESH_FTTR_ST_IDLE without probing `pon`.
+ */
+bool zmesh_fttr_yield_tick(struct zmesh_fttr_adopt_ctx *fc, uint64_t now_ms);
+
 const char *zmesh_fttr_state_name(zmesh_fttr_state_t st);
 void zmesh_fttr_sanitize_token(char *s);
 bool zmesh_fttr_cascade_enabled(const struct zmesh_fttr_adopt_ctx *fc);

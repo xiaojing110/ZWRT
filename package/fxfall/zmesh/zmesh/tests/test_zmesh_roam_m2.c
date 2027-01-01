@@ -215,6 +215,7 @@ static void *mock_hapd_thread(void *arg)
 					"tx_rate_info=8660\n"
 					"rx_rate_info=7200\n"
 					"connected_time=120\n"
+					"AKMSuiteSelector=00-0f-ac-9\n"
 					"ext_capab=00000800\n"
 					"rrm_caps=7300000000\n";
 				(void)send(tw->cmd_srv, s1, strlen(s1), 0);
@@ -373,7 +374,7 @@ static void test_m2_r3_r4_special_ssid_gc_frag_and_twin_hapd(void)
 	assert(strcmp(st->local_hapd.clients[0].phy_mode, "11be") == 0);
 	assert(st->local_hapd.client_count == 1U && st->local_hapd.radios[0].sta_count == 1U);
 	assert(st->local_hapd.clients[0].mac[5] == 0x01U);
-	assert(st->local_hapd.clients[0].btm_capable && st->local_hapd.clients[0].rrm_capable);
+	assert(st->local_hapd.clients[0].btm_capable && st->local_hapd.clients[0].rrm_capable && st->local_hapd.clients[0].ft_capable);
 
 	/* Add online remote node with same special SSID -> force reconcile pushes SET_NEIGHBOR */
 	memset(&nb, 0, sizeof(nb));
@@ -593,6 +594,184 @@ static void test_m2_r3_r4_special_ssid_gc_frag_and_twin_hapd(void)
 	zmeshd_state_free(st);
 }
 
+
+struct roam_fix_mock_ctx {
+	int      cmd_srv;
+	volatile int stop;
+	bool     reject_tx0;
+	unsigned deauth_tx0_cnt;
+	unsigned deauth_plain_cnt;
+	unsigned show_nr_cnt;
+	unsigned rm_stale_cnt;
+	unsigned rm_keep_cnt;
+	unsigned rm_self_cnt;
+	char     show_nr_reply[256];
+};
+
+static void *roam_fix_mock_thread(void *arg)
+{
+	struct roam_fix_mock_ctx *mc = (struct roam_fix_mock_ctx *)arg;
+	char buf[512];
+
+	while (!mc->stop) {
+		struct pollfd pfd = { .fd = mc->cmd_srv, .events = POLLIN };
+		if (poll(&pfd, 1, 50) <= 0)
+			continue;
+		if ((pfd.revents & POLLIN) != 0) {
+			ssize_t n = recv(mc->cmd_srv, buf, sizeof(buf) - 1U, 0);
+			if (n <= 0)
+				break;
+			buf[n] = '\0';
+			if (strcmp(buf, "SHOW_NEIGHBOR") == 0) {
+				mc->show_nr_cnt++;
+				(void)send(mc->cmd_srv, mc->show_nr_reply, strlen(mc->show_nr_reply), 0);
+			} else if (strncmp(buf, "REMOVE_NEIGHBOR ", 16U) == 0) {
+				if (strstr(buf, "a4:a9:30:9f:01:53"))
+					mc->rm_stale_cnt++;
+				else if (strstr(buf, "a4:a9:30:9f:01:54"))
+					mc->rm_keep_cnt++;
+				else if (strstr(buf, "dc:d8:7b:55:e6:aa"))
+					mc->rm_self_cnt++;
+				(void)send(mc->cmd_srv, "OK\n", 3U, 0);
+			} else if (strstr(buf, "DEAUTHENTICATE ") == buf) {
+				if (strstr(buf, "tx=0")) {
+					mc->deauth_tx0_cnt++;
+					if (mc->reject_tx0) {
+						(void)send(mc->cmd_srv, "FAIL\n", 5U, 0);
+						continue;
+					}
+				} else {
+					mc->deauth_plain_cnt++;
+				}
+				(void)send(mc->cmd_srv, "OK\n", 3U, 0);
+			} else {
+				(void)send(mc->cmd_srv, "OK\n", 3U, 0);
+			}
+		}
+	}
+	return NULL;
+}
+
+static void test_roam_live_fixes_regression(void)
+{
+	struct zmeshd_state *st = zmeshd_state_alloc();
+	static const uint8_t local_al[6]  = { 0xDC, 0xD8, 0x7B, 0x55, 0xE6, 0xA6 };
+	static const uint8_t local_bss[6] = { 0xDC, 0xD8, 0x7B, 0x55, 0xE6, 0xAA };
+	static const uint8_t rem_al[6]    = { 0xA4, 0xA9, 0x30, 0x9F, 0x01, 0x52 };
+	static const uint8_t rem_bss[6]   = { 0xA4, 0xA9, 0x30, 0x9F, 0x01, 0x54 };
+	static const uint8_t stale_bss[6] = { 0xA4, 0xA9, 0x30, 0x9F, 0x01, 0x53 };
+	static const uint8_t sta_mac[6]   = { 0x46, 0x53, 0x1F, 0x64, 0x65, 0x33 };
+	struct zmesh_client_ir stale_cli;
+	struct zmesh_nr_entry_ir nr;
+	struct roam_fix_mock_ctx mc;
+	int cpair[2], epair[2];
+	pthread_t th;
+	uint64_t now_ms;
+	bool found_btm_accept = false;
+	size_t i;
+
+	assert(st != NULL);
+	zmeshd_roam_init(&st->roam);
+	memcpy(st->net.local_mac, local_al, 6U);
+	st->role = ZMESH_ROLE_CONTROLLER;
+	st->roam_cfg.roam_rssi_2g = -74;
+	st->roam_cfg.roam_rssi_5g = -75;
+
+	/* Register remote online node */
+	st->node_count = 1U;
+	memcpy(st->nodes[0].al_mac, rem_al, 6U);
+	st->nodes[0].online = true;
+	(void)snprintf(st->nodes[0].proto_id, sizeof(st->nodes[0].proto_id), "zmesh_ext");
+	st->nodes[0].radio_count = 1U;
+	st->nodes[0].radios[0].present = true;
+	st->nodes[0].radios[0].band = 1U;
+	st->nodes[0].radios[0].bssid_verified = true;
+	memcpy(st->nodes[0].radios[0].bssid, rem_bss, 6U);
+	memcpy(st->nodes[0].radios[0].ruid, rem_bss, 6U);
+
+	/* Inject mock hostapd socketpair for local ath2 */
+	assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, cpair) == 0);
+	assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, epair) == 0);
+	memset(&mc, 0, sizeof(mc));
+	mc.cmd_srv = cpair[1];
+	(void)snprintf(mc.show_nr_reply, sizeof(mc.show_nr_reply),
+		       "a4:a9:30:9f:01:53 ssid=41 nr=11\n"
+		       "a4:a9:30:9f:01:54 ssid=41 nr=22\n"
+		       "dc:d8:7b:55:e6:aa ssid=41 nr=33\n");
+	assert(pthread_create(&th, NULL, roam_fix_mock_thread, &mc) == 0);
+
+	assert(zmeshd_local_hapd_inject_twin_vap(&st->local_hapd, "ath2", cpair[0], epair[0], NULL, NULL) == 0);
+	st->local_hapd.vaps[0].is_twin = false; /* Exercise real SHOW_NEIGHBOR boot-prune path */
+	st->local_hapd.radios[0].present = true;
+	st->local_hapd.radios[0].band = 1U;
+	st->local_hapd.radios[0].bssid_verified = true;
+	memcpy(st->local_hapd.radios[0].bssid, local_bss, 6U);
+
+	/* 1. SHOW_NEIGHBOR boot-prune removes stale 01:53, keeps 01:54 and self e6:aa */
+	memset(&nr, 0, sizeof(nr));
+	memcpy(nr.bssid, rem_bss, 6U);
+	(void)snprintf(nr.ssid, sizeof(nr.ssid), "Alder Lake");
+	(void)snprintf(nr.nr_hex26, sizeof(nr.nr_hex26), "a4a9309f01548e5c00007ca10e");
+	assert(zmeshd_local_hapd_sync_neighbors(&st->local_hapd, 0U, &nr, 1U) == ZMESH_OK);
+	assert(mc.show_nr_cnt == 1U);
+	assert(mc.rm_stale_cnt == 1U);
+	assert(mc.rm_keep_cnt == 0U);
+	assert(mc.rm_self_cnt == 0U);
+	/* Second sync does not re-run SHOW_NEIGHBOR */
+	assert(zmeshd_local_hapd_sync_neighbors(&st->local_hapd, 0U, &nr, 1U) == ZMESH_OK);
+	assert(mc.show_nr_cnt == 1U);
+	(void)stale_bss;
+
+	/* 2. Fresh local AP-STA-CONNECTED sets band + roam owner + recent_assocs immediately */
+	on_local_hapd_sta_ev(sta_mac, local_bss, "ath2", true, st);
+	assert(st->local_hapd.client_count == 1U);
+	assert(strcmp(st->local_hapd.clients[0].band, "5G") == 0);
+	assert(zmeshd_roam_find_sta(&st->roam, sta_mac) != NULL);
+	assert(memcmp(zmeshd_roam_find_sta(&st->roam, sta_mac)->owner_al, local_al, 6U) == 0);
+
+	/* 3. Stale remote 1905_METRICS report right after local connect must NOT preempt/kick local STA */
+	memset(&stale_cli, 0, sizeof(stale_cli));
+	memcpy(stale_cli.mac, sta_mac, 6U);
+	memcpy(stale_cli.bssid, rem_bss, 6U);
+	(void)snprintf(stale_cli.conn_type, sizeof(stale_cli.conn_type), "wifi");
+	(void)snprintf(stale_cli.band, sizeof(stale_cli.band), "5G");
+	stale_cli.signal_dbm = -75;
+	stale_cli.source_bit = ZMESH_CLI_SRC_1905_METRICS;
+	zmeshd_report_client(st, rem_al, &stale_cli, 0U);
+	assert(st->local_hapd.client_count == 1U);
+	assert(st->node_client_cnt[0] == 0U);
+	assert(mc.deauth_tx0_cnt == 0U && mc.deauth_plain_cnt == 0U);
+
+	/* 4. dp_on_port_roam within 2s of local AP-STA-CONNECTED must NOT deauth ath2 */
+	dp_on_port_roam(sta_mac, 10U, "ath2", 11U, "eth4.20", st);
+	assert(mc.deauth_tx0_cnt == 0U && mc.deauth_plain_cnt == 0U);
+
+	/* 5. After clearing recent_assoc (aged > 2s), del_client sends plain DEAUTHENTICATE reason=3 */
+	now_ms = zmesh_mono_ms();
+	st->local_hapd.recent_assocs[0].assoc_ms = now_ms - 6000ULL;
+	assert(zmeshd_local_hapd_del_client(&st->local_hapd, "ath2", local_bss, sta_mac) == ZMESH_OK);
+	assert(mc.deauth_tx0_cnt == 0U);
+	assert(mc.deauth_plain_cnt == 1U);
+
+	/* 6. btm_accept trace records target_al instead of src owner_al */
+	zmeshd_roam_mark_btm_sent(&st->roam, sta_mac, rem_al, rem_bss, local_al, local_bss, false, now_ms);
+	zmeshd_roam_on_btm_report(&st->roam, sta_mac, 0U, local_bss, now_ms + 10ULL);
+	for (i = 0U; i < st->roam.trace_count; ++i) {
+		if (strcmp(st->roam.recent_events[i].action, "btm_accept") == 0) {
+			assert(memcmp(st->roam.recent_events[i].dst_al, local_al, 6U) == 0);
+			found_btm_accept = true;
+		}
+	}
+	assert(found_btm_accept);
+
+	mc.stop = 1;
+	pthread_join(th, NULL);
+	close(cpair[1]);
+	close(epair[1]);
+	zmeshd_local_hapd_close(&st->local_hapd);
+	zmeshd_state_free(st);
+}
+
 int main(void)
 {
 	(void)on_signal;
@@ -604,6 +783,7 @@ int main(void)
 	test_m2_r1_nr_encoding_and_opclass();
 	test_m2_r2_dirty_mac_and_split_ssid_counterproof();
 	test_m2_r3_r4_special_ssid_gc_frag_and_twin_hapd();
+	test_roam_live_fixes_regression();
 	printf("test_zmesh_roam_m2: ALL M2-R1..R4 POSITIVE & COUNTER-PROOF CHECKS PASSED\n");
 	return 0;
 }

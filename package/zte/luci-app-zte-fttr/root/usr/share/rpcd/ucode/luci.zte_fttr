@@ -393,13 +393,17 @@ function parse_fttr_fdb(text) {
 		return null;
 	const out = [];
 	for (let line in split(text, '\n')) {
-		const m = match(trim(line), /^([0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5})[ \t]+vid=([0-9]+)[ \t]+gem=0x([0-9a-fA-F]{1,4})[ \t]+onu=([0-9]+)([ \t]+age=([0-9]+))?([ \t]|$)/);
+		/* NNP prints a slot prefix and milliseconds. Older entries use
+		 * a bare MAC and age in seconds. Never treat a bad slot as new.
+		 */
+		const slot = match(trim(line), /^slot\[[ \t]*[0-9]+\][ \t]+mac=(.*)[ \t]+age_ms=([0-9]+)$/);
+		const m = match(slot ? slot[1] : trim(line), /^([0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5})[ \t]+vid=([0-9]+)[ \t]+gem=0x([0-9a-fA-F]{1,4})[ \t]+onu=([0-9]+)([ \t]+age=([0-9]+))?([ \t]|$)/);
 		if (!m)
 			continue;
-		const age = (m[7] != null) ? +m[7] : 0;
+		const age = slot ? (+slot[2] / 1000.0) : ((m[7] != null) ? +m[7] : 0);
 		if (age > FDB_MAX_AGE)
 			continue;
-		push(out, { mac: lc(m[1]), vid: +m[3], gem: hex(m[4]), onu: +m[5], age: age });
+		push(out, { mac: lc(m[1]), vid: +m[3], gem: hex(m[4]), onu: +m[5], age: int(age) });
 	}
 	return out;
 }

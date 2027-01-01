@@ -8,6 +8,7 @@
 
 #include "zmeshd_local_hapd.h"
 #include "zmesh_btm.h"
+#include "zmesh_common.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -16,6 +17,7 @@
 #include <grp.h>
 #include <limits.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,7 +25,10 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#include <sys/wait.h>
+#include <signal.h>
 
 #if defined(__GNUC__) || defined(__clang__)
 #define ZMESH_NOINLINE __attribute__((noinline))
@@ -82,6 +87,7 @@ static void close_vap_slot(struct zmeshd_hapd_vap *v)
 	v->attached = false;
 	v->is_twin = false;
 	v->pushed_count = 0U;
+	v->nr_boot_pruned = false;
 	v->last_nr_hash = 0U;
 }
 
@@ -297,12 +303,12 @@ static ssize_t hapd_cmd_request(struct zmeshd_local_hapd *lh,
 }
 
 ZMESH_NOINLINE
-static void scan_ctrl_dir(struct zmeshd_local_hapd *lh)
+static void scan_vap_sockets(struct zmeshd_local_hapd *lh, const char *dir_path)
 {
 	DIR *d;
 	struct dirent *de;
 
-	d = opendir(lh->ctrl_dir);
+	d = opendir(dir_path);
 	if (!d)
 		return;
 
@@ -316,7 +322,7 @@ static void scan_ctrl_dir(struct zmeshd_local_hapd *lh)
 		if (!is_valid_hapd_ap_name(de->d_name))
 			continue;
 		(void)snprintf(dst_path, sizeof(dst_path), "%.95s/%.32s",
-			       lh->ctrl_dir, de->d_name);
+			       dir_path, de->d_name);
 		if (stat(dst_path, &st_buf) != 0 || !S_ISSOCK(st_buf.st_mode))
 			continue;
 
@@ -346,10 +352,75 @@ static void scan_ctrl_dir(struct zmeshd_local_hapd *lh)
 						 sizeof(v->ev_sock_path));
 		v->active = true;
 		(void)snprintf(v->ifname, sizeof(v->ifname), "%.15s", de->d_name);
+		{
+			const char *base = strrchr(dir_path, '/');
+
+			base = base ? base + 1 : dir_path;
+			if (strncmp(base, "hostapd-", 8U) == 0 && base[8] != '\0') {
+				(void)snprintf(v->parent_dev, sizeof(v->parent_dev), "%.31s", base + 8U);
+			} else {
+				char sysp[96];
+				FILE *pf;
+
+				(void)snprintf(sysp, sizeof(sysp), "/sys/class/net/%.15s/parent", v->ifname);
+				pf = fopen(sysp, "r");
+				if (pf) {
+					if (fgets(v->parent_dev, (int)sizeof(v->parent_dev), pf)) {
+						size_t pl = strlen(v->parent_dev);
+
+						while (pl > 0U && (v->parent_dev[pl - 1U] == '\n' ||
+								   v->parent_dev[pl - 1U] == '\r'))
+							v->parent_dev[--pl] = '\0';
+					}
+					(void)fclose(pf);
+				}
+			}
+		}
 		if (free_slot + 1U > lh->radio_count)
 			lh->radio_count = (uint8_t)(free_slot + 1U);
 	}
 	(void)closedir(d);
+}
+
+/* QSDK wpad exposes one hostapd control directory per radio. */
+static void scan_radio_ctrl_dirs(struct zmeshd_local_hapd *lh, const char *run_dir)
+{
+	DIR *dir = opendir(run_dir);
+	struct dirent *de;
+
+	if (!dir)
+		return;
+	while ((de = readdir(dir)) != NULL) {
+		char path[160];
+		int len;
+
+		if (strncmp(de->d_name, "hostapd-", 8U) != 0)
+			continue;
+		len = snprintf(path, sizeof(path), "%s/%s", run_dir, de->d_name);
+		if (len > 0 && (size_t)len < sizeof(path))
+			scan_vap_sockets(lh, path);
+	}
+	(void)closedir(dir);
+}
+
+ZMESH_NOINLINE
+static void scan_ctrl_dir(struct zmeshd_local_hapd *lh)
+{
+	const char *suffix = strrchr(lh->ctrl_dir, '/');
+	char run_dir[sizeof(lh->ctrl_dir)];
+
+	scan_vap_sockets(lh, lh->ctrl_dir);
+	if (!suffix || strcmp(suffix, "/hostapd") != 0 || suffix == lh->ctrl_dir)
+		return;
+	(void)snprintf(run_dir, sizeof(run_dir), "%.*s",
+		       (int)(suffix - lh->ctrl_dir), lh->ctrl_dir);
+	scan_radio_ctrl_dirs(lh, run_dir);
+	{
+		char wpad_dir[sizeof(lh->ctrl_dir) + 8U];
+
+		(void)snprintf(wpad_dir, sizeof(wpad_dir), "%s/wpad", run_dir);
+		scan_radio_ctrl_dirs(lh, wpad_dir);
+	}
 }
 
 static void unescape_hapd_ssid(const char *src, char *dst, size_t dst_cap)
@@ -531,16 +602,45 @@ static void poll_one_vap_status(struct zmeshd_local_hapd *lh, size_t slot)
 		       (unsigned)r->bw_mhz);
 }
 
-static bool parse_ext_capab_btm(const char *hex)
+static bool parse_akm_is_ft(const char *val)
+{
+	unsigned long sel;
+	char *endp = NULL;
+
+	if (!val)
+		return false;
+	while (*val == ' ' || *val == '\t')
+		val++;
+	if (strncasecmp(val, "00-0f-ac-", 9U) != 0)
+		return false;
+	val += 9U;
+	if (!isdigit((unsigned char)*val))
+		return false;
+	sel = strtoul(val, &endp, 10);
+	if (!endp || (*endp != '\0' && *endp != '\r' && *endp != '\n' &&
+		      *endp != ' ' && *endp != '\t'))
+		return false;
+	return (sel == 3UL || sel == 4UL || sel == 9UL || sel == 13UL ||
+		sel == 19UL || sel == 22UL || sel == 23UL);
+}
+
+bool zmeshd_local_hapd_parse_ext_capab_btm(const char *hex, bool *known_out)
 {
 	/* IEEE 802.11 Extended Capabilities octet 3 (0-indexed byte 2) bit 3 (0x08) = BSS Transition */
 	char b2[3];
 	unsigned val;
+	size_t i;
 
+	if (known_out)
+		*known_out = false;
 	if (!hex || strlen(hex) < 6U)
 		return false;
-	if (!isxdigit((unsigned char)hex[4]) || !isxdigit((unsigned char)hex[5]))
-		return false;
+	for (i = 0U; i < 6U; ++i) {
+		if (!isxdigit((unsigned char)hex[i]))
+			return false;
+	}
+	if (known_out)
+		*known_out = true;
 	b2[0] = hex[4];
 	b2[1] = hex[5];
 	b2[2] = '\0';
@@ -597,12 +697,261 @@ static bool parse_one_sta_block(const struct zmesh_radio_ir *r,
 				       strstr(line, "[VHT]") ? "11ac" :
 				       strstr(line, "[HT]") ? "11n" : "");
 		} else if (strncmp(line, "ext_capab=", 10U) == 0) {
-			cli_out->btm_capable = parse_ext_capab_btm(line + 10U);
+			cli_out->btm_capable = zmeshd_local_hapd_parse_ext_capab_btm(line + 10U, &cli_out->btm_cap_known);
 		} else if (strncmp(line, "rrm_caps=", 9U) == 0) {
 			cli_out->rrm_capable = true;
+		} else if (strncmp(line, "AKMSuiteSelector=", 17U) == 0) {
+			cli_out->ft_capable = parse_akm_is_ft(line + 17U);
 		}
 	}
 	return true;
+}
+
+static uint16_t parse_wlanconfig_rate_mbps(const char *tok)
+{
+	uint64_t int_part = 0ULL, frac_part = 0ULL, frac_scale = 1ULL;
+	bool seen_dot = false, seen_digit = false;
+	const char *p = tok;
+	uint64_t mbps = 0ULL;
+
+	if (!p || !*p)
+		return 0U;
+	while (*p != '\0') {
+		if (isdigit((unsigned char)*p)) {
+			unsigned d = (unsigned)(*p - '0');
+			seen_digit = true;
+			if (!seen_dot) {
+				if (int_part < 1000000ULL)
+					int_part = int_part * 10ULL + d;
+			} else if (frac_scale < 1000ULL) {
+				frac_part = frac_part * 10ULL + d;
+				frac_scale *= 10ULL;
+			}
+		} else if (*p == '.' && !seen_dot) {
+			seen_dot = true;
+		} else {
+			break;
+		}
+		p++;
+	}
+	if (!seen_digit)
+		return 0U;
+	if (*p == 'G' || *p == 'g') {
+		mbps = int_part * 1000ULL + (frac_part * 1000ULL + frac_scale / 2ULL) / frac_scale;
+	} else if (*p == 'K' || *p == 'k') {
+		mbps = (int_part + 500ULL) / 1000ULL;
+	} else if (*p == 'M' || *p == 'm' || *p == '\0') {
+		mbps = int_part + (frac_part + frac_scale / 2ULL) / frac_scale;
+	} else {
+		return 0U;
+	}
+	if (mbps > 65535ULL)
+		mbps = 65535ULL;
+	return (uint16_t)mbps;
+}
+
+ZMESH_NOINLINE
+void zmeshd_local_hapd_overlay_wlanconfig(const char *text,
+					  struct zmesh_client_ir *clients,
+					  size_t count)
+{
+	const char *p = text;
+	int last_matched_idx = -1;
+
+	if (!text || !clients || count == 0U)
+		return;
+
+	while (*p != '\0') {
+		const char *eol = strchr(p, '\n');
+		size_t llen = eol ? (size_t)(eol - p) : strlen(p);
+		char line[256];
+		char *toks[8];
+		size_t ntok = 0U;
+		char *cur;
+		uint8_t mac[6];
+
+		if (llen >= sizeof(line))
+			llen = sizeof(line) - 1U;
+		memcpy(line, p, llen);
+		line[llen] = '\0';
+
+		cur = line;
+		while (*cur != '\0' && ntok < 8U) {
+			while (*cur == ' ' || *cur == '\t')
+				cur++;
+			if (*cur == '\0')
+				break;
+			toks[ntok++] = cur;
+			while (*cur != '\0' && *cur != ' ' && *cur != '\t')
+				cur++;
+			if (*cur != '\0')
+				*cur++ = '\0';
+		}
+
+		if (ntok >= 6U && zmesh_parse_mac(toks[0], mac) && !zmesh_mac_is_zero(mac)) {
+			size_t i;
+			last_matched_idx = -1;
+			for (i = 0U; i < count; ++i) {
+				uint16_t tx, rx;
+				if (memcmp(clients[i].mac, mac, 6U) != 0)
+					continue;
+				last_matched_idx = (int)i;
+				if (toks[5][0] == '-') {
+					int sig = atoi(toks[5]);
+					if (sig < 0 && sig >= -120)
+						clients[i].signal_dbm = (int8_t)sig;
+				} else if (isdigit((unsigned char)toks[5][0])) {
+					int snr = atoi(toks[5]);
+					if (snr > 0 && snr <= 95)
+						clients[i].signal_dbm = (int8_t)(snr - 95);
+				}
+				tx = parse_wlanconfig_rate_mbps(toks[3]);
+				rx = parse_wlanconfig_rate_mbps(toks[4]);
+				if (tx > 0U)
+					clients[i].tx_mbps = tx;
+				if (rx > 0U)
+					clients[i].rx_mbps = rx;
+				break;
+			}
+		} else if (last_matched_idx >= 0) {
+			size_t ti;
+			for (ti = 0U; ti < ntok; ++ti) {
+				if (strcmp(toks[ti], "BRP") == 0 ||
+				    strcmp(toks[ti], "BRA") == 0 ||
+				    strcmp(toks[ti], "BRT") == 0) {
+					clients[last_matched_idx].rrm_capable = true;
+					break;
+				}
+			}
+		}
+
+		if (!eol)
+			break;
+		p = eol + 1;
+	}
+}
+
+static void close_wlanconfig_fds(void)
+{
+	int fd;
+
+	for (fd = 3; fd < 64; ++fd)
+		(void)close(fd);
+}
+
+static ZMESH_NOINLINE void overlay_qsdk_wlanconfig_stas(struct zmeshd_local_hapd *lh,
+							const char *ifname,
+							size_t start_idx,
+							size_t count)
+{
+	static char qca_wl_buf[8192];
+	size_t used = 0U;
+	int pfd[2];
+	pid_t pid;
+	int fl, st = 0;
+	uint64_t deadline;
+
+	if (!ifname || !ifname[0] || count == 0U ||
+	    access("/usr/sbin/wlanconfig", X_OK) != 0)
+		return;
+
+	if (pipe(pfd) != 0)
+		return;
+
+	pid = fork();
+	if (pid < 0) {
+		(void)close(pfd[0]);
+		(void)close(pfd[1]);
+		return;
+	}
+	if (pid == 0) {
+		char *argv[5];
+		int devnull = open("/dev/null", O_RDWR);
+
+		(void)close(pfd[0]);
+		if (devnull >= 0) {
+			(void)dup2(devnull, STDIN_FILENO);
+			(void)dup2(devnull, STDERR_FILENO);
+			if (devnull > STDERR_FILENO)
+				(void)close(devnull);
+		}
+		(void)dup2(pfd[1], STDOUT_FILENO);
+		if (pfd[1] > STDOUT_FILENO)
+			(void)close(pfd[1]);
+
+		argv[0] = "wlanconfig";
+		argv[1] = (char *)ifname;
+		argv[2] = "list";
+		argv[3] = "sta";
+		argv[4] = NULL;
+		close_wlanconfig_fds();
+		(void)execv("/usr/sbin/wlanconfig", argv);
+		_exit(127);
+	}
+
+	(void)close(pfd[1]);
+	fl = fcntl(pfd[0], F_GETFL, 0);
+	if (fl >= 0)
+		(void)fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
+
+	qca_wl_buf[0] = '\0';
+	/* Bound by a monotonic deadline, not by a read/poll iteration count:
+	 * SIGCHLD (SA_RESTART unset in zmeshd_main.c) can interrupt poll() and
+	 * must not consume the budget meant for real output chunks. */
+	deadline = zmesh_mono_ms() + 800ULL;
+	for (;;) {
+		struct pollfd pf;
+		ssize_t nr;
+		int pr, wait_ms;
+		uint64_t now, left;
+
+		if (used + 1U >= sizeof(qca_wl_buf))
+			break;
+		now = zmesh_mono_ms();
+		if (now >= deadline)
+			break;
+		left = deadline - now;
+		wait_ms = (left < 50ULL) ? (int)left : 50;
+
+		pf.fd = pfd[0];
+		pf.events = POLLIN;
+		pf.revents = 0;
+		pr = poll(&pf, 1U, wait_ms);
+		if (pr < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (pr == 0)
+			continue;
+		nr = read(pfd[0], qca_wl_buf + used, sizeof(qca_wl_buf) - 1U - used);
+		if (nr > 0) {
+			used += (size_t)nr;
+		} else if (nr == 0) {
+			break;
+		} else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+			break;
+		}
+	}
+	qca_wl_buf[used] = '\0';
+	(void)close(pfd[0]);
+
+	{
+		int wr;
+
+		do {
+			wr = waitpid(pid, &st, WNOHANG);
+		} while (wr < 0 && errno == EINTR);
+		if (wr == 0) {
+			(void)kill(pid, SIGKILL);
+			while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+				;
+		}
+	}
+
+	if (used > 0U)
+		zmeshd_local_hapd_overlay_wlanconfig(qca_wl_buf,
+						     &lh->clients[start_idx], count);
 }
 
 ZMESH_NOINLINE
@@ -613,6 +962,7 @@ static void poll_one_vap_stas(struct zmeshd_local_hapd *lh, size_t slot)
 	char cur_mac[18] = "";
 	unsigned guard = 0U;
 	uint16_t vap_stas = 0U;
+	size_t start_idx = lh->client_count;
 
 	if (!v->active || !r->present || r->disabled)
 		return;
@@ -638,6 +988,9 @@ static void poll_one_vap_stas(struct zmeshd_local_hapd *lh, size_t slot)
 		if (lh->client_count < ZMESHD_LOCAL_MAX_STAS)
 			lh->clients[lh->client_count++] = cli;
 	}
+	if (!v->is_twin && lh->client_count > start_idx)
+		overlay_qsdk_wlanconfig_stas(lh, v->ifname, start_idx,
+					     lh->client_count - start_idx);
 	r->sta_count = vap_stas;
 }
 
@@ -857,6 +1210,46 @@ zmesh_err_t zmeshd_local_hapd_sync_neighbors(struct zmeshd_local_hapd *lh,
 	if (!v->active || v->cmd_fd < 0)
 		return ZMESH_ERR_IO;
 
+	/* 0. On first sync after (re)start, prune pre-existing stale hostapd neighbors */
+	if (!v->nr_boot_pruned && !v->is_twin) {
+		if (hapd_cmd_request(lh, v, "SHOW_NEIGHBOR",
+				     lh->rx_buf, sizeof(lh->rx_buf)) > 0 &&
+		    strncmp(lh->rx_buf, "FAIL", 4U) != 0) {
+			const char *line = lh->sta_buf;
+			size_t slen = strnlen(lh->rx_buf, sizeof(lh->sta_buf) - 1U);
+
+			memcpy(lh->sta_buf, lh->rx_buf, slen);
+			lh->sta_buf[slen] = '\0';
+			while (*line != '\0') {
+				const char *eol = strchr(line, '\n');
+				uint8_t nbss[6];
+
+				if (parse_mac_prefix(line, nbss)) {
+					bool keep = (!zmesh_mac_is_zero(lh->radios[radio_idx].bssid) &&
+						     memcmp(nbss, lh->radios[radio_idx].bssid, 6U) == 0);
+					for (j = 0U; !keep && entries && j < count && j < ZMESH_MAX_NR_ENTRIES; ++j) {
+						if (memcmp(nbss, entries[j].bssid, 6U) == 0)
+							keep = true;
+					}
+					if (!keep) {
+						zmesh_format_mac(nbss, bmac);
+						(void)snprintf(lh->cmd_buf, sizeof(lh->cmd_buf),
+							       "REMOVE_NEIGHBOR %s", bmac);
+						(void)hapd_cmd_request(lh, v, lh->cmd_buf,
+								       lh->rx_buf, sizeof(lh->rx_buf));
+						lh->nr_remove_calls++;
+						if (!v->active)
+							return ZMESH_ERR_IO;
+					}
+				}
+				if (!eol)
+					break;
+				line = eol + 1;
+			}
+		}
+		v->nr_boot_pruned = true;
+	}
+
 	/* 1. Differential REMOVE_NEIGHBOR for stale / offline BSSIDs (M2-R3) */
 	for (i = 0U; i < v->pushed_count; ++i) {
 		bool still_present = false;
@@ -984,6 +1377,129 @@ zmesh_err_t zmeshd_local_hapd_send_btm(struct zmeshd_local_hapd *lh,
 	return ZMESH_OK;
 }
 
+void zmeshd_local_hapd_note_assoc(struct zmeshd_local_hapd *lh,
+				  const uint8_t sta_mac[6],
+				  const uint8_t bssid[6],
+				  const char *ifname,
+				  uint64_t now_ms)
+{
+	size_t i, slot = ZMESHD_LOCAL_RECENT_ASSOCS, oldest = 0U;
+
+	if (!lh || !sta_mac || zmesh_mac_is_zero(sta_mac))
+		return;
+	for (i = 0U; i < ZMESHD_LOCAL_RECENT_ASSOCS; ++i) {
+		if (lh->recent_assocs[i].used &&
+		    memcmp(lh->recent_assocs[i].mac, sta_mac, 6U) == 0) {
+			slot = i;
+			break;
+		}
+		if (!lh->recent_assocs[i].used && slot == ZMESHD_LOCAL_RECENT_ASSOCS)
+			slot = i;
+		if (lh->recent_assocs[i].assoc_ms < lh->recent_assocs[oldest].assoc_ms)
+			oldest = i;
+	}
+	if (slot == ZMESHD_LOCAL_RECENT_ASSOCS)
+		slot = oldest;
+	lh->recent_assocs[slot].used = true;
+	memcpy(lh->recent_assocs[slot].mac, sta_mac, 6U);
+	if (bssid)
+		memcpy(lh->recent_assocs[slot].bssid, bssid, 6U);
+	else
+		memset(lh->recent_assocs[slot].bssid, 0, 6U);
+	(void)snprintf(lh->recent_assocs[slot].ifname,
+		       sizeof(lh->recent_assocs[slot].ifname),
+		       "%s", ifname ? ifname : "");
+	lh->recent_assocs[slot].assoc_ms = now_ms;
+}
+
+void zmeshd_local_hapd_clear_assoc(struct zmeshd_local_hapd *lh,
+				   const uint8_t sta_mac[6],
+				   const uint8_t opt_bssid[6])
+{
+	size_t i;
+	bool has_bss;
+
+	if (!lh || !sta_mac)
+		return;
+	has_bss = (opt_bssid != NULL && !zmesh_mac_is_zero(opt_bssid));
+	for (i = 0U; i < ZMESHD_LOCAL_RECENT_ASSOCS; ++i) {
+		if (!lh->recent_assocs[i].used)
+			continue;
+		if (memcmp(lh->recent_assocs[i].mac, sta_mac, 6U) != 0)
+			continue;
+		if (has_bss && memcmp(lh->recent_assocs[i].bssid, opt_bssid, 6U) != 0)
+			continue;
+		memset(&lh->recent_assocs[i], 0, sizeof(lh->recent_assocs[i]));
+	}
+}
+
+bool zmeshd_local_hapd_is_recent_assoc(const struct zmeshd_local_hapd *lh,
+				       const uint8_t sta_mac[6],
+				       const char *opt_ifname,
+				       uint64_t now_ms,
+				       uint64_t window_ms)
+{
+	size_t i;
+	bool has_if;
+
+	if (!lh || !sta_mac || zmesh_mac_is_zero(sta_mac))
+		return false;
+	has_if = (opt_ifname != NULL && opt_ifname[0] != '\0');
+	for (i = 0U; i < ZMESHD_LOCAL_RECENT_ASSOCS; ++i) {
+		const struct zmeshd_local_assoc_rec *rec = &lh->recent_assocs[i];
+		if (!rec->used || memcmp(rec->mac, sta_mac, 6U) != 0)
+			continue;
+		if (has_if && strcmp(rec->ifname, opt_ifname) != 0)
+			continue;
+		if (now_ms >= rec->assoc_ms && now_ms - rec->assoc_ms < window_ms)
+			return true;
+	}
+	return false;
+}
+
+static ZMESH_NOINLINE bool kick_qsdk_sta_nonblock(const char *ifname, const char *smac)
+{
+	pid_t pid;
+	int st = 0;
+	unsigned waited = 0U;
+
+	if (!ifname || !ifname[0] || !smac || !smac[0] ||
+	    access("/usr/sbin/cfg80211tool", X_OK) != 0)
+		return false;
+	pid = fork();
+	if (pid < 0)
+		return false;
+	if (pid == 0) {
+		int dn = open("/dev/null", O_RDWR);
+		char *argv[5];
+		if (dn >= 0) {
+			(void)dup2(dn, STDIN_FILENO);
+			(void)dup2(dn, STDOUT_FILENO);
+			(void)dup2(dn, STDERR_FILENO);
+			if (dn > 2)
+				(void)close(dn);
+		}
+		for (int fd = 3; fd < 64; ++fd) (void)close(fd);
+		argv[0] = "/usr/sbin/cfg80211tool";
+		argv[1] = (char *)ifname;
+		argv[2] = "kickmac";
+		argv[3] = (char *)smac;
+		argv[4] = NULL;
+		execv(argv[0], argv);
+		_exit(127);
+	}
+	while (waited < 300U) {
+		pid_t r = waitpid(pid, &st, WNOHANG);
+		if (r == pid || r < 0)
+			return (r == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+		(void)poll(NULL, 0, 10);
+		waited += 10U;
+	}
+	(void)kill(pid, SIGKILL);
+	(void)waitpid(pid, &st, 0);
+	return false;
+}
+
 ZMESH_NOINLINE
 zmesh_err_t zmeshd_local_hapd_del_client(struct zmeshd_local_hapd *lh,
 					 const char *opt_ifname,
@@ -1017,8 +1533,13 @@ zmesh_err_t zmeshd_local_hapd_del_client(struct zmeshd_local_hapd *lh,
 		    strncmp(lh->rx_buf, "OK", 2U) == 0) {
 			kicked = true;
 		}
+		if (!lh->vaps[i].is_twin &&
+		    kick_qsdk_sta_nonblock(lh->vaps[i].ifname, smac)) {
+			kicked = true;
+		}
 	}
 
+	zmeshd_local_hapd_clear_assoc(lh, sta_mac, has_bss ? opt_bssid : NULL);
 	while (c < lh->client_count) {
 		if (memcmp(lh->clients[c].mac, sta_mac, 6U) == 0 &&
 		    (!has_bss || memcmp(lh->clients[c].bssid, opt_bssid, 6U) == 0)) {

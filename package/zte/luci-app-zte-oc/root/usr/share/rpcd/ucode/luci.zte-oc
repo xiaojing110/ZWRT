@@ -303,6 +303,13 @@ return {
 				let prev_cci = '' + before.live_cci_mode;
 				let prev_nppt = '' + before.live_nppt_mhz;
 
+				/* Mux 7 can be automatic or an explicit 500 MHz override.
+				 * Keep reporting the live mux, but restore its selection policy.
+				 * Kernels without cci_fixed retain the old rollback behaviour. */
+				if (before.live.soc == 'zx279133' && before.live.cci_mux === 7 &&
+				    before.live.cci_fixed === 0)
+					prev_cci = 'auto';
+
 				/* Arm 20s automatic rollback timer BEFORE touching hardware PLL */
 				let rcArm = system([ APPLY_BIN, 'arm-rollback', '20', prev_npu, prev_cci, prev_nppt ]);
 				if (rcArm != 0)
@@ -335,7 +342,13 @@ return {
 				if (v.error)
 					return { ok: false, error: v.error, error_code: v.error_code, error_arg: v.error_arg };
 
-				system([ APPLY_BIN, 'cancel-rollback' ]);
+				/* A delayed confirmation must not persist an expired trial. */
+				let pending = readRollbackState(meta);
+				if (!pending.active || pending.remaining <= 0)
+					return { ok: false, error_code: 'confirmation_expired' };
+
+				if (system([ APPLY_BIN, 'cancel-rollback' ]) != 0)
+					return { ok: false, error_code: 'confirmation_expired' };
 
 				let uci = cursor();
 				if (!uci.get('zte_oc', 'main'))
@@ -363,6 +376,8 @@ return {
 					? system([ APPLY_BIN, 'rollback', 'stock' ])
 					: system([ APPLY_BIN, 'rollback' ]);
 				let st = buildStatus();
+				if (!toStock && rc == 62)
+					return { ok: false, error_code: 'confirmation_expired', status: st };
 				if (toStock) {
 					let uci = cursor();
 					if (!uci.get('zte_oc', 'main'))

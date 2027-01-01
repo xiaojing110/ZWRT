@@ -33,6 +33,7 @@ typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 #define NNP_PON_MAX_GEMS 2U
+#define NNP_XLATE_NOINLINE
 #define spin_lock_irqsave(l, f) do { (f) = 0; assert(!(*(l))++); } while (0)
 #define spin_unlock_irqrestore(l, f) assert(!(f) && --(*(l)) == 0)
 #define nnp_pon_sync_carrier(p) assert(!(p)->lock)
@@ -52,6 +53,7 @@ struct ctx { struct nnp_priv base; const struct nnp_driver *v2_drv; };
     function('nnp_drv_core.c', 'int nnp_pon_upsert_uapi_flow(') + '\n' + \
     function('nnp_drv_core.c', 'int nnp_pon_lookup_gem_by_vlan(') + '\n' + \
     function('nnp_drv_core.c', 'static int drv_prepare_pon_nh_if_needed(') + '\n' + \
+    function('nnp_xlate.c', 'static NNP_XLATE_NOINLINE int\nxl_prepare_nh_pon(') + '\n' + \
     function('nnp_pon_hw.c', 'void nnp_pon_epon_sync_data_tx_locked(') + '\n' + \
     function('nnp_pon_hw.c', 'int nnp_pon_resolve_offload_uplink(') + r'''
 
@@ -74,7 +76,8 @@ static int encode(const struct nnp_nh_spec *nh)
         const u8 *p = (const u8 *)&row;
         u32 w0 = p[0] | (p[1] << 8) | (p[2] << 16) | ((u32)p[3] << 24);
         assert(w0 == (NNP_NH_W0_SW_VALID | NNP_NH_W0_PON_UPLINK | NNP_NH_W0_PPPOE_PUSH |
-                      NNP_NH_W0_VLAN_PUSH | ((u32)nh->pon_qid9 << NNP_NH_W0_PON_QID9_SHIFT) | 6U));
+                      NNP_NH_W0_VLAN_PUSH | ((u32)nh->pon_qid9 << NNP_NH_W0_PON_QID9_SHIFT) |
+                      (nh->pon_llid0 ? NNP_FW_BF_NH_W0_PON_LLID0_MASK : 0U) | 6U));
         assert((p[30] | (p[31] << 8)) == nh->pon_gem_id);
     }
     return rc;
@@ -105,6 +108,7 @@ int main(void)
             assert(nh.pon_gem_id == p.epon_llid_idx && nh.pon_qid9 == p.epon_llid_idx * 16);
             assert(!encode(&nh));
             assert(!drv_prepare_pon_nh_if_needed(&drv, &nh) && !encode(&nh));
+            assert(!xl_prepare_nh_pon(&drv, &nh) && !encode(&nh));
         }
     }
     p.epon_llid_idx = 0;
@@ -145,6 +149,13 @@ int main(void)
     assert(!nnp_pon_upsert_uapi_flow(&drv, 41, 0x321, 7));
     assert(!drv_prepare_pon_nh_if_needed(&drv, &nh));
     assert(nh.pon_gem_id == 0 && nh.pon_qid9 == 0 && !encode(&nh));
+    assert(!xl_prepare_nh_pon(&drv, &nh));
+    assert(nh.pon_gem_id == 0 && nh.pon_qid9 == 0 && !encode(&nh));
+    {
+        struct nnp_nh_spec xl_unset = unset;
+        assert(!xl_prepare_nh_pon(&drv, &xl_unset));
+        assert(xl_unset.pon_gem_id == 0x321 && xl_unset.pon_qid9 == 7 && !encode(&xl_unset));
+    }
     assert(!drv_prepare_pon_nh_if_needed(&drv, &unset));
     assert(unset.pon_gem_id == 0x321 && unset.pon_qid9 == 7 && !encode(&unset));
     p.service_ready = false;

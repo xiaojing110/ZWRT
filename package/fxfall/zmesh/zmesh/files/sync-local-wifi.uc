@@ -267,9 +267,26 @@ function heal_orphaned_ap_radios(tag) {
 	return length(bad);
 }
 
+function has_qca_wifi_device() {
+	let found = false;
+	uci.load('wireless');
+	uci.foreach('wireless', 'wifi-device', (s) => {
+		const t = lc('' + (s.type || ''));
+		if (t == 'qcawificfg80211' || t == 'qcawifi')
+			found = true;
+	});
+	return found;
+}
+
 function reload_wifi() {
 	if (!dry_run && !no_reload) {
-		system('ubus call network reload >/dev/null 2>&1 || (/sbin/wifi reload >/dev/null 2>&1 &)');
+		/* On QCA qcawificfg80211, ubus call network reload exits 0 but does
+		 * not reload the closed-source driver: radio power/channel/enable
+		 * changes stay in UCI until /sbin/wifi reload is run. */
+		if (has_qca_wifi_device())
+			system('/sbin/wifi reload >/dev/null 2>&1');
+		else
+			system('ubus call network reload >/dev/null 2>&1 || (/sbin/wifi reload >/dev/null 2>&1 &)');
 		system('sleep 3');
 		heal_orphaned_ap_radios('zmesh-wifi');
 	}
@@ -611,28 +628,56 @@ if (!ac_profiles && !force && ssid == 'ZMesh' && length(key) == 0 && g.onboard_s
 
 uci.load('wireless');
 const radios = [];
-let seen_5g = false;
 uci.foreach('wireless', 'wifi-device', (s) => {
 	const name = s['.name'];
 	if (!name)
 		return;
-	let band = lc('' + (s.band || ''));
-	if (band != '2g' && band != '5g' && band != '6g') {
+	const raw_band = lc('' + (s.band || ''));
+	const explicit = (raw_band in [ '2g', '5g', '5gh', '6g' ]);
+	const ch = +(s.channel || 0);
+	let band = raw_band;
+	if (!explicit) {
 		const hw = lc('' + (s.hwmode || ''));
-		const ch = +(s.channel || 0);
-		if (hw == '11a' || ch >= 36)
+		if ((index(hw, 'a') >= 0 && index(hw, 'g') < 0) || ch >= 36)
 			band = '5g';
 		else
 			band = '2g';
 	}
-	if (band == '5g') {
-		if (seen_5g)
-			band = '5gh';
+	push(radios, { name, band, oband: band, explicit, ch, sec: s });
+});
+/* Explicit "band" keeps the historical order rule; inferred 5G keeps '5g' when
+ * only one 5G radio exists, and splits low/high (>=100 = 5gh) when multiple exist. */
+const count_5g = length(filter(radios, (r) => r.oband == '5g' || r.oband == '5gh'));
+let seen_5g = false;
+for (let r in radios) {
+	r.band = r.oband;
+	if (r.band != '5g' && r.band != '5gh')
+		continue;
+	if (r.explicit) {
+		if (r.band == '5gh')
+			seen_5g = true;
+		else if (seen_5g)
+			r.band = '5gh';
 		else
 			seen_5g = true;
+	} else if (count_5g <= 1) {
+		r.band = '5g';
+		seen_5g = true;
+	} else if (r.band == '5gh') {
+		seen_5g = true;
+	} else if (r.ch >= 100) {
+		r.band = '5gh';
+		seen_5g = true;
+	} else if (r.ch > 0 && r.ch < 100) {
+		r.band = '5g';
+		seen_5g = true;
+	} else if (seen_5g) {
+		r.band = '5gh';
+	} else {
+		r.band = '5g';
+		seen_5g = true;
 	}
-	push(radios, { name, band, sec: s });
-});
+}
 
 /* Several radios of one phy on one band: the band does not say whose a channel is */
 const base_band = (b) => (b == '5gh') ? '5g' : b;
@@ -1228,11 +1273,46 @@ function put_extra_ap(sn, dev, opts, sec) {
 	set_if_diff(sn, 'mode', 'ap');
 	for (let k, v in opts)
 		set_if_diff(sn, k, v);
-	set_if_diff(sn, 'encryption', sec.enc);
-	if (sec.enc == 'none')
+	/* qcawificfg80211 needs the same SAE dialect on extra BSSes as on the
+	 * primary AP: sae-mixed -> psk2+ccmp + sae=1, sae -> ccmp + sae=1. */
+	let dev_sec = null;
+	for (let r in radios)
+		if (r.name == dev)
+			dev_sec = r.sec;
+	const is_qca = dev_sec && (dev_sec.type == 'qcawificfg80211' || dev_sec.type == 'qcawifi');
+	let enc = sec.enc, qca_sae = null, qca_pmf = null;
+	if (is_qca) {
+		if (enc == 'sae-mixed') {
+			enc = 'psk2+ccmp';
+			qca_sae = '1';
+			qca_pmf = '1';
+		} else if (enc == 'sae') {
+			enc = 'ccmp';
+			qca_sae = '1';
+			qca_pmf = '2';
+		}
+	}
+	set_if_diff(sn, 'encryption', enc);
+	if (qca_sae != null) {
+		set_if_diff(sn, 'sae', qca_sae);
+		set_if_diff(sn, 'ieee80211w', qca_pmf);
+	} else if (is_qca) {
+		del_if_set(sn, 'sae');
+		del_if_set(sn, 'ieee80211w');
+	}
+	if (sec.enc == 'none') {
 		del_if_set(sn, 'key');
-	else
+		del_if_set(sn, 'sae_password');
+	} else {
 		set_if_diff(sn, 'key', sec.key);
+		/* QWRT native LuCI keeps WPA3 passphrases in list sae_password;
+		 * a stale list makes SAE keep an old key while WPA2 got the new
+		 * one (FT-SAE mismatch against the node). */
+		if (qca_sae != null)
+			set_list_if_diff(sn, 'sae_password', [ sec.key ]);
+		else if (is_qca)
+			del_if_set(sn, 'sae_password');
+	}
 	set_if_diff(sn, 'disabled', (quiet.guest && index(sn, 'zmesh_guest_') == 0) ? '1' : '0');
 	if (acl_on) {
 		set_if_diff(sn, 'macfilter', acl_mode);
@@ -1293,9 +1373,35 @@ for (let r in radios) {
 		if (length(ov_ssid) > 0)
 			t_ssid = ov_ssid;
 		const sec_cfg = normalize_sec(t_enc, t_key, band);
+		const is_qca = (r.sec.type == 'qcawificfg80211' || r.sec.type == 'qcawifi');
 
 		set_if_diff(psec, 'ssid', t_ssid);
-		set_if_diff(psec, 'encryption', sec_cfg.enc);
+		if (is_qca) {
+			/* QCA qcawificfg80211 expects psk2+ccmp + sae=1 for transition mode */
+			if (sec_cfg.enc == 'sae-mixed') {
+				set_if_diff(psec, 'encryption', 'psk2+ccmp');
+				set_if_diff(psec, 'sae', '1');
+				set_if_diff(psec, 'ieee80211w', '1');
+			} else if (sec_cfg.enc == 'sae') {
+				/* QCA qcawificfg80211.sh handles pure SAE under ccmp*|gcmp*
+				 * with sae=1 + ieee80211w=2 (same as zmesh-agent). */
+				set_if_diff(psec, 'encryption', 'ccmp');
+				set_if_diff(psec, 'sae', '1');
+				set_if_diff(psec, 'ieee80211w', '2');
+			} else {
+				set_if_diff(psec, 'encryption', sec_cfg.enc);
+				del_if_set(psec, 'sae');
+				del_if_set(psec, 'ieee80211w');
+			}
+			/* Keep list sae_password in lockstep with option key so the
+			 * WPA3-SAE passphrase never trails the WPA2 one. */
+			if (sec_cfg.enc == 'sae-mixed' || sec_cfg.enc == 'sae')
+				set_list_if_diff(psec, 'sae_password', [ sec_cfg.key ]);
+			else
+				del_if_set(psec, 'sae_password');
+		} else {
+			set_if_diff(psec, 'encryption', sec_cfg.enc);
+		}
 		if (sec_cfg.enc == 'none')
 			del_if_set(psec, 'key');
 		else
@@ -1314,9 +1420,10 @@ for (let r in radios) {
 			set_if_diff(psec, 'ft_over_ds', '0');
 			if (is_sae) {
 				const kh_key = derive_ft_kh_key(sec_cfg.key, mdom, t_ssid);
+				const kh_sep = is_qca ? ' ' : ',';
 				set_if_diff(psec, 'ft_psk_generate_local', '0');
-				set_list_if_diff(psec, 'r0kh', [ `ff:ff:ff:ff:ff:ff,*,${kh_key}` ]);
-				set_list_if_diff(psec, 'r1kh', [ `00:00:00:00:00:00,00:00:00:00:00:00,${kh_key}` ]);
+				set_list_if_diff(psec, 'r0kh', [ `ff:ff:ff:ff:ff:ff${kh_sep}*${kh_sep}${kh_key}` ]);
+				set_list_if_diff(psec, 'r1kh', [ `00:00:00:00:00:00${kh_sep}00:00:00:00:00:00${kh_sep}${kh_key}` ]);
 			} else {
 				set_if_diff(psec, 'ft_psk_generate_local', '1');
 				del_if_set(psec, 'r0kh');

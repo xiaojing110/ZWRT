@@ -124,7 +124,11 @@ endif
 AGENT_DIR    ?= ../../zmesh-agent/zmesh-agent
 
 CROSS_CC     ?= aarch64-openwrt-linux-musl-gcc
-CROSS_CFLAGS := -std=gnu11 -Os -Wall -Wextra -Werror -fstack-usage -Wframe-larger-than=1536 -Iinclude -Isrc/daemon
+CROSS_CFLAGS := -std=gnu11 -Os -Wall -Wextra -Werror -fstack-usage -Wframe-larger-than=1408 -Iinclude -Isrc/daemon
+# The OpenWrt cross target enforces the strict 1408 B frame limit via
+# CROSS_CFLAGS above (matching OpenWrt Makefile). Host standalone builds keep
+# no frame gate: legacy proto_tplink_tpds.c:tp_handle_vendor_sub has a
+# pre-existing 2024 B frame on host, and ASan/UBSan tests inflate frames.
 
 .PHONY: all bins plugins test cross-aarch64 clean
 
@@ -200,6 +204,12 @@ test: bins plugins
 		tests/test_zmesh_roam_m2.c -lpthread $(EXPORT_FLAG) $(DL_LIBS) \
 		-o $(BUILD_DIR)/tests/test_zmesh_roam_m2
 	$(BUILD_DIR)/tests/test_zmesh_roam_m2
+	$(CC) $(CFLAGS) $(SAN_FLAGS) $(BUILTIN_FLAGS) \
+		$(COMMON_SRCS) $(TRANS_SRCS) $(BUILTIN_SRCS) \
+		$(DAEMON_SUPPORT_SRCS) \
+		tests/test_local_hapd_wlanconfig.c $(EXPORT_FLAG) $(DL_LIBS) \
+		-o $(BUILD_DIR)/tests/test_local_hapd_wlanconfig
+	$(BUILD_DIR)/tests/test_local_hapd_wlanconfig
 	$(CC) $(CFLAGS) $(SAN_FLAGS) $(BUILTIN_FLAGS) \
 		$(COMMON_SRCS) $(TRANS_SRCS) $(BUILTIN_SRCS) \
 		$(DAEMON_SUPPORT_SRCS) \

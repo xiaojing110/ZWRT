@@ -761,8 +761,8 @@ int nnp_compile_sdt4_nh(uint16_t nh_idx9, const struct nnp_nh_spec *spec,
 				 spec->vlan_op == 1U, spec->vlan_op == 2U,
 				 spec->vlan_op == 3U, spec->pppoe_push,
 				 spec->qinq_push, spec->pon_uplink,
-				 spec->pon_qid9, spec->woe_routed,
-				 spec->woe_use_dscp_tid,
+				 spec->pon_qid9, spec->pon_llid0,
+				 spec->woe_routed, spec->woe_use_dscp_tid,
 				 spec->woe_default_tid3, spec->woe_ba_mask8);
 
 	mtu = spec->mtu16 ? spec->mtu16 : (spec->pppoe_push ? 1492U : 1500U);
@@ -1420,9 +1420,24 @@ int nnp_compile_sdt1_l2_fdb(const struct nnp_l2_fdb_spec *spec,
 	if (!spec || !out_key_rw8 || !out_val_le)
 		return -EINVAL;
 	if (spec->vid12 >= 0x0fffU ||
-	    !z_is_legal_dst_port(spec->dst_port6) || spec->tm_qid3 > 7U ||
+	    (!z_is_legal_dst_port(spec->dst_port6) &&
+	     !(spec->pon_uplink && spec->dst_port6 == 0U)) ||
+	    spec->tm_qid3 > 7U ||
 	    spec->vlan_op > 3U || spec->iso_group4 > 0x0fU)
 		return -EINVAL;
+	if (spec->pon_uplink) {
+		if ((spec->dst_port6 != 6U && spec->dst_port6 != 0U) ||
+		    spec->is_mc2uc || spec->mc2uc_rewrite_dmac ||
+		    spec->push_comp_0703 || spec->pon_qid9 > 0x01ffU ||
+		    (spec->pon_gem_id16 == 0U && !spec->pon_llid0))
+			return -EINVAL;
+		if (spec->pon_llid0 &&
+		    (spec->pon_gem_id16 != 0U || spec->pon_qid9 > 0x0fU))
+			return -EINVAL;
+	} else if (spec->pon_llid0 || spec->pon_gem_id16 != 0U ||
+		   spec->pon_qid9 != 0U) {
+		return -EINVAL;
+	}
 	if (spec->is_mc2uc) {
 		if (spec->push_comp_0703)
 			return -EINVAL;
@@ -1449,7 +1464,7 @@ int nnp_compile_sdt1_l2_fdb(const struct nnp_l2_fdb_spec *spec,
 				   spec->vlan_op, spec->static_pin,
 				   spec->dst_isolated, spec->iso_group4,
 				   spec->is_mc2uc, spec->mc2uc_rewrite_dmac,
-				   spec->push_comp_0703);
+				   spec->push_comp_0703, spec->pon_uplink);
 
 	memset(&v, 0, sizeof(v));
 	v.dst_port_qid_flags31 = z_le32_mem(w0);
@@ -1464,9 +1479,16 @@ int nnp_compile_sdt1_l2_fdb(const struct nnp_l2_fdb_spec *spec,
 				((uint32_t)spec->uc_dmac[5] << 16);
 
 		v.stat_slot = z_le32_mem(hi32);
-		v.reserved_w3 = z_le32_mem(lo16);
+		v.aux_pon_or_mc_w3 = z_le32_mem(lo16);
 	} else {
 		v.stat_slot = z_le32_mem(spec->stat_slot);
+		if (spec->pon_uplink) {
+			uint32_t w3 = nnp_fw_sdt1_w3_pon_encode(
+				spec->pon_gem_id16, spec->pon_qid9,
+				spec->pon_llid0);
+
+			v.aux_pon_or_mc_w3 = z_le32_mem(w3);
+		}
 	}
 	*out_val_le = v;
 	return 0;

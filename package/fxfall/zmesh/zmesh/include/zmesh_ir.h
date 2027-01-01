@@ -270,7 +270,9 @@ struct zmesh_client_ir {
 	uint32_t online_sec;
 	uint8_t  source_bit;      /* ZMESH_CLI_SRC_* */
 	bool     btm_capable;
+	bool     btm_cap_known;   /* BTM capability came from a positive IE report */
 	bool     rrm_capable;
+	bool     ft_capable;
 	uint16_t roam_count;
 };
 

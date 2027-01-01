@@ -201,9 +201,9 @@ msgstr ""
 
 #: htdocs/luci-static/resources/view/system/fwupdate.js:112
 msgid ""
-"The router downloads %s (%1024.2mB) from GitHub, checks its SHA-256 against "
-"the release and installs it into the other firmware slot. It then restarts "
-"into the new firmware. Do not switch the router off while it does this."
+"The router downloads %s (%1024.2mB) from GitHub, verifies its SHA-256 against "
+"the release, installs the firmware and restarts. Keep the router powered on "
+"until the upgrade finishes."
 msgstr ""
 
 #: htdocs/luci-static/resources/view/system/fwupdate.js:262

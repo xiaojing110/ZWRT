@@ -500,6 +500,25 @@ static void nnp_xlate_uapi_to_nh(const struct nnp_xlate_nh *u,
 	ether_addr_copy(nh->smac, u->smac);
 }
 
+static void nnp_xlate_resolve_pon_nh(struct nnp_kmod_priv *vpriv,
+				     struct nnp_nh_spec *nh)
+{
+	u16 qid9 = 0U, gem_id = 0U;
+
+	if (!vpriv->base.has_pon_port || nh->pon_gem_id != 0U)
+		return;
+	if (!nh->pon_uplink && nh->dst_port6 != vpriv->base.pon_hw_port)
+		return;
+	if (nnp_pon_resolve_offload_uplink(&vpriv->base, nh->outer_tci,
+					   &qid9, &gem_id) != 0)
+		return;
+	nh->pon_uplink = 1U;
+	nh->pon_gem_id = gem_id;
+	nh->pon_llid0 = (gem_id == 0U) ? 1U : 0U;
+	if (nh->pon_qid9 == 0U || (nh->pon_llid0 && nh->pon_qid9 > 0x0fU))
+		nh->pon_qid9 = qid9;
+}
+
 static int nnp_xlate_apply_companion_nh(const struct nnp_priv *priv,
 					u8 in_port6, u16 *in_vid12,
 					struct nnp_nh_spec *nh)
@@ -666,6 +685,8 @@ long nnp_xlate_offload_flow_op_ioctl(struct nnp_kmod_priv *vpriv,
 		ps->new_v4_dip = req->new_v4_dip;
 		nnp_xlate_uapi_to_nh(&req->nh_v6_egress, &ps->nh_v6_egress);
 		nnp_xlate_uapi_to_nh(&req->nh_v4_egress, &ps->nh_v4_egress);
+		nnp_xlate_resolve_pon_nh(vpriv, &ps->nh_v6_egress);
+		nnp_xlate_resolve_pon_nh(vpriv, &ps->nh_v4_egress);
 		ret = nnp_xlate_apply_companion_nh(&vpriv->base,
 						   ps->v4_in_port6,
 						   &ps->v4_ingress_vid12,
@@ -709,6 +730,7 @@ long nnp_xlate_offload_flow_op_ioctl(struct nnp_kmod_priv *vpriv,
 		memcpy(s46->local_v6, req->local_v6, sizeof(s46->local_v6));
 		memcpy(s46->prefix96, req->prefix96, sizeof(s46->prefix96));
 		nnp_xlate_uapi_to_nh(&req->nh_v6_egress, &st->nh_scratch);
+		nnp_xlate_resolve_pon_nh(vpriv, &st->nh_scratch);
 		ret = nnp_xlate_apply_companion_nh(&vpriv->base,
 						   req->v4_in_port6,
 						   &s46->ingress_vid12,
@@ -747,6 +769,7 @@ long nnp_xlate_offload_flow_op_ioctl(struct nnp_kmod_priv *vpriv,
 		s64->is_stateful_nat64 = !!(req->flags & NNP_XLATE_F_STATEFUL_NAT64);
 		s64->ip_id_seed16 = req->ip_id_seed16;
 		nnp_xlate_uapi_to_nh(&req->nh_v4_egress, &st->nh_scratch);
+		nnp_xlate_resolve_pon_nh(vpriv, &st->nh_scratch);
 		ret = nnp_xlate_apply_companion_nh(&vpriv->base,
 						   req->v6_in_port6,
 						   &s64->ingress_vid12,

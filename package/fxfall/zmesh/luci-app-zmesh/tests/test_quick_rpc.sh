@@ -18,16 +18,32 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/etc" "$T/save"
 : > "$T/sock"
 : > "$T/etc/wireless"
+cat > "$T/zmesh-compile-cfg" <<EOS
+#!/bin/sh
+echo compile >> "$T/ac.log"
+[ ! -s "$T/compile.fail" ]
+EOS
+cat > "$T/apply-local-ac" <<EOS
+#!/bin/sh
+echo replay >> "$T/ac.log"
+EOS
+chmod +x "$T/zmesh-compile-cfg" "$T/apply-local-ac"
 cat > "$T/zmesh-ctl" <<EOS
 #!/bin/sh
 shift 2
 echo "\$*" >> "$T/ctl.args"
 [ "\$1" = nodes ] && exec cat "$T/nodes"
+if [ "\$1" = reconcile ]; then
+	echo "\$*" >> "$T/ac.log"
+	[ ! -s "$T/reconcile.reply" ] || exec cat "$T/reconcile.reply"
+fi
 [ "\$1 \$2" = "node-action 02:00:00:00:00:25" ] && exec echo '{"jsonrpc":"2.0","result":{"ok":false,"error":"unsupported"}}'
 echo '{"jsonrpc":"2.0","result":{"ok":true}}'
 EOS
 chmod +x "$T/zmesh-ctl"
 sed -e "s|^import { connect } from 'ubus';|const connect = () => null;|" \
+    -e "s|/usr/libexec/zmesh/zmesh-compile-cfg|$T/zmesh-compile-cfg|g" \
+    -e "s|/usr/libexec/zmesh/apply-local-ac|$T/apply-local-ac|g" \
     -e "s|^const CTL_BIN = .*|const CTL_BIN = '$T/zmesh-ctl';|" \
     -e "s|^const SOCK_PATH = .*|const SOCK_PATH = '$T/sock';|" \
     -e "s|\([^_a-z]\)cursor()|\1cursor('$T/etc', '$T/save')|g" \

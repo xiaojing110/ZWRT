@@ -18,7 +18,10 @@ else
 endif
 BASE_CFLAGS         := -std=gnu11 -O2 -g -Wall -Wextra -Werror -DZMESH_STATIC_ONLY \
                        -Wframe-larger-than=1536 -Iinclude
-CFLAGS              := $(BASE_CFLAGS)
+# Non-ASan host bin and cross targets enforce the same 1408 B limit as the
+# OpenWrt Makefile; ASan/UBSan test targets keep BASE_CFLAGS.
+CFLAGS              := $(filter-out -Wframe-larger-than=1536,$(BASE_CFLAGS)) \
+                       -Wframe-larger-than=1408
 ifeq ($(ZMESH_NO_WSC),1)
   CFLAGS            += -DZMESH_NO_WSC
 endif
@@ -37,7 +40,7 @@ TARGET_SIZE         := $(CROSS_PREFIX)size
 TARGET_READELF      := $(CROSS_PREFIX)readelf
 TARGET_NM           := $(CROSS_PREFIX)nm
 TARGET_CFLAGS       := -std=gnu11 -Os -static -Wall -Wextra -Werror -DZMESH_STATIC_ONLY \
-                       -Wframe-larger-than=1536 -fstack-usage \
+                       -Wframe-larger-than=1408 -fstack-usage \
                        -ffunction-sections -fdata-sections \
                        -Wl,--gc-sections -Wl,-z,max-page-size=65536 -Iinclude
 
@@ -127,7 +130,7 @@ test: test-ft-sae
 		-o $(BUILD_DIR)/tests/test_zwrt_fttr
 	$(BUILD_DIR)/tests/test_zwrt_fttr
 	sh tests/test_agent_init.sh
-	$(CC) $(CFLAGS) $(SAN_FLAGS) -DZMESH_AGENT_MOD_ZWRT \
+	$(CC) $(BASE_CFLAGS) $(SAN_FLAGS) -DZMESH_AGENT_MOD_ZWRT \
 		src/common/zmesh_common.c src/common/zmesh_crypto.c src/common/zmesh_1905.c \
 		src/agent/zmesh_onboard_fsm.c src/backends/backend_zwrt.c tests/test_zwrt_ac_m3.c \
 		-o $(BUILD_DIR)/tests/test_zwrt_ac_m3

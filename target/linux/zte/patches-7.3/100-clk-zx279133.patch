@@ -342,7 +342,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
  obj-y					+= actions/
 --- /dev/null
 +++ b/drivers/clk/clk-zx279133.c
-@@ -0,0 +1,2934 @@
+@@ -0,0 +1,2945 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#include <linux/bitfield.h>
@@ -1442,10 +1442,8 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	return 7U; /* pll_lsp / 4 (500 MHz); 750/800 MHz CCI hangs some silicon */
 +}
 +
-+static ssize_t oc_status_show(struct device *dev,
-+			      struct device_attribute *attr, char *buf)
++static ssize_t zx279133_oc_status_locked(struct zx279133_topcrm_clk *priv, char *buf)
 +{
-+	struct zx279133_topcrm_clk *priv = dev_get_drvdata(dev);
 +	unsigned long vco_hz = READ_ONCE(zx279133_p1376_vco_hz);
 +	unsigned long stock_hz = READ_ONCE(zx279133_p1376_stock_hz);
 +	u32 reg00 = readl(priv->base + ZX279133_TOPCRM_SYS_MUX_CTRL);
@@ -1497,11 +1495,24 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +		return sysfs_emit(buf,
 +			"soc=zx279133 vco_khz=%lu ppu_khz=%u se_khz=%u pvt_khz=%u "
 +			"cci_khz=%u cci_mux=%u nppt_khz=%u nppt_mux=%u nppt_div=%u "
-+			"police_bps=%u ssch_permille=%u stock=%d\n",
++			"police_bps=%u ssch_permille=%u stock=%d cci_fixed=%d\n",
 +			vco_hz / 1000UL, ppu_khz, se_khz, pvt_khz,
 +			cci_khz, cci_mux, nppt_khz, nppt_mux, nppt_div,
-+			police_bps, ssch_permille, is_stock ? 1 : 0);
++			police_bps, ssch_permille, is_stock ? 1 : 0,
++			zx279133_oc_cci_fixed ? 1 : 0);
 +	}
++}
++
++static ssize_t oc_status_show(struct device *dev,
++			      struct device_attribute *attr, char *buf)
++{
++	ssize_t ret;
++
++	/* The same mux may be selected automatically or explicitly. */
++	mutex_lock(&zx279133_oc_lock);
++	ret = zx279133_oc_status_locked(dev_get_drvdata(dev), buf);
++	mutex_unlock(&zx279133_oc_lock);
++	return ret;
 +}
 +static DEVICE_ATTR_RO(oc_status);
 +

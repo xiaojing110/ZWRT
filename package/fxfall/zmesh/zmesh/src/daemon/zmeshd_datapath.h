@@ -103,6 +103,9 @@ struct zmeshd_datapath {
 	int                         nl_cmd_fd;
 	int                         npu_fd;
 	bool                        npu_probed_absent;
+	char                        ecm_defunct_path[128];
+	bool                        ecm_available;
+	bool                        ecm_probed_absent;
 	bool                        fast_offload;
 	uint32_t                    nl_seq;
 

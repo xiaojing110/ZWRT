@@ -44,5 +44,5 @@ sed -e "s|^import { connect } from 'ubus';|const connect = () => global.__ubus;|
 # The band and channel rules of sync-local-wifi.uc, to compare with
 sed -n -e '/^function chan_width_ok(/,/^}/p' "$SYNC" > "$T/combo.uc"
 echo 'return chan_width_ok;' >> "$T/combo.uc"
-{ echo 'let uci = global.__uci;'; sed -n -e '/^const radios = \[\];/,/^});/p' "$SYNC"; echo 'return radios;'; } > "$T/bands.uc"
+{ echo 'let uci = global.__uci;'; sed -n -e '/^const radios = \[\];/,/^const base_band = /p' "$SYNC"; echo 'return radios;'; } > "$T/bands.uc"
 unshare -rm sh -c 'mount --bind "$1/etc" /etc && LD_LIBRARY_PATH="$UCODE_LIB" "$UCODE" "$2/test_radio_rpc.uc" "$1"' sh "$T" "$HERE"

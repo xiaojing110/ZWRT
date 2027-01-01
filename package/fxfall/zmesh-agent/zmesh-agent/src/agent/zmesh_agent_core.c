@@ -257,6 +257,8 @@ zmesh_err_t zmesh_agent_refresh_telemetry(struct zmesh_agent_ctx *ag)
 				ag->stas[i].wifi_gen = 0U;
 				ag->stas[i].rrm_capable = false;
 				ag->stas[i].btm_capable = false;
+				ag->stas[i].ft_capable = false;
+				ag->stas[i].btm_cap_known = false;
 			}
 		}
 	}
@@ -698,8 +700,11 @@ static bool pin_blocks(const struct zmesh_agent_ctx *ag, const uint8_t src_mac[6
 static void pin_controller(struct zmesh_agent_ctx *ag, const uint8_t src_mac[6],
 			   uint64_t now_ms)
 {
-	if (ag->controller_pinned && memcmp(ag->controller_mac, src_mac, 6U) != 0)
-		ag->controller_new = true;
+	if (memcmp(ag->controller_mac, src_mac, 6U) != 0) {
+		if (ag->controller_pinned)
+			ag->controller_new = true;
+		ag->controller_ext_caps = 0U;
+	}
 	memcpy(ag->controller_mac, src_mac, 6U);
 	ag->controller_pinned    = true;
 	ag->controller_pin_stale = false;
@@ -739,6 +744,7 @@ void zmesh_agent_release_controller(struct zmesh_agent_ctx *ag)
 	 * while this process stays: a later rejoin has to ask for the config again.
 	 */
 	ag->configured = false;
+	ag->controller_ext_caps = 0U;
 }
 
 bool zmesh_agent_needs_search(const struct zmesh_agent_ctx *ag)
@@ -987,12 +993,16 @@ zmesh_err_t zmesh_agent_build_autocfg_search(struct zmesh_agent_ctx *ag, uint8_t
 }
 
 static void check_peer_ext_upgrade(struct zmesh_agent_ctx *ag,
+				   const uint8_t src_mac[6],
 				   const struct zmesh_tlv_index *tlvs)
 {
 	const uint8_t *p;
 	size_t plen = 0U;
 	struct zmesh_ext_caps_msg peer_caps;
 
+	if (!src_mac || pin_blocks(ag, src_mac) ||
+	    (ag->controller_pinned && memcmp(ag->controller_mac, src_mac, 6U) != 0))
+		return;
 	p = zmesh_ext_find_sub(tlvs, ZMESH_EXT_SUB_CAPS, NULL, &plen);
 	if (!p || zmesh_ext_parse_caps(p, plen, &peer_caps) != ZMESH_OK)
 		return;
@@ -1606,6 +1616,7 @@ zmesh_err_t zmesh_agent_handle_cmdu(struct zmesh_agent_ctx *ag,
 	struct zmesh_tlv_index *tlvs;
 	struct zmesh_ext_caps_msg ext;
 	uint64_t now_ms;
+	bool pin_was_stale;
 	zmesh_err_t rc;
 
 	if (reply_len)
@@ -1620,10 +1631,11 @@ zmesh_err_t zmesh_agent_handle_cmdu(struct zmesh_agent_ctx *ag,
 
 	now_ms = zmesh_mono_ms();
 	ag->rx_frames++;
+	pin_was_stale = ag->controller_pin_stale;
 	/* With a pairing key, vendor frames count only once their HMAC is verified */
 	if (hdr.msg_type != ZMESH_CMDU_VENDOR_SPECIFIC || ag->ext_psk_len == 0U)
 		note_controller_alive(ag, src_mac, now_ms);
-	check_peer_ext_upgrade(ag, tlvs);
+	check_peer_ext_upgrade(ag, src_mac, tlvs);
 
 	/*
 	 * FG-MIR-039: Post-apply controller liveness survivorship auto-commits 2PC
@@ -1685,7 +1697,10 @@ zmesh_err_t zmesh_agent_handle_cmdu(struct zmesh_agent_ctx *ag,
 	if (hdr.msg_type == ZMESH_CMDU_AP_AUTOCFG_RESP) {
 		if (pin_blocks(ag, src_mac))
 			return ZMESH_ERR_AUTH;
+		if (pin_was_stale)
+			ag->controller_ext_caps = 0U;
 		pin_controller(ag, src_mac, now_ms);
+		check_peer_ext_upgrade(ag, src_mac, tlvs);
 #ifndef ZMESH_NO_WSC
 		/* QWRT-038: 5s inflight guard prevents dual-band 0x0008 overwriting active DH keypair */
 		if (ag->wsc.active && now_ms < ag->wsc_inflight_until_ms)
@@ -1729,6 +1744,7 @@ zmesh_err_t zmesh_agent_handle_cmdu(struct zmesh_agent_ctx *ag,
 			return ZMESH_OK;
 
 		pin_controller(ag, src_mac, now_ms);
+		check_peer_ext_upgrade(ag, src_mac, tlvs);
 		ag->wsc_inflight_until_ms = 0ULL;
 #ifndef ZMESH_NO_WSC
 		if (reply_buf && reply_cap >= 512U) {
@@ -1856,9 +1872,21 @@ zmesh_err_t zmesh_agent_handle_cmdu(struct zmesh_agent_ctx *ag,
 		if (!reply_buf || reply_cap == 0U)
 			return ZMESH_OK;
 		(void)zmesh_agent_refresh_telemetry(ag);
-		rc = zmesh_1905_build_ap_metrics_resp(reply_buf, reply_cap, reply_len,
-						      hdr.mid, ag->radios, ag->radio_count,
-						      ag->stas, ag->sta_count);
+		{
+			uint8_t extra_sta_caps = 0U;
+
+			if (src_mac && ag->controller_pinned &&
+			    memcmp(src_mac, ag->controller_mac, 6U) == 0) {
+				if ((ag->controller_ext_caps & ZMESH_EXT_CAP_STA_FT) != 0U)
+					extra_sta_caps |= ZMESH_STA_FT;
+				if ((ag->controller_ext_caps & ZMESH_EXT_CAP_STA_BTM_KNOWN) != 0U)
+					extra_sta_caps |= ZMESH_STA_BTM_KNOWN;
+			}
+			rc = zmesh_1905_build_ap_metrics_resp_ex(
+				reply_buf, reply_cap, reply_len, hdr.mid,
+				ag->radios, ag->radio_count,
+				ag->stas, ag->sta_count, extra_sta_caps);
+		}
 		if (rc == ZMESH_OK)
 			ag->tx_frames++;
 		return rc;
@@ -1878,8 +1906,20 @@ zmesh_err_t zmesh_agent_handle_cmdu(struct zmesh_agent_ctx *ag,
 		if (!reply_buf || reply_cap == 0U)
 			return ZMESH_OK;
 		(void)zmesh_agent_refresh_telemetry(ag);
-		rc = zmesh_1905_build_sta_metrics_resp(reply_buf, reply_cap, reply_len,
-						       hdr.mid, ag->stas, ag->sta_count, filter);
+		{
+			uint8_t extra_sta_caps = 0U;
+
+			if (src_mac && ag->controller_pinned &&
+			    memcmp(src_mac, ag->controller_mac, 6U) == 0) {
+				if ((ag->controller_ext_caps & ZMESH_EXT_CAP_STA_FT) != 0U)
+					extra_sta_caps |= ZMESH_STA_FT;
+				if ((ag->controller_ext_caps & ZMESH_EXT_CAP_STA_BTM_KNOWN) != 0U)
+					extra_sta_caps |= ZMESH_STA_BTM_KNOWN;
+			}
+			rc = zmesh_1905_build_sta_metrics_resp_ex(
+				reply_buf, reply_cap, reply_len, hdr.mid,
+				ag->stas, ag->sta_count, filter, extra_sta_caps);
+		}
 		if (rc == ZMESH_OK)
 			ag->tx_frames++;
 		return rc;
@@ -2026,7 +2066,7 @@ size_t zmesh_agent_dump_status_json(const struct zmesh_agent_ctx *ag,
 		     "\"fw_ver\":\"%s\",\"controller_fw\":\"%s\","
 		     "\"upgrade_state\":\"%s\",\"upgrade_error\":\"%s\","
 		     "\"upgrade_message\":\"%s\","
-		     "\"proto_mode\":\"%s\",\"backend\":\"%s\",\"model\":\"%s\","
+		     "\"proto_mode\":\"%s\",\"controller_ext_caps\":%u,\"backend\":\"%s\",\"model\":\"%s\","
 		     "\"pending_2pc\":%s,\"pending_tx_id\":%u,"
 		     "\"rx_frames\":%llu,\"tx_frames\":%llu,\"wsc_completed\":%llu,"
 		     "\"ext_upgrades\":%llu,\"intents_applied\":%llu,"
@@ -2039,6 +2079,7 @@ size_t zmesh_agent_dump_status_json(const struct zmesh_agent_ctx *ag,
 		     (bh_tier == ZMESH_LINK_WIRED) ? "wired" : "wifi", eup,
 		     efw, ecfw, ustage, ag->upgrade_err ? eumsg : "", eumsg,
 		     (ag->proto_mode == ZMESH_PROTO_MODE_ZMESH_EXT) ? "zmesh_ext" : "easymesh_std",
+		     (unsigned)ag->controller_ext_caps,
 		     ag->active_backend, emod,
 		     ag->pending_2pc_armed ? "true" : "false",
 		     (unsigned)ag->pending_tx_id,

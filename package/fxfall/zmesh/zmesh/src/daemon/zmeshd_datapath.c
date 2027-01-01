@@ -37,7 +37,8 @@
 #endif
 
 #define ZMESH_ETH_P_RARP     0x8035U
-#define ZMESH_NPU_DEV_PATH   "/dev/zx279133-ctl"
+#define ZMESH_NPU_DEV_PATH     "/dev/zx279133-ctl"
+#define ZMESH_ECM_DEFUNCT_PATH "/sys/kernel/debug/ecm/ecm_db/defunct_all"
 #define ZMESH_NPU_IOC_MAGIC  'N'
 #define ZMESH_NPU_IOC_ROAM_NR 0x0bU
 
@@ -57,6 +58,8 @@ void zmeshd_datapath_init(struct zmeshd_datapath *dp, const char *bridge, bool f
 	(void)snprintf(dp->bridge, sizeof(dp->bridge), "%s",
 		       (bridge && bridge[0]) ? bridge : "br-lan");
 	(void)snprintf(dp->sysfs_root, sizeof(dp->sysfs_root), "/sys/class/net");
+	(void)snprintf(dp->ecm_defunct_path, sizeof(dp->ecm_defunct_path), "%s",
+		       ZMESH_ECM_DEFUNCT_PATH);
 	dp->nl_ev_fd = -1;
 	dp->nl_cmd_fd = -1;
 	dp->npu_fd = -1;
@@ -102,6 +105,9 @@ zmesh_err_t zmeshd_datapath_open(struct zmeshd_datapath *dp, struct zmeshd_net *
 	if (net)
 		zmeshd_datapath_sync_bridge_ports(dp, net);
 
+	if (dp->fast_offload && dp->ecm_defunct_path[0] &&
+	    access(dp->ecm_defunct_path, W_OK) == 0)
+		dp->ecm_available = true;
 #ifdef __linux__
 	{
 		struct sockaddr_nl sa;
@@ -393,7 +399,7 @@ static void send_fdb_del_one(struct zmeshd_datapath *dp, const uint8_t sta_mac[6
 
 		req.nd.ndm_family  = AF_BRIDGE;
 		req.nd.ndm_ifindex = (int)old_ifindex;
-		req.nd.ndm_state   = NUD_NOARP;
+		req.nd.ndm_state   = (ndm_flags == NTF_SELF) ? 0U : NUD_NOARP;
 		req.nd.ndm_flags   = ndm_flags;
 
 		req.rta.rta_type   = NDA_LLADDR;
@@ -450,8 +456,24 @@ static void invoke_npu_roam_flush(struct zmeshd_datapath *dp,
 			dp->npu_flushed_fdb += req.flushed_fdb;
 			dp->npu_flushed_flows += req.flushed_flows;
 		}
+		return;
 	}
 #endif
+	if (!dp->ecm_probed_absent && dp->ecm_defunct_path[0]) {
+		int efd = open(dp->ecm_defunct_path, O_WRONLY | O_CLOEXEC);
+		if (efd >= 0) {
+			ssize_t wn = write(efd, "1\n", 2U);
+			(void)close(efd);
+			dp->ecm_available = true;
+			if (wn > 0) {
+				dp->npu_roam_flushes++;
+				dp->npu_flushed_flows++;
+			}
+		} else if (errno == ENOENT || errno == ENODEV ||
+			   errno == ENXIO || errno == ENOTDIR) {
+			dp->ecm_probed_absent = true;
+		}
+	}
 }
 
 static void send_rarp_except_port(struct zmeshd_datapath *dp, struct zmeshd_net *net,

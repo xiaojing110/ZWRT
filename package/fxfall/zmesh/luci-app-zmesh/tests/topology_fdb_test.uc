@@ -30,7 +30,7 @@ code = replace(code, 'function build_topology_nodes(',
 	'function read_local_ports() { return global.__port_info; }\n' +
 	'function build_topology_nodes(');
 code = replace(code, "return { 'luci.zmesh': methods };",
-	"global.__topo = build_topology_nodes;\nreturn { 'luci.zmesh': methods };");
+	"global.__topo = build_topology_nodes;\nglobal.__read_lw_orig = read_local_wireless_orig;\nglobal.__match_radio = match_local_radio_row;\nglobal.__local_devs = local_wifi_devices;\nreturn { 'luci.zmesh': methods };");
 
 global.__pipe = (cmd) => {
 	const m = match(cmd, /^iw dev (\S+) station dump/);
@@ -102,18 +102,20 @@ function run_topo(fdb, net_maps, raw_nodes, opts) {
 		[ { al_mac: NODE_A, online: true, backhaul_type: 'wired',
 		    clients: [ { mac: CLI1, conn_type: 'wifi', band: '5G', signal: -55, tx_mbps: 1201, ...data } ] } ]
 	)[NODE_A][0];
-	const no_caps = (c) => c.wifi_gen === 0 && !exists(c, 'kv_11k') && !exists(c, 'kv_11v');
-	const caps = { wifi_gen: 6, kv_11k: true, kv_11v: true };
+	const no_caps = (c) => c.wifi_gen === 0 && !exists(c, 'kv_11k') && !exists(c, 'kv_11v') && !exists(c, 'kv_11r');
+	const caps = { wifi_gen: 6, kv_11k: true, kv_11v: true, kv_11r: true };
 	const sta = remote({ ...caps, phy_mode: '11ac' });
-	check(sta.wifi_gen === 6 && sta.kv_11k === true && sta.kv_11v === true &&
+	check(sta.wifi_gen === 6 && sta.kv_11k === true && sta.kv_11v === true && sta.kv_11r === true &&
 	      sta.band == '5G' && sta.signal == -55 && sta.tx_mbps == 1201, 'remote station reports take precedence');
-	const k = remote({ wifi_gen: 4, kv_11k: true, kv_11v: false });
+	const k = remote({ wifi_gen: 4, kv_11k: true, kv_11v: false, kv_11r: false });
 	const v = remote({ wifi_gen: 0, kv_11v: true });
-	check(k.wifi_gen === 4 && k.kv_11k === true && k.kv_11v === false &&
-	      v.wifi_gen === 0 && !exists(v, 'kv_11k') && v.kv_11v === true, 'generation and K/V are independent');
+	const r = remote({ wifi_gen: 0, kv_11r: true });
+	check(k.wifi_gen === 4 && k.kv_11k === true && k.kv_11v === false && k.kv_11r === false &&
+	      v.wifi_gen === 0 && !exists(v, 'kv_11k') && v.kv_11v === true && !exists(v, 'kv_11r') &&
+	      r.wifi_gen === 0 && !exists(r, 'kv_11k') && r.kv_11r === true, 'generation and K/V/R are independent');
 	check(no_caps(remote({})), 'legacy station rate and band do not imply capabilities');
 	for (let gen in [ '6', 5.5, 8, 3 ])
-		check(no_caps(remote({ wifi_gen: gen, kv_11k: 'false', kv_11v: 1 })), 'reject malformed station fields ' + gen);
+		check(no_caps(remote({ wifi_gen: gen, kv_11k: 'false', kv_11v: 1, kv_11r: 'true' })), 'reject malformed station fields ' + gen);
 	for (let ct in [ 'wired', 'lan' ])
 		check(no_caps(remote({ ...caps, conn_type: ct, phy_mode: '11be' })), 'no wireless badges on ' + ct);
 	check(no_caps(remote({ ...caps, band: 'LAN' })) && no_caps(remote({ ...caps, conn_type: false })),
@@ -122,9 +124,78 @@ function run_topo(fdb, net_maps, raw_nodes, opts) {
 		check(remote({ phy_mode: mode }).wifi_gen === gen, 'remote PHY mode ' + mode);
 	const local = run_topo({}, { ip_by_mac: {}, host_by_mac: {}, arp_alive: {} },
 		[ { al_mac: NODE_A, online: true, clients: [ { mac: CLI1, ...caps } ] } ],
-		{ wifi_clients: [ { mac: CLI1, conn_type: 'wifi', wifi_gen: 5, kv_11k: false, kv_11v: true } ] });
+		{ wifi_clients: [ { mac: CLI1, conn_type: 'wifi', wifi_gen: 5, kv_11k: false, kv_11v: true, kv_11r: false } ] });
 	check(!length(local[NODE_A]) && local.ctrl[0].wifi_gen === 5 && local.ctrl[0].kv_11k === false &&
-	      local.ctrl[0].kv_11v === true, 'local station takes precedence over a stale remote copy');
+	      local.ctrl[0].kv_11v === true && local.ctrl[0].kv_11r === false, 'local station takes precedence over a stale remote copy');
+}
+
+/* Single inferred 5G radio (no band, hwmode=11a, ch=149) stays 5g; dual inferred 5G splits 5gh/5g */
+{
+	const mk_uci = (devs) => ({
+		load: () => true,
+		get: () => null,
+		foreach: (pkg, typ, fn) => {
+			if (pkg == 'wireless' && typ == 'wifi-device')
+				for (let d in devs) fn(d);
+		}
+	});
+	const single = global.__local_devs(mk_uci([
+		{ '.name': 'wifi0', type: 'qcawificfg80211', hwmode: '11a', channel: '149' }
+	]));
+	check(length(single) == 1 && single[0].band == '5g' && single[0].subband == '5g',
+	      'single inferred 5G ch=149 without band stays 5g');
+	const dual = global.__local_devs(mk_uci([
+		{ '.name': 'wifi1', type: 'qcawificfg80211', hwmode: '11a', channel: '149' },
+		{ '.name': 'wifi2', type: 'qcawificfg80211', hwmode: '11a', channel: '36' }
+	]));
+	check(dual[0].subband == '5gh' && dual[1].subband == '5g',
+	      'dual inferred 5G splits ch=149 as 5gh and ch=36 as 5g');
+	const single_row = [ { section: 'wifi0', band: '5g', subband: '5g', disabled: false, live: false } ];
+	check(global.__match_radio(single_row, {}, 'ath0', '', '5g', 149)?.section == 'wifi0',
+	      'match_local_radio_row keeps single 5g ch=149 on 5g row');
+}
+
+/* Multi-5G radio match and local_hapd fallback when hostapd.* ubus objects are absent */
+{
+	const r_list = [
+		{ section: 'wifi0', band: '5g', subband: '5gh', disabled: true, live: false },
+		{ section: 'wifi1', band: '2g', subband: '2g', disabled: true, live: false },
+		{ section: 'wifi2', band: '5g', subband: '5g', disabled: false, live: false }
+	];
+	check(global.__match_radio(r_list, {}, 'ath2', 'wifi2', '5g', 36)?.section == 'wifi2', 'match_local_radio_row prefers parent section');
+	check(global.__match_radio(r_list, {}, 'ath2', '', '5g', 36)?.section == 'wifi2', 'match_local_radio_row falls back to subband and enabled');
+	const orig_uci = global.__uci;
+	global.__uci = {
+		load: () => true,
+		get: (pkg, sec, opt) => (pkg == 'wireless' && opt == 'type') ? 'qcawificfg80211' : null,
+		foreach: (pkg, typ, fn) => {
+			if (pkg == 'wireless' && typ == 'wifi-device') {
+				fn({ '.name': 'wifi0', type: 'qcawificfg80211', channel: '149', htmode: 'HT80', disabled: '1' });
+				fn({ '.name': 'wifi1', type: 'qcawificfg80211', channel: '1', htmode: 'HT40', disabled: '1' });
+				fn({ '.name': 'wifi2', type: 'qcawificfg80211', channel: '36', htmode: 'HT160', txpower: '19', disabled: '0' });
+			}
+		}
+	};
+	const res = global.__read_lw_orig(
+		{ ip_by_mac: {}, host_by_mac: {} },
+		{ ssid: 'Alder Lake' }, {}, 'disabled', {}, {},
+		{ local_hapd: {
+			radios: [ { ifname: 'ath2', parent: 'wifi2', bssid: 'dc:d8:7b:55:e6:aa', ssid: 'Alder Lake', band: 1, channel: 36, bw_mhz: 160, htmode: 'HE160', txpower: 0, chan_util_pct: 5, sta_count: 2 } ],
+			clients: [
+				{ mac: '46:53:1f:64:65:33', bssid: 'dc:d8:7b:55:e6:aa', ifname: 'ath2', ssid: 'Alder Lake', band: '5G', phy_mode: '11ax', wifi_gen: 6, signal: -41, tx_mbps: 2401, rx_mbps: 2401, online_sec: 120, kv_11k: true, kv_11v: true, kv_11r: true },
+				{ mac: '4c:c6:4c:9d:9e:b5', bssid: 'dc:d8:7b:55:e6:aa', ifname: 'ath2', ssid: 'Alder Lake', band: '5G', phy_mode: '11n', wifi_gen: 4, signal: -38, tx_mbps: 6, rx_mbps: 6, online_sec: 300, kv_11k: false, kv_11v: false, kv_11r: false }
+			]
+		} }
+	);
+	global.__uci = orig_uci;
+	const w0 = filter(res.radios, (x) => x.section == 'wifi0')[0];
+	const w1 = filter(res.radios, (x) => x.section == 'wifi1')[0];
+	const w2 = filter(res.radios, (x) => x.section == 'wifi2')[0];
+	check(w0 && !w0.live && w1 && !w1.live && w2 && w2.live && w2.ifname == 'ath2' && w2.channel == 36 && w2.bw_mhz == 160 && w2.txpower == 19 && (w2.driver == 'qcawifi' || w2.driver == 'cnss_pci'),
+	      'local_hapd fallback binds ath2 to wifi2 only');
+	check(length(res.wifi_clients) == 2 && res.wifi_clients[0].kv_11r === true && res.wifi_clients[0].kv_11k === true &&
+	      res.wifi_clients[1].kv_11v === false && res.wifi_clients[1].kv_11r === false,
+	      'local_hapd fallback preserves K/V/R flags');
 }
 
 /* 1. Wired node on lan1 leaks controller direct-wired static client on lan2 */
@@ -266,6 +337,11 @@ function run_topo(fdb, net_maps, raw_nodes, opts) {
 	check(online.backhaul_type == 'fttr' && online.link_rssi_dbm == null &&
 	      online.link_tx_mbps == 2488 && online.link_rx_mbps == 1244, 'live FTTR wins');
 	const offline = peers([ fiber ], sa, { ...onu, online: false })[NODE_A];
+	const stale = peers([ { ...a, gpon_sn: '5445535400000001' } ], sa,
+		{ ...onu, online: false, blocked: true });
+	check(length(keys(stale)) == 2 && !stale[NODE_A].blocked && !stale[NODE_A].fttr_merged &&
+	      !stale[NODE_A].fttr_sn && stale[NODE_A].backhaul_type == '80211s' && stale[NODE_A].link_rssi_dbm == -55,
+	      'an offline optical identity cannot isolate the live wireless peer');
 	check(offline.backhaul_type == '80211s' && offline.link_rssi_dbm == -55, 'fiber down retains mesh');
 }
 

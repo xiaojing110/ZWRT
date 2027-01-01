@@ -29,6 +29,7 @@ enum nnp_coord_inval_kind {
 	NNP_COORD_INVAL_IP6 = 4,
 	NNP_COORD_INVAL_POLICY_TUN = 5,
 	NNP_COORD_INVAL_POLICY_QOS = 6,
+	NNP_COORD_INVAL_PON_L2B = 7,
 };
 
 #define NNP_COORD_INVAL_F_FLUSH_ALL	(1U << 0)
@@ -65,6 +66,8 @@ u64 nnp_coord_get_policy_epoch(const struct nnp_kmod_priv *vpriv);
 /* Atomic-safe asynchronous invalidation enqueue (safe in atomic_notifier) */
 void nnp_coord_inval_async(struct nnp_kmod_priv *vpriv,
 			   const struct nnp_coord_inval_ev *ev);
+void nnp_coord_inval_pon_l2b_async(struct nnp_kmod_priv *vpriv);
+u64 nnp_coord_get_pon_l2b_inval_gen(const struct nnp_kmod_priv *vpriv);
 
 /* Synchronous invalidation dispatch; caller holds `vpriv->base.datapath_lock`. */
 u32 nnp_coord_inval_locked(struct nnp_kmod_priv *vpriv,

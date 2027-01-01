@@ -76,6 +76,7 @@ const char *zmesh_qwrt_last_journal(void);
 uint32_t    zmesh_qwrt_parse_rate_kbps(const char *token);
 int8_t      zmesh_qwrt_calibrate_rssi(int raw_val, bool has_explicit_neg);
 uint8_t     zmesh_qwrt_rssi_to_rcpi(int8_t rssi_dbm);
+bool        zmesh_qwrt_akm_is_ft(const char *val);
 size_t      zmesh_qwrt_parse_wlanconfig_sta(const char *text,
 					    const char *ifname,
 					    const uint8_t bssid[6],

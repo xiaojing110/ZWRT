@@ -650,6 +650,8 @@ function backhaulLabel(bh) {
 		return _('MWDS Wireless');
 	if (bh === 'wds')
 		return _('WDS Wireless');
+	if (bh === 'l2tun')
+		return 'L2TUN';
 	return _('802.11s Wireless Backhaul');
 }
 
@@ -1482,6 +1484,11 @@ function getFpNodeOverflowInfo(planId, nodes, node) {
 	return { unitCount: unitCount, hasOverflow: unitCount > 6, expanded: isFpClientsExpanded(planId, rk) };
 }
 
+/* Window listeners also see contacts outside the captured node. */
+function sameDragPointer(start, e) {
+	return start.pointerId == null || e.pointerId === start.pointerId;
+}
+
 function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 	opts = opts || {};
 	var list = Array.isArray(nodes) ? nodes : [];
@@ -1512,7 +1519,7 @@ function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 	});
 
 
-	var isoMode = !!(floorplan.getView3D && floorplan.getView3D());
+	var isoMode = !!(floorplan.getView3D && floorplan.getView3D() && plan.kind !== 'custom');
 	var isoM = isoMode ? floorplan.isoMatrix(plan) : null;
 	svg._zmeshIsoMatrix = isoM;
 	var edgeHost = svg;
@@ -2054,7 +2061,9 @@ function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 			var p = svg.createSVGPoint();
 			p.x = clientX; p.y = clientY;
 			var m = svg.getScreenCTM();
-			return m ? p.matrixTransform(m.inverse()) : { x: clientX, y: clientY };
+			var pt = m ? p.matrixTransform(m.inverse()) : { x: clientX, y: clientY };
+			/* Room hits, the preview and the saved delta all use plan coordinates. */
+			return isoM ? unprojectIso(isoM, pt.x, pt.y) : pt;
 		}
 		function removeGhost() {
 			if (ghost && ghost.parentNode)
@@ -2302,9 +2311,10 @@ function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 			return;
 		var pw = Math.max(120, Math.round(approxTextPx(text, 10.2) + 20));
 		var ph = 21;
-		var anchorX = cand.x + cand.w - 9;
+		var box = itemScreenRect(cand);
+		var anchorX = box.x + box.w - 9 * box.scale;
 		var px = Math.round(clampNum(anchorX - pw / 2, MARGIN, W - MARGIN - pw));
-		var py = Math.round((cand.y - ph - 6) < MARGIN ? (cand.y + 22) : (cand.y - ph - 6));
+		var py = Math.round(box.y - ph - 6 < MARGIN ? box.y + 22 * box.scale : box.y - ph - 6);
 		dotTipG = svgEl('g', { 'class': 'zmesh-fp-dot-tip', 'pointer-events': 'none' }, [
 			svgEl('rect', {
 				'x': px, 'y': py, 'width': pw, 'height': ph, 'rx': 6,
@@ -2331,9 +2341,10 @@ function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 
 	function showMergeHint(cand) {
 		clearMergeHint();
+		var box = itemScreenRect(cand);
 		mergeOutlineEl = svgEl('rect', {
 			'class': 'zmesh-fp-merge-outline',
-			'x': cand.x - 3, 'y': cand.y - 3, 'width': cand.w + 6, 'height': cand.h + 6,
+			'x': box.x - 3, 'y': box.y - 3, 'width': box.w + 6, 'height': box.h + 6,
 			'rx': modern ? 13 : 9,
 			'fill': 'var(--zmesh-accent-soft)', 'fill-opacity': '0.25',
 			'stroke': 'var(--zmesh-accent)', 'stroke-width': 2,
@@ -2342,8 +2353,8 @@ function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 		var lbl = fpText('Drop to merge', '松开合并');
 		var pw = Math.max(64, Math.round(approxTextPx(lbl, 10.2) + 16));
 		var ph = 19;
-		var px = Math.round(clampNum(cand.cx - pw / 2, MARGIN, W - MARGIN - pw));
-		var py = Math.round(cand.y - ph - 5 < MARGIN ? cand.y + cand.h + 5 : cand.y - ph - 5);
+		var px = Math.round(clampNum(box.cx - pw / 2, MARGIN, W - MARGIN - pw));
+		var py = Math.round(box.y - ph - 5 < MARGIN ? box.y + box.h + 5 : box.y - ph - 5);
 		mergeHintG = svgEl('g', { 'class': 'zmesh-fp-merge-hint', 'pointer-events': 'none' }, [
 			svgEl('rect', {
 				'x': px, 'y': py, 'width': pw, 'height': ph, 'rx': 9.5,
@@ -2362,13 +2373,15 @@ function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 	function findMergeTarget(src) {
 		if (src.kind !== 'client' && src.kind !== 'client_group')
 			return null;
+		var from = itemScreenRect(src);
 		var best = null, bestD = 1e9;
 		nodeGroups.forEach(function(e) {
 			var cand = e.item;
 			if (cand === src || (cand.kind !== 'client' && cand.kind !== 'client_group'))
 				return;
-			var dx = Math.abs(src.cx - cand.cx), dy = Math.abs(src.cy - cand.cy);
-			if (dx < cand.w * 0.55 && dy < cand.h * 0.65) {
+			var to = itemScreenRect(cand);
+			var dx = Math.abs(from.cx - to.cx), dy = Math.abs(from.cy - to.cy);
+			if (dx < to.w * 0.55 && dy < to.h * 0.65) {
 				var d = dx * dx + dy * dy;
 				if (d < bestD) {
 					bestD = d;
@@ -2478,6 +2491,8 @@ function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 				applyMove(lastClientX, lastClientY);
 			}
 			function onMove(ev2) {
+				if (!sameDragPointer(ev, ev2))
+					return;
 				lastClientX = ev2.clientX;
 				lastClientY = ev2.clientY;
 				pendingMove = true;
@@ -2486,31 +2501,32 @@ function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 				if (ev2.cancelable)
 					ev2.preventDefault();
 			}
-			function onUp(ev2) {
-				if (finished)
+			function onEnd(ev2) {
+				if (finished || (ev2.type !== 'blur' && !sameDragPointer(ev, ev2)))
+					return;
+				if (ev2.type === 'lostpointercapture' && ev2.target !== g)
 					return;
 				finished = true;
 				cancelFrame(rafId);
 				rafId = null;
 				window.removeEventListener('pointermove', onMove);
-				window.removeEventListener('pointerup', onUp);
-				window.removeEventListener('pointercancel', onCancel);
-				window.removeEventListener('blur', onCancel);
-				g.removeEventListener('lostpointercapture', onLostCap);
+				window.removeEventListener('pointerup', onEnd);
+				window.removeEventListener('pointercancel', onEnd);
+				window.removeEventListener('blur', onEnd);
+				g.removeEventListener('lostpointercapture', onEnd);
 				if (ev && typeof g.releasePointerCapture === 'function' && ev.pointerId != null) {
 					try { g.releasePointerCapture(ev.pointerId); } catch (e) {}
 				}
 				/* Flush the latest pointer position on normal pointerup. */
-				if (!ev2 || ev2.type === 'pointerup') {
-					if (pendingMove) applyMove(lastClientX, lastClientY);
-					pendingMove = false;
-				}
+				if (ev2.type === 'pointerup' && pendingMove)
+					applyMove(lastClientX, lastClientY);
+				pendingMove = false;
 				g.classList.remove('is-dragging');
 				clearRoomHighlight();
 				clearMergeHint();
 				if (activeTopoDrag && activeTopoDrag.key === item.key)
 					activeTopoDrag = null;
-				var commit = (!ev2 || ev2.type === 'pointerup') && moved;
+				var commit = ev2.type === 'pointerup' && moved;
 				if (commit && mergeTarget) {
 					var merged = mergeFpItems(plan.id, item, mergeTarget, W, H, allItems);
 					if (merged) {
@@ -2564,17 +2580,11 @@ function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 					window.setTimeout(function() { item.justDragged = false; }, 120);
 				}
 			}
-			function onCancel() { onUp({ type: 'pointercancel' }); }
-			function onLostCap(e) {
-				if (finished || (ev.pointerId != null && e && e.pointerId != null && e.pointerId !== ev.pointerId))
-					return;
-				onCancel();
-			}
 			window.addEventListener('pointermove', onMove, { passive: false });
-			window.addEventListener('pointerup', onUp);
-			window.addEventListener('pointercancel', onCancel);
-			window.addEventListener('blur', onCancel);
-			g.addEventListener('lostpointercapture', onLostCap);
+			window.addEventListener('pointerup', onEnd);
+			window.addEventListener('pointercancel', onEnd);
+			window.addEventListener('blur', onEnd);
+			g.addEventListener('lostpointercapture', onEnd);
 			if (ev.cancelable)
 				ev.preventDefault();
 		});
@@ -2957,20 +2967,21 @@ function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 		}
 	}
 
-	function itemScreenScale(it, z) {
+	/* Cards stay upright and keep their size as the plan zooms. Use the
+	 * same SVG bounds for rendering, hit testing and screen overlays. */
+	function itemScreenRect(it, cx, cy) {
+		if (cx == null) cx = it.cx;
+		if (cy == null) cy = it.cy;
 		var base = (isoMode && isoM) ? (it.kind === 'router' ? 0.84 : 0.78) : 1;
-		return Math.round((base / (z || 1)) * 1000) / 1000;
+		var sc = Math.round((base / (svg._zmeshZoom || 1)) * 1000) / 1000;
+		var rw = (it.w || 120) * sc, rh = (it.h || 48) * sc;
+		var sp = (isoMode && isoM) ? floorplan.projectPoint(isoM, cx, cy) : { x: cx, y: cy };
+		return { x: sp.x - rw / 2, y: sp.y - rh / 2, w: rw, h: rh, cx: sp.x, cy: sp.y, scale: sc };
 	}
 
 	function resolveScreenOverlaps(z, draggingItem) {
 		var placed = [];
 		var gap = 6 / (z || 1);
-		function rectFor(it, cx, cy) {
-			var sc = itemScreenScale(it, z);
-			var rw = (it.w || 120) * sc, rh = (it.h || 48) * sc;
-			var sp = (isoMode && isoM) ? floorplan.projectPoint(isoM, cx, cy) : { x: cx, y: cy };
-			return { x: sp.x - rw / 2, y: sp.y - rh / 2, w: rw, h: rh, cx: sp.x, cy: sp.y };
-		}
 		function overlapArea(a, b) {
 			var ox = Math.min(a.x + a.w + gap, b.x + b.w) - Math.max(a.x - gap, b.x);
 			var oy = Math.min(a.y + a.h + gap, b.y + b.h) - Math.max(a.y - gap, b.y);
@@ -2982,7 +2993,7 @@ function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 			if (!it || typeof it.cx !== 'number' || typeof it.cy !== 'number')
 				return;
 			if (it.kind === 'router' || it.fixed || it === draggingItem)
-				placed.push(rectFor(it, it.cx, it.cy));
+				placed.push(itemScreenRect(it));
 		});
 		var changed = false;
 		nodeGroups.forEach(function(ng) {
@@ -2996,10 +3007,8 @@ function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 				it._autoBaseCy = it.cy;
 			}
 			var baseCx = it._autoBaseCx, baseCy = it._autoBaseCy;
-			var sc = itemScreenScale(it, z);
-			var rw = (it.w || 120) * sc, rh = (it.h || 48) * sc;
-			var anchorSp = (isoMode && isoM) ? floorplan.projectPoint(isoM, baseCx, baseCy) : { x: baseCx, y: baseCy };
-			var r0 = { x: anchorSp.x - rw / 2, y: anchorSp.y - rh / 2, w: rw, h: rh };
+			var r0 = itemScreenRect(it, baseCx, baseCy);
+			var rw = r0.w, rh = r0.h;
 			var hit0 = 0;
 			for (var pi = 0; pi < placed.length; pi++) hit0 += overlapArea(r0, placed[pi]);
 			var bestCx = baseCx, bestCy = baseCy, bestRect = r0;
@@ -3010,16 +3019,16 @@ function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 					var dirs = 12 + ring * 4;
 					for (var di = 0; di < dirs; di++) {
 						var ang = (Math.PI * 2 * di) / dirs;
-						var candSx = anchorSp.x + Math.cos(ang) * stepX * ring;
-						var candSy = anchorSp.y + Math.sin(ang) * stepY * ring;
+						var candSx = r0.cx + Math.cos(ang) * stepX * ring;
+						var candSy = r0.cy + Math.sin(ang) * stepY * ring;
 						if (candSx - rw / 2 < 8 || candSx + rw / 2 > W - 8 || candSy - rh / 2 < 8 || candSy + rh / 2 > H - 8)
 							continue;
 						var planPt = (isoMode && isoM) ? unprojectIso(isoM, candSx, candSy) : { x: candSx, y: candSy };
 						var clamped = clampCenter(planPt.x, planPt.y, it);
-						var cr = rectFor(it, clamped.x, clamped.y);
+						var cr = itemScreenRect(it, clamped.x, clamped.y);
 						var ov = 0;
 						for (var pj = 0; pj < placed.length; pj++) ov += overlapArea(cr, placed[pj]);
-						var dist = Math.hypot(cr.cx - anchorSp.x, cr.cy - anchorSp.y);
+						var dist = Math.hypot(cr.cx - r0.cx, cr.cy - r0.cy);
 						var cost = ov * 1000 + dist;
 						if (cost < bestCost) {
 							bestCost = cost;
@@ -3053,14 +3062,12 @@ function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 			var it = ng && ng.item, el = ng && ng.g;
 			if (!it || !el || typeof it.cx !== 'number' || typeof it.cy !== 'number')
 				return;
-			var sp = (isoMode && isoM) ? floorplan.projectPoint(isoM, it.cx, it.cy) : { x: it.cx, y: it.cy };
-			var scale = itemScreenScale(it, z);
+			var box = itemScreenRect(it);
 			el.setAttribute('display', 'inline');
-			var w = (it.w || 120) * scale, h = (it.h || 48) * scale;
-			if (Math.abs(scale - 1) < 0.001)
-				el.setAttribute('transform', 'translate(' + (Math.round((sp.x - w / 2) * 10) / 10) + ',' + (Math.round((sp.y - h / 2) * 10) / 10) + ')');
-			else
-				el.setAttribute('transform', 'translate(' + (Math.round((sp.x - w / 2) * 10) / 10) + ',' + (Math.round((sp.y - h / 2) * 10) / 10) + ') scale(' + scale + ')');
+			var transform = 'translate(' + Math.round(box.x * 10) / 10 + ',' + Math.round(box.y * 10) / 10 + ')';
+			if (box.scale !== 1)
+				transform += ' scale(' + box.scale + ')';
+			el.setAttribute('transform', transform);
 		});
 		if (layoutChanged)
 			edgeViews.forEach(function(e2) { e2.layout(); });
@@ -3072,16 +3079,13 @@ function renderFloorplanTopologySvg(nodes, onSelectNode, opts) {
 		if (typeof labelLayer.setAttribute === 'function')
 			labelLayer.setAttribute('pointer-events', 'none');
 		var placeRoomLabels = function() {
-			var z = svg._zmeshZoom || 1;
 			var obstacles = [];
 			nodeGroups.forEach(function(ng) {
 				var it = ng && ng.item;
 				if (it && typeof it.cx === 'number' && typeof it.cy === 'number') {
-					var sc = itemScreenScale(it, z);
-					var ow = (it.w || 120) * sc, oh = (it.h || 48) * sc;
-					var center = (isoMode && isoM) ? floorplan.projectPoint(isoM, it.cx, it.cy) : { x: it.cx, y: it.cy };
-					obstacles.push({ x: center.x - ow / 2 - 3, y: center.y - oh / 2 - 3,
-						w: ow + 6, h: oh + 6, weight: it.kind === 'router' ? 5 : 2 });
+					var box = itemScreenRect(it);
+					obstacles.push({ x: box.x - 3, y: box.y - 3,
+						w: box.w + 6, h: box.h + 6, weight: it.kind === 'router' ? 5 : 2 });
 				}
 			});
 			var labelAnchor = (isoMode && edgeHost && edgeHost.parentNode === svg)
@@ -3636,8 +3640,12 @@ function renderMeshTopologySvg(nodes, onSelectNode, opts) {
 				var cur = toSvg(clientX, clientY);
 				var nx = startX + (cur.x - start.x);
 				var ny = startY + (cur.y - start.y);
-				item.x = Math.round(clampNum(nx, 4, Math.max(4, width - item.w - 4)));
-				item.y = Math.round(clampNum(ny, 4, Math.max(4, height - item.h - 4)));
+				placeNode(Math.round(clampNum(nx, 4, Math.max(4, width - item.w - 4))),
+					Math.round(clampNum(ny, 4, Math.max(4, height - item.h - 4))));
+			}
+			function placeNode(x, y) {
+				item.x = x;
+				item.y = y;
 				item.cy = Math.round(item.y + item.h / 2);
 				g.setAttribute('transform', 'translate(' + item.x + ',' + item.y + ')');
 				item.adjEdges.forEach(function(e2) { if (e2.layout) e2.layout(); });
@@ -3650,6 +3658,8 @@ function renderMeshTopologySvg(nodes, onSelectNode, opts) {
 				applyMove(lastClientX, lastClientY);
 			}
 			function onMove(ev2) {
+				if (!sameDragPointer(ev, ev2))
+					return;
 				lastClientX = ev2.clientX;
 				lastClientY = ev2.clientY;
 				pendingMove = true;
@@ -3658,47 +3668,45 @@ function renderMeshTopologySvg(nodes, onSelectNode, opts) {
 				if (ev2.cancelable)
 					ev2.preventDefault();
 			}
-			function onUp(ev2) {
-				if (finished)
+			function onEnd(ev2) {
+				if (finished || (ev2.type !== 'blur' && !sameDragPointer(ev, ev2)))
+					return;
+				if (ev2.type === 'lostpointercapture' && ev2.target !== g)
 					return;
 				finished = true;
 				cancelFrame(rafId);
 				rafId = null;
 				window.removeEventListener('pointermove', onMove);
-				window.removeEventListener('pointerup', onUp);
-				window.removeEventListener('pointercancel', onCancel);
-				window.removeEventListener('blur', onCancel);
-				g.removeEventListener('lostpointercapture', onLostCap);
+				window.removeEventListener('pointerup', onEnd);
+				window.removeEventListener('pointercancel', onEnd);
+				window.removeEventListener('blur', onEnd);
+				g.removeEventListener('lostpointercapture', onEnd);
 				if (ev && typeof g.releasePointerCapture === 'function' && ev.pointerId != null) {
 					try { g.releasePointerCapture(ev.pointerId); } catch (e) {}
 				}
-				if (!ev2 || ev2.type === 'pointerup') {
-					if (pendingMove) applyMove(lastClientX, lastClientY);
-					pendingMove = false;
-				}
+				if (ev2.type === 'pointerup' && pendingMove)
+					applyMove(lastClientX, lastClientY);
+				pendingMove = false;
 				g.classList.remove('is-dragging');
 				if (activeTopoDrag && activeTopoDrag.key === item.key)
 					activeTopoDrag = null;
-				if (ev2 && ev2.type === 'pointerup' && moved) {
+				if (ev2.type === 'pointerup' && moved) {
 					positions[item.key] = {
 						x: Math.round(item.x - item.baseX),
 						y: Math.round(item.y - item.baseY)
 					};
 					saveTopoPositions(style, positions);
 					window.setTimeout(function() { item.justDragged = false; }, 120);
+				} else if (moved) {
+					placeNode(startX, startY);
+					item.justDragged = false;
 				}
 			}
-			function onCancel() { onUp({ type: 'pointercancel' }); }
-			function onLostCap(e) {
-				if (finished || (ev.pointerId != null && e && e.pointerId != null && e.pointerId !== ev.pointerId))
-					return;
-				onCancel();
-			}
 			window.addEventListener('pointermove', onMove, { passive: false });
-			window.addEventListener('pointerup', onUp);
-			window.addEventListener('pointercancel', onCancel);
-			window.addEventListener('blur', onCancel);
-			g.addEventListener('lostpointercapture', onLostCap);
+			window.addEventListener('pointerup', onEnd);
+			window.addEventListener('pointercancel', onEnd);
+			window.addEventListener('blur', onEnd);
+			g.addEventListener('lostpointercapture', onEnd);
 			if (ev.cancelable)
 				ev.preventDefault();
 		});
@@ -4136,8 +4144,12 @@ function renderClientBandPills(c) {
 			out.push(pill('warn', _('Guest')));
 		else if (c.vap_role === 'iot')
 			out.push(pill('cyan', 'IoT'));
-		if (c.kv_11k || c.kv_11v)
-			out.push(pill('muted', (c.kv_11k && c.kv_11v) ? '11k/v' : (c.kv_11v ? '11v' : '11k')));
+		var kvr = [];
+		if (c.kv_11k) kvr.push('k');
+		if (c.kv_11v) kvr.push('v');
+		if (c.kv_11r) kvr.push('r');
+		if (kvr.length)
+			out.push(pill('muted', '11' + kvr.join('/')));
 	}
 	if (c.pinned_node)
 		out.push(pill('cyan', _('Pin Node:') + (c.pinned_node_name || c.pinned_node)));

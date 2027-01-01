@@ -191,8 +191,11 @@ return view.extend({
 			guestBox.style.display = guestEn.checked ? 'flex' : 'none';
 		});
 
-		var extraBssState = (Array.isArray(cfg.extra_bss) ? cfg.extra_bss : []).map(function(b) {
+		var removedBss = [];
+		function copyBss(b) {
 			return {
+				section: b.section || '',
+				vlan_id: Number(b.vlan_id) || 0,
 				enabled: b.enabled !== false,
 				band: b.band || 'both',
 				ssid: b.ssid || '',
@@ -201,7 +204,22 @@ return view.extend({
 				hidden: !!b.hidden,
 				isolate: !!b.isolate
 			};
-		});
+		}
+
+		// Keep a local snapshot. Never post a stale table on an unrelated save.
+		var extraBssState = (Array.isArray(cfg.extra_bss) ? cfg.extra_bss : []).map(copyBss);
+		var savedBss = JSON.stringify(extraBssState);
+		function saveSettings(payload) {
+			if (!payload.extra_bss)
+				return api.saveQuick(payload);
+			// Do not send the old keys back as a concurrency check.
+			return api.getConfig().then(function(current) {
+				if (!current || !Array.isArray(current.extra_bss) ||
+				    JSON.stringify(current.extra_bss.map(copyBss)) !== savedBss)
+					return { ok: false, error: _('Additional wireless networks changed. Reload the page before saving.') };
+				return api.saveQuick(payload);
+			});
+		}
 
 		var bssTableHost = E('div');
 		function isFormLocked() {
@@ -249,6 +267,9 @@ return view.extend({
 				var eSel = E('select', { 'class': 'zmesh-select zmesh-select-sm', 'disabled': dis, 'change': function() { item.encryption = this.value; } }, [
 					E('option', { 'value': 'psk2', 'selected': item.encryption === 'psk2' ? 'selected' : null }, 'WPA2-PSK'),
 					E('option', { 'value': 'sae-mixed', 'selected': item.encryption === 'sae-mixed' ? 'selected' : null }, 'WPA2/WPA3'),
+					E('option', { 'value': 'sae', 'selected': item.encryption === 'sae' ? 'selected' : null }, 'WPA3-SAE'),
+					[ 'psk-mixed', 'psk2+ccmp', 'owe' ].indexOf(item.encryption) >= 0
+						? E('option', { 'value': item.encryption, 'selected': 'selected' }, [ item.encryption ]) : null,
 					E('option', { 'value': 'none', 'selected': item.encryption === 'none' ? 'selected' : null }, [ _('Open') ])
 				]);
 				var kIn = E('input', { 'class': 'zmesh-input zmesh-input-sm', 'type': 'password', 'value': item.key, 'disabled': dis, 'placeholder': _('8-63 chars'), 'input': function() { item.key = this.value; } });
@@ -258,11 +279,16 @@ return view.extend({
 					E('label', { 'style': 'font-size:11px;color:var(--zmesh-muted);display:inline-flex;align-items:center;gap:3px;cursor:pointer;white-space:nowrap;' }, [ showBssPwd, _('Show passphrase') ])
 				]);
 				var isoChk = E('input', { 'type': 'checkbox', 'checked': item.isolate ? 'checked' : null, 'disabled': dis, 'change': function() { item.isolate = this.checked; } });
-				var delBtn = E('button', { 'class': 'zmesh-btn zmesh-btn-sm zmesh-btn-danger', 'type': 'button', 'disabled': dis, 'click': function() { extraBssState.splice(idx, 1); renderBssSlots(); } }, _('Remove'));
+				var delBtn = E('button', { 'class': 'zmesh-btn zmesh-btn-sm zmesh-btn-danger', 'type': 'button', 'disabled': dis, 'click': function() {
+					if (item.section)
+						removedBss.push(item.section);
+					extraBssState.splice(idx, 1);
+					renderBssSlots();
+				} }, _('Remove'));
 				return E('tr', {}, [
 					E('td', {}, enChk),
 					E('td', {}, bandSel),
-					E('td', {}, sIn),
+					E('td', {}, item.vlan_id ? [ sIn, E('small', {}, [ 'VLAN ' + item.vlan_id ]) ] : sIn),
 					E('td', {}, eSel),
 					E('td', {}, kCell),
 					E('td', {}, isoChk),
@@ -340,8 +366,12 @@ return view.extend({
 					return;
 				var wantOn = !!enInput.checked;
 				var requestedRole = roleSel.value;
+				var submittedRemovals = removedBss.slice();
+				var submittedRows = extraBssState.slice();
+				var snapshot = submittedRows.map(copyBss);
+				var changed = submittedRemovals.length || JSON.stringify(snapshot) !== savedBss;
 				saveBtn.setAttribute('disabled', 'disabled');
-				return api.saveQuick({
+				return saveSettings({
 					enabled: wantOn,
 					arch_mode: archSel.value,
 					role: requestedRole,
@@ -369,11 +399,37 @@ return view.extend({
 					guest_ssid: guestSsid.value,
 					guest_key: guestKey.value,
 					guest_duration_hours: Number(guestDurSel.value),
-					extra_bss: extraBssState
+					extra_bss: changed ? snapshot : undefined,
+					removed_bss: submittedRemovals
 				}).then(function(r) {
 					if (!r || r.ok !== true)
 						return ui.addTimeLimitedNotification(null, E('p', {}, [ String(r && r.error ||
 							_('Could not confirm that the Mesh settings were saved. Reload this page to check.')) ]), 4000, 'danger');
+					removedBss.splice(0, submittedRemovals.length);
+					// Accept the stored names without discarding edits made during the request.
+					var repaint = false;
+					if (Array.isArray(r.extra_bss_sections))
+						submittedRows.forEach(function(row, i) {
+							var name = r.extra_bss_sections[i];
+							var ssid = r.extra_bss_ssids && r.extra_bss_ssids[i];
+							if (typeof ssid === 'string' && ssid !== snapshot[i].ssid) {
+								if (row.ssid === snapshot[i].ssid) {
+									row.ssid = ssid;
+									repaint = true;
+								}
+								snapshot[i].ssid = ssid;
+							}
+							if (row.section || !name)
+								return;
+							row.section = snapshot[i].section = name;
+							row.vlan_id = snapshot[i].vlan_id = 0;
+							if (extraBssState.indexOf(row) < 0)
+								removedBss.push(name);
+						});
+					if (changed)
+						savedBss = JSON.stringify(snapshot);
+					if (repaint)
+						renderBssSlots();
 					profileSource = r.wifi_profile_source;
 					// Keep a newer selection made while the request was in flight.
 					if (roleSel.value === requestedRole && r.role !== requestedRole &&

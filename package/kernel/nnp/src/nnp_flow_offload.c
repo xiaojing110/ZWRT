@@ -1549,16 +1549,6 @@ static void nnp_zcam_attach_meta_locked(struct nnp_kmod_priv *vpriv,
 	}
 }
 
-static inline bool nnp_is_wifi_in_hw_port(const struct nnp_kmod_priv *vpriv,
-					  u8 hw_port)
-{
-	if (vpriv->base.is_zx279132)
-		return (hw_port >= 49U && hw_port <= 50U) ||
-		       (hw_port >= 16U && hw_port <= 47U);
-	return (hw_port >= 49U && hw_port <= 53U) ||
-	       (hw_port >= 16U && hw_port <= 18U);
-}
-
 static inline bool nnp_is_wifi_out_hw_port(const struct nnp_kmod_priv *vpriv,
 					   u8 hw_port)
 {
