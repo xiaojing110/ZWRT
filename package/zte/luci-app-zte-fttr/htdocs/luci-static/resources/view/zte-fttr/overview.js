@@ -80,12 +80,12 @@ return view.extend({
 
 		var o = s.option(form.ListValue, 'target', '目标固件槽位');
 		o.value('auto', '自动识别厂商 / .tar.gz 压缩包自动试探（推荐）');
-		o.value('fpga_firmware.bin', 'Xilinx 7 系列 (fpga_firmware.bin)');
-		o.value('fpga_firmware_zg.bin', '紫光同创 PG2L100H (fpga_firmware_zg.bin)');
-		o.value('fpga_firmware_zg_5.bin', '紫光同创 5 系列变体 (fpga_firmware_zg_5.bin)');
+		o.value('fpga_firmware.bin', 'Xilinx 7 系列槽位');
+		o.value('fpga_firmware_zg.bin', '紫光同创 PG2L100H 槽位');
+		o.value('fpga_firmware_zg_5.bin', '紫光同创 5 系列变体槽位');
 		o.rmempty = false;
 
-		o = s.option(form.DummyValue, '_bitstream', '原厂 FPGA 比特流 (.bin / .tar.gz)');
+		o = s.option(form.DummyValue, '_bitstream', '外部 FPGA 比特流 (.bin / .tar.gz)');
 		o.renderWidget = function() {
 			var fileInput = E('input', {
 				'type': 'file',
@@ -128,7 +128,7 @@ return view.extend({
 			E('div', { 'style': 'color:var(--zfttr-muted);font-family:var(--zfttr-mono);font-size:11.5px;margin-top:2px;' },
 				[ 'FPGA UID: ' + uidTxt ]),
 			E('div', { 'style': 'color:var(--zfttr-muted);margin-top:4px;' },
-				[ '开源固件不内置闭源比特流。可将原厂 /kmodule/ 中的 fpga_firmware.bin、fpga_firmware_zg.bin、fpga_firmware_zg_5.bin 打包为一个 .tar.gz 直接上传（推荐），也可上传单个 .bin。' ]),
+				[ '开源固件不内置闭源比特流。可将自行备份的 FPGA 比特流（单个 .bin 或三合一 .tar.gz 压缩包，推荐 .tar.gz）直接上传并自动匹配激活。' ]),
 			E('div', { 'style': 'color:var(--zfttr-muted);margin-top:3px;' },
 				[ '上传 .tar.gz 后会自动解包并按序试灌、4 寄存器活检，匹配成功后自动清理不匹配的冗余固件并持久化至 /lib/firmware/zte/（保留配置升级自动继承）。' ])
 		]);
@@ -148,7 +148,7 @@ return view.extend({
 					errEl.style.display = 'none';
 					m.save(null, true).then(function() {
 						if (!selectedFile) {
-							errEl.textContent = '请先点击“选择 .bin / .tar.gz 文件…”选取原厂 fpga_firmware*.bin 或三合一 .tar.gz 压缩包。';
+							errEl.textContent = '请先点击“选择 .bin / .tar.gz 文件…”选取外部 FPGA 比特流 (.bin) 或多型号 .tar.gz 压缩包。';
 							errEl.style.display = '';
 							return;
 						}
@@ -170,7 +170,7 @@ return view.extend({
 								progWrap.style.display = 'none';
 								var baseErr = (res && res.error) ? res.error : 'FPGA 比特流热激活失败';
 								if (baseErr.indexOf('load_failed') !== -1 || baseErr.indexOf('non-ready') !== -1) {
-									baseErr += ' — 所选固件可能与本机 FPGA 芯片型号不匹配（不会损伤硬件），请改试原厂 /kmodule/ 中其它 fpga_firmware*.bin 文件。';
+									baseErr += ' — 所选固件可能与本机 FPGA 芯片型号不匹配（不会损伤硬件），请改试其他型号对应的比特流文件。';
 								}
 								errEl.textContent = baseErr;
 								errEl.style.display = '';
@@ -196,7 +196,7 @@ return view.extend({
 				}
 			}, [ '上传并热激活' ]);
 
-			ui.showModal([ 'ZX279132 原厂 FPGA 固件导入与热激活' ], [
+			ui.showModal([ 'ZX279132 FPGA 比特流导入与热激活' ], [
 				E('div', { 'class': 'zfttr-modal' }, [
 					errEl,
 					infoBox,
@@ -316,7 +316,7 @@ return view.extend({
 		if (!data || !data.supported) {
 			return E('div', { 'class': 'zfttr-card' }, [
 				E('h3', { 'class': 'zfttr-title' }, '当前机型未检测到 FTTR 下行伴随光模块'),
-				E('p', { 'class': 'zfttr-sub' }, '本功能需要搭载 ZX279132 原厂 FPGA OLT（如 G7615 V1、G7615A、HX5-FM1Pro、G100）或 ZX279201 伴随 mini-OLT（如 G7615AV5、G7615V2、G100P-17N3）与 UX3326/UX3326S 下行 BOSA 的 FTTR 主网关硬件。')
+				E('p', { 'class': 'zfttr-sub' }, '本功能需要搭载 ZX279132 FPGA OLT（如 G7615 V1、G7615A、HX5-FM1Pro、G100）或 ZX279201 伴随 mini-OLT（如 G7615AV5、G7615V2、G100P-17N3）与 UX3326/UX3326S 下行 BOSA 的 FTTR 主网关硬件。')
 			]);
 		}
 
@@ -365,7 +365,7 @@ return view.extend({
 		});
 
 		var standbyDesc = isFpga132 ?
-			'ZX279132 下行 FPGA GPON OLT 与下行 BOSA 激光器处于低功耗待机态，fttr0 处于无载波隔离态，完全不影响外部 2.5G 网口 (lan1) / 10G SFP+ 光口 (eth0) 正常工作。如需启用，请先导入原厂 FPGA 比特流并前往「配置与准入」勾选“启用 FTTR 下行光口”。' :
+			'ZX279132 下行 FPGA GPON OLT 与下行 BOSA 激光器处于低功耗待机态，fttr0 处于无载波隔离态，完全不影响外部 2.5G 网口 (lan1) / 10G SFP+ 光口 (eth0) 正常工作。如需启用，请先导入外部 FPGA 比特流并前往「配置与准入」勾选“启用 FTTR 下行光口”。' :
 			'ZX279201 下行 GPON OLT SerDes 与下行 BOSA 激光器已关断，fttr0 处于无载波隔离态，完全不影响 2.5G 网口 (lan1) 正常工作。如需启用，请前往「配置与准入」勾选“启用 FTTR 下行光口”并保存。';
 
 		var fpgaTooltip = isFpga132 ? (
@@ -379,8 +379,8 @@ return view.extend({
 			(isFpga132 && !fpgaReady) ? E('div', { 'class': 'zfttr-card', 'style': 'border-left:4px solid var(--zfttr-warn);' }, [
 				E('div', { 'class': 'zfttr-head', 'style': 'margin-bottom:0;' }, [
 					E('div', {}, [
-						E('h3', { 'class': 'zfttr-title' }, [ 'ZX279132 原厂 FPGA 比特流尚未加载（安全待机中）' ]),
-						E('div', { 'class': 'zfttr-sub' }, [ '当前状态：' + (olt.fpga_state || 'missing_bitstream') + '。可将原厂 /kmodule/ 中的三款 fpga_firmware*.bin 打包为 .tar.gz 一键导入（自动探测型号并清理冗余），或导入单个 .bin 热激活下行 GPON OLT。' ])
+						E('h3', { 'class': 'zfttr-title' }, [ 'ZX279132 FPGA 比特流尚未加载（安全待机中）' ]),
+						E('div', { 'class': 'zfttr-sub' }, [ '当前状态：' + (olt.fpga_state || 'missing_bitstream') + '。可将自行备份的 FPGA 比特流打包为 .tar.gz 一键导入（自动探测型号并清理冗余），或导入单个 .bin 热激活下行 GPON OLT。' ])
 					]),
 					E('div', { 'class': 'zfttr-actions' }, [
 						E('button', {
@@ -389,7 +389,7 @@ return view.extend({
 							'click': function() {
 								self.openFpgaModal(data, container);
 							}
-						}, [ '导入/激活原厂 FPGA 固件' ])
+						}, [ '导入/激活 FPGA 比特流' ])
 					])
 				])
 			]) : '',

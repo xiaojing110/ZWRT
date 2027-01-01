@@ -41,17 +41,17 @@ return view.extend({
 			E('option', { 'value': 'auto', 'selected': cfg.auth_mode !== 'whitelist' ? 'selected' : null }, '自动准入（即插即用自动测距上线）'),
 			E('option', { 'value': 'whitelist', 'selected': cfg.auth_mode === 'whitelist' ? 'selected' : null }, '严格 SN 白名单准入')
 		]);
-		/* 0 = 原厂默认值，必须原样保留（不能用 || 兜底） */
+		/* 0 = 硬件默认值，必须原样保留（不能用 || 兜底） */
 		var mbpsVal = function(v) { return (v === null || v === undefined || v === '') ? '0' : String(v); };
 		var mbpsOut = function(el) { var v = String(el.value).trim(); return v === '' ? 0 : Number(v); };
 		var dbaMode = (cfg.dba_mode === 'hw' || cfg.dba_mode === 'auto') ? cfg.dba_mode : 'static';
 		var dbaSel = E('select', { 'class': 'zfttr-select' }, [
 			E('option', { 'value': 'static', 'selected': dbaMode === 'static' ? 'selected' : null }, '静态平分（默认：每帧固定平分给各从光猫）'),
 			E('option', { 'value': 'auto', 'selected': dbaMode === 'auto' ? 'selected' : null }, '自动（2x 机型用硬件 DBA；原生 1.244G 接收用静态平分）'),
-			E('option', { 'value': 'hw', 'selected': dbaMode === 'hw' ? 'selected' : null }, '硬件 DBA（原厂方式，按从光猫上报的需求分配）')
+			E('option', { 'value': 'hw', 'selected': dbaMode === 'hw' ? 'selected' : null }, '硬件 DBA（动态模式，按从光猫上报的需求分配）')
 		]);
-		var gMbps = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '0', 'max': '2488', 'value': mbpsVal(cfg.guaranteed_mbps), 'placeholder': '0 = 原厂默认' });
-		var mMbps = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '0', 'max': '2488', 'value': mbpsVal(cfg.max_mbps), 'placeholder': '0 = 原厂默认' });
+		var gMbps = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '0', 'max': '2488', 'value': mbpsVal(cfg.guaranteed_mbps), 'placeholder': '0 = 硬件默认' });
+		var mMbps = E('input', { 'class': 'zfttr-input', 'type': 'number', 'min': '0', 'max': '2488', 'value': mbpsVal(cfg.max_mbps), 'placeholder': '0 = 硬件默认' });
 		var dbaReasons = {
 			'config': '配置为静态平分',
 			'native_rx': '本机上行为原生 1.244G 接收，自动模式不用硬件 DBA',
@@ -164,7 +164,7 @@ return view.extend({
 			]);
 		});
 
-		/* 各从光猫的管理地址（ZWRT：管理子网租约；原厂：局域网租约，尽力匹配） */
+		/* 各从光猫的管理地址（ZWRT：管理子网租约；非 ZWRT：局域网租约，尽力匹配） */
 		var mlSlaves = Array.isArray(ml.slaves) ? ml.slaves : null;
 		var aliasBySn = {};
 		onus.forEach(function(o) { if (o.sn) aliasBySn[o.sn] = o.alias; });
@@ -178,7 +178,7 @@ return view.extend({
 			switch (s.mgmt_state) {
 			case 'off': return api.pill('muted', '管理 VLAN 未启用');
 			case 'probing': return api.pill('warn', '识别中');
-			case 'stock': return api.pill('muted', '原厂从光猫，不下发');
+			case 'stock': return api.pill('muted', '出厂系统从光猫，不下发');
 			case 'declined': return api.pill('muted', '从光猫未接受管理 VLAN');
 			case 'no-iphost': return api.pill('warn', '从光猫不支持 IP host');
 			case 'provisioned': return api.pill('ok', '已下发');
@@ -229,7 +229,7 @@ return view.extend({
 			var name = (s.onu_id >= 0 ? ('#' + s.onu_id + ' ') : '') + (aliasBySn[s.sn] || s.sn || '-');
 			return E('tr', {}, [
 				E('td', {}, [ E('div', {}, [ name ]), E('div', { 'style': 'color:var(--zfttr-muted);font-size:12px;' }, [ String(s.model || '-') ]) ]),
-				E('td', {}, s.zwrt ? api.pill('ok', 'ZWRT') : (s.kind === 'stock' ? api.pill('muted', '原厂') : api.pill('muted', '未识别'))),
+				E('td', {}, s.zwrt ? api.pill('ok', 'ZWRT') : (s.kind === 'stock' ? api.pill('muted', '出厂系统') : api.pill('muted', '未识别'))),
 				E('td', {}, s.online ? mgStateText(s) : api.pill('muted', '离线')),
 				E('td', {}, slaveAddr(s))
 			]);
@@ -302,8 +302,8 @@ return view.extend({
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '从光猫准入认证模式'), authSel ]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '透传 IPTV 组播 VLAN (0=关闭)'), iptvVid ]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '上行带宽分配（DBA，修改后重启 FTTR 服务）'), E('div', {}, [ dbaSel, E('br'), dbaStatus ]) ]),
-					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '每个从光猫保证上行带宽 (Mbps，仅硬件 DBA，0 = 原厂 1.6)'), gMbps ]),
-					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '每个从光猫上行带宽上限 (Mbps，仅硬件 DBA，0 = 原厂 1230)'), mMbps ]),
+					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '每个从光猫保证上行带宽 (Mbps，仅硬件 DBA，0 = 默认 1.6)'), gMbps ]),
+					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '每个从光猫上行带宽上限 (Mbps，仅硬件 DBA，0 = 默认 1230)'), mMbps ]),
 					E('div', { 'class': 'zfttr-actions' }, [
 						E('button', {
 							'type': 'button',
@@ -462,7 +462,7 @@ return view.extend({
 						])
 					])
 				]),
-				mlSlaves ? E('div', { 'class': 'zfttr-sub', 'style': 'margin:14px 0 8px;' }, '各从光猫的管理地址：ZWRT 从光猫在管理 VLAN 上获取地址；原厂从光猫不下发管理 VLAN（ZWRT 从光猫没有管理地址时也一样），按主光猫学到的该从光猫下的 MAC 从局域网 DHCP 租约中尽力匹配，主机名含型号的作为其地址。') : '',
+				mlSlaves ? E('div', { 'class': 'zfttr-sub', 'style': 'margin:14px 0 8px;' }, '各从光猫的管理地址：ZWRT 从光猫在管理 VLAN 上获取地址；出厂系统从光猫不下发管理 VLAN（ZWRT 从光猫没有管理地址时也一样），按主光猫学到的该从光猫下的 MAC 从局域网 DHCP 租约中尽力匹配，主机名含型号的作为其地址。') : '',
 				mlSlaves ? E('div', { 'class': 'zfttr-table-wrap' }, [
 					E('table', { 'class': 'zfttr-table' }, [
 						E('thead', {}, E('tr', {}, [ E('th', {}, '从光猫'), E('th', {}, '类型'), E('th', {}, '管理 VLAN 状态'), E('th', {}, '地址') ])),

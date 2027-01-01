@@ -14,6 +14,10 @@
 #include <linux/fs.h>
 #include <linux/if_vlan.h>
 #include <linux/io.h>
+#include <linux/ip.h>
+#include <linux/ipv6.h>
+#include <linux/jhash.h>
+#include <linux/jiffies.h>
 #include <linux/ktime.h>
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
@@ -21,12 +25,14 @@
 #include <linux/mutex.h>
 #include <linux/netdevice.h>
 #include <linux/poll.h>
+#include <linux/rcupdate.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
 #include <linux/unaligned.h>
+#include <linux/vmalloc.h>
 #include <net/net_namespace.h>
 #if IS_BUILTIN(CONFIG_NET_DSA)
 #include <net/dsa.h>
@@ -43,6 +49,49 @@
 #define NNP_CTL_WOE_MAX_VPORTS		16U
 #define NNP_CTL_WOE_MAX_STAS		64U
 #define NNP_CTL_USB_MAX_DEVS		8U
+#define NNP_TUN_DIRECT_BUCKETS		1024U
+#define NNP_TUN_DIRECT_WAYS		4U
+#define NNP_TUN_DIRECT_SLOTS		(NNP_TUN_DIRECT_BUCKETS * NNP_TUN_DIRECT_WAYS)
+#define NNP_TUN_DIRECT_DEF_TTL_SEC	600U
+
+struct nnp_tun_direct_slot {
+	u32 seq;
+	u8 family;
+	u8 valid;
+	u16 pad;
+	u32 addr4;
+	u32 addr6[4];
+	unsigned long expire_jiffies;
+};
+
+struct nnp_tun_v2_cfg {
+	bool active;
+	bool route_fib;
+	bool dl_direct;
+	bool ppu_dport;
+	bool has_fakeip4;
+	bool has_fakeip6;
+	u32 route_fwmark;
+	char tun_name[IFNAMSIZ];
+	char lan_name[IFNAMSIZ];
+	__be32 fakeip4_net;
+	__be32 fakeip4_mask;
+	u64 fakeip6_hi;
+	u64 fakeip6_lo;
+	u64 fakeip6_mask_hi;
+	u64 fakeip6_mask_lo;
+	struct rcu_head rcu;
+};
+
+struct nnp_tun_v2_stats {
+	atomic64_t rx_fakeip_sw_hits;
+	atomic64_t rx_route_hits;
+	atomic64_t rx_dport_bypasses;
+	atomic64_t rx_cn_acl_bypasses;
+	atomic64_t rx_direct_ht_hits;
+	atomic64_t tx_dl_direct_pkts;
+	atomic64_t tx_dl_sqm_punts;
+};
 #define NNP_CTL_FTTR_MAX_TRACK		64U
 #define NNP_CTL_DEFAULT_BURST_BYTES	65536U
 
@@ -139,12 +188,16 @@ struct nnp_ctl_state {
 	bool wan_dl_pipe_enabled;
 	u64 wan_dl_pipe_mask;
 
-	/* TUN_OP / SDT 16 state */
+	/* TUN_OP / SDT 16 / NNP-TUN v2 state */
 	bool tun_enabled;
 	bool tun_active;
 	bool tun_dport_armed;
 	u32 tun_dport_count;
 	u32 tun_direct_entries;
+	struct nnp_tun_v2_cfg __rcu *tun_v2_cfg;
+	struct nnp_tun_direct_slot *direct_ht;
+	spinlock_t direct_ht_lock;
+	struct nnp_tun_v2_stats tun_stats;
 
 	/* FTTR local mirror for debugfs & roam */
 	struct nnp_fttr_track_entry fttr_nodes[NNP_CTL_FTTR_MAX_TRACK];
@@ -2135,6 +2188,222 @@ static_assert((u32)_IOWR('N', 0x0e, struct zte_npu_tun_v2_req) == 0xc0d84e0eU,
 static_assert((u32)NNP_IOC_TUN_CFG_V2 == 0xc0d8560eU,
 	      "NNP_IOC_TUN_CFG_V2 ioctl number mismatch");
 
+static bool nnp_tun_name_whitelisted(const char *name)
+{
+	static const char *const prefixes[] = {
+		"prism", "utun", "Meta", "mihomo", "clash", "sing",
+	};
+	size_t i, len;
+
+	if (!name || !name[0])
+		return false;
+	len = strnlen(name, IFNAMSIZ);
+	if (len == 0 || len >= IFNAMSIZ)
+		return false;
+	for (i = 0; i < len; ++i) {
+		unsigned char c = (unsigned char)name[i];
+
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		      (c >= '0' && c <= '9') || c == '-' || c == '_'))
+			return false;
+	}
+	for (i = 0; i < ARRAY_SIZE(prefixes); ++i) {
+		if (!strncmp(name, prefixes[i], strlen(prefixes[i])))
+			return true;
+	}
+	return false;
+}
+
+static u32 nnp_tun_direct_bucket(u8 family, const u8 addr[16])
+{
+	if (family == AF_INET) {
+		u32 ip4 = get_unaligned((const u32 *)addr);
+
+		return jhash_1word(ip4, 0x9e3779b9U) &
+		       (NNP_TUN_DIRECT_BUCKETS - 1U);
+	}
+	return jhash2((const u32 *)addr, 4U, 0x7f4a7c15U) &
+	       (NNP_TUN_DIRECT_BUCKETS - 1U);
+}
+
+static bool nnp_tun_direct_match_slot(const struct nnp_tun_direct_slot *sl,
+				      u8 family, const u8 addr[16])
+{
+	if (sl->family != family)
+		return false;
+	if (family == AF_INET)
+		return sl->addr4 == get_unaligned((const u32 *)addr);
+	return !memcmp(sl->addr6, addr, 16U);
+}
+
+static void nnp_tun_direct_apply_item(struct nnp_ctl_state *ctl,
+				      const struct zte_npu_direct_ip_item *it)
+{
+	struct nnp_tun_direct_slot *base;
+	unsigned long now = jiffies, exp;
+	u32 bkt, w, ttl_sec;
+	int match = -1, empty = -1, victim = 0;
+	unsigned long oldest = 0;
+	unsigned long flags;
+
+	if (!ctl->direct_ht ||
+	    (it->family != AF_INET && it->family != AF_INET6))
+		return;
+
+	bkt = nnp_tun_direct_bucket(it->family, it->addr);
+	base = &ctl->direct_ht[bkt * NNP_TUN_DIRECT_WAYS];
+	ttl_sec = it->ttl_sec ? it->ttl_sec : NNP_TUN_DIRECT_DEF_TTL_SEC;
+	exp = now + (unsigned long)ttl_sec * HZ;
+
+	spin_lock_irqsave(&ctl->direct_ht_lock, flags);
+	for (w = 0U; w < NNP_TUN_DIRECT_WAYS; ++w) {
+		struct nnp_tun_direct_slot *sl = &base[w];
+
+		if (sl->valid && time_after_eq(now, sl->expire_jiffies)) {
+			WRITE_ONCE(sl->seq, sl->seq + 1U);
+			smp_wmb();
+			sl->valid = 0U;
+			smp_wmb();
+			WRITE_ONCE(sl->seq, sl->seq + 1U);
+			if (ctl->tun_direct_entries > 0U)
+				ctl->tun_direct_entries--;
+		}
+		if (sl->valid) {
+			if (nnp_tun_direct_match_slot(sl, it->family, it->addr))
+				match = (int)w;
+			if (oldest == 0 || time_before(sl->expire_jiffies, oldest)) {
+				oldest = sl->expire_jiffies;
+				victim = (int)w;
+			}
+		} else if (empty < 0) {
+			empty = (int)w;
+		}
+	}
+
+	if (it->is_del) {
+		if (match >= 0) {
+			struct nnp_tun_direct_slot *sl = &base[match];
+
+			WRITE_ONCE(sl->seq, sl->seq + 1U);
+			smp_wmb();
+			sl->valid = 0U;
+			smp_wmb();
+			WRITE_ONCE(sl->seq, sl->seq + 1U);
+			if (ctl->tun_direct_entries > 0U)
+				ctl->tun_direct_entries--;
+		}
+	} else {
+		int dst = (match >= 0) ? match : ((empty >= 0) ? empty : victim);
+		struct nnp_tun_direct_slot *sl = &base[dst];
+		bool was_valid = sl->valid != 0U;
+
+		WRITE_ONCE(sl->seq, sl->seq + 1U);
+		smp_wmb();
+		sl->family = it->family;
+		if (it->family == AF_INET)
+			sl->addr4 = get_unaligned((const u32 *)it->addr);
+		else
+			memcpy(sl->addr6, it->addr, 16U);
+		sl->expire_jiffies = exp;
+		sl->valid = 1U;
+		smp_wmb();
+		WRITE_ONCE(sl->seq, sl->seq + 1U);
+		if (!was_valid)
+			ctl->tun_direct_entries++;
+	}
+	spin_unlock_irqrestore(&ctl->direct_ht_lock, flags);
+}
+
+static void nnp_tun_direct_flush(struct nnp_ctl_state *ctl)
+{
+	unsigned long flags;
+	u32 i;
+
+	if (!ctl->direct_ht)
+		return;
+	spin_lock_irqsave(&ctl->direct_ht_lock, flags);
+	for (i = 0U; i < NNP_TUN_DIRECT_SLOTS; ++i) {
+		struct nnp_tun_direct_slot *sl = &ctl->direct_ht[i];
+
+		if (sl->valid) {
+			WRITE_ONCE(sl->seq, sl->seq + 1U);
+			smp_wmb();
+			sl->valid = 0U;
+			smp_wmb();
+			WRITE_ONCE(sl->seq, sl->seq + 1U);
+		}
+	}
+	ctl->tun_direct_entries = 0U;
+	spin_unlock_irqrestore(&ctl->direct_ht_lock, flags);
+}
+
+static bool nnp_tun_direct_lookup_rcu(const struct nnp_ctl_state *ctl,
+				      u8 family, const u8 addr[16])
+{
+	const struct nnp_tun_direct_slot *base;
+	unsigned long now = jiffies;
+	u32 bkt, w;
+
+	if (!ctl || !ctl->direct_ht || !READ_ONCE(ctl->tun_direct_entries))
+		return false;
+	bkt = nnp_tun_direct_bucket(family, addr);
+	base = &ctl->direct_ht[bkt * NNP_TUN_DIRECT_WAYS];
+
+	for (w = 0U; w < NNP_TUN_DIRECT_WAYS; ++w) {
+		const struct nnp_tun_direct_slot *sl = &base[w];
+		u32 s1, s2;
+		u8 valid, fam;
+		unsigned long exp;
+		bool hit;
+
+		s1 = READ_ONCE(sl->seq);
+		if (unlikely(s1 & 1U))
+			continue;
+		smp_rmb();
+		valid = sl->valid;
+		fam = sl->family;
+		exp = sl->expire_jiffies;
+		hit = valid && fam == family &&
+		      time_before(now, exp) &&
+		      nnp_tun_direct_match_slot(sl, family, addr);
+		smp_rmb();
+		s2 = READ_ONCE(sl->seq);
+		if (likely(s1 == s2) && hit)
+			return true;
+	}
+	return false;
+}
+
+static void nnp_ctl_tun_set_fakeip_feat_locked(struct nnp_driver *drv, bool en)
+{
+	uint64_t seeded_bmap = 0ULL;
+	uint8_t p;
+
+	if (!drv || !drv->fw_loaded ||
+	    !(drv->manifest.hdr.supported_feature_mask & NNP_FEAT_TUN_FAKEIP))
+		return;
+	for (p = 0U; p < NNP_SDT0_MAX_PORTS &&
+		     (uint32_t)p < drv->manifest.hdr.sdt0_eram_depth; ++p) {
+		if (drv->sdt0_mgr.seeded[p])
+			seeded_bmap |= 1ULL << p;
+	}
+	if (seeded_bmap)
+		(void)nnp_drv_set_feature_ports(drv, seeded_bmap,
+						NNP_FEAT_TUN_FAKEIP, en);
+}
+
+static void nnp_tun_v2_publish_cfg_locked(struct nnp_ctl_state *ctl,
+					  struct nnp_tun_v2_cfg *ncfg)
+{
+	struct nnp_tun_v2_cfg *old;
+
+	old = rcu_dereference_protected(ctl->tun_v2_cfg,
+					lockdep_is_held(&g_nnp_ctl_lock));
+	rcu_assign_pointer(ctl->tun_v2_cfg, ncfg);
+	if (old)
+		kfree_rcu(old, rcu);
+}
+
 static int nnp_ctl_tun_cfg_v2(struct nnp_ctl_state *ctl, void __user *argp)
 {
 	struct zte_npu_tun_v2_req *req;
@@ -2155,6 +2424,7 @@ static int nnp_ctl_tun_cfg_v2(struct nnp_ctl_state *ctl, void __user *argp)
 	case ZTE_NPU_TUN_V2_OP_APPLY_FULL:
 	case ZTE_NPU_TUN_V2_OP_UPDATE_PORTS: {
 		u32 *bm = NULL;
+		struct nnp_tun_v2_cfg *ncfg = NULL;
 		bool en = (req->flags & ZTE_NPU_TUN_V2_F_ENABLED) != 0U ||
 			  req->op == ZTE_NPU_TUN_V2_OP_UPDATE_PORTS;
 
@@ -2173,19 +2443,84 @@ static int nnp_ctl_tun_cfg_v2(struct nnp_ctl_state *ctl, void __user *argp)
 				return -EFAULT;
 			}
 		}
+
+		if (req->op == ZTE_NPU_TUN_V2_OP_APPLY_FULL && en) {
+			ncfg = kzalloc(sizeof(*ncfg), GFP_KERNEL);
+			if (!ncfg) {
+				kvfree(bm);
+				kfree(req);
+				return -ENOMEM;
+			}
+			ncfg->active = true;
+			ncfg->route_fib = (req->flags & ZTE_NPU_TUN_V2_F_ROUTE_FIB) != 0U;
+			ncfg->dl_direct = (req->flags & ZTE_NPU_TUN_V2_F_DL_DIRECT) != 0U;
+			ncfg->ppu_dport = (req->flags & ZTE_NPU_TUN_V2_F_PPU_DPORT) != 0U;
+			ncfg->route_fwmark = req->route_fwmark;
+			req->tun_name[sizeof(req->tun_name) - 1] = '\0';
+			req->lan_name[sizeof(req->lan_name) - 1] = '\0';
+			if (nnp_tun_name_whitelisted(req->tun_name))
+				strscpy(ncfg->tun_name, req->tun_name,
+					sizeof(ncfg->tun_name));
+			if (req->lan_name[0])
+				strscpy(ncfg->lan_name, req->lan_name,
+					sizeof(ncfg->lan_name));
+			if (req->fakeip4_plen >= 8U && req->fakeip4_plen <= 32U) {
+				u32 host_mask = (req->fakeip4_plen == 32U) ?
+						~0U :
+						(~0U << (32U - req->fakeip4_plen));
+
+				ncfg->fakeip4_mask = htonl(host_mask);
+				ncfg->fakeip4_net = (__be32)req->fakeip4_net &
+						    ncfg->fakeip4_mask;
+				ncfg->has_fakeip4 = true;
+			}
+			if (req->fakeip6_plen >= 8U && req->fakeip6_plen <= 128U) {
+				if (req->fakeip6_plen <= 64U) {
+					ncfg->fakeip6_mask_hi =
+						(req->fakeip6_plen == 64U) ?
+						~0ULL :
+						(~0ULL << (64U - req->fakeip6_plen));
+					ncfg->fakeip6_mask_lo = 0ULL;
+				} else {
+					ncfg->fakeip6_mask_hi = ~0ULL;
+					ncfg->fakeip6_mask_lo =
+						(req->fakeip6_plen == 128U) ?
+						~0ULL :
+						(~0ULL << (128U - req->fakeip6_plen));
+				}
+				ncfg->fakeip6_hi = req->fakeip6_hi &
+						   ncfg->fakeip6_mask_hi;
+				ncfg->fakeip6_lo = req->fakeip6_lo &
+						   ncfg->fakeip6_mask_lo;
+				ncfg->has_fakeip6 = true;
+			}
+		}
+
 		mutex_lock(&g_nnp_ctl_lock);
 		mutex_lock(&vpriv->base.datapath_lock);
 		ctl->tun_enabled = en;
 		ctl->tun_active = en && vpriv->v2_drv->fw_loaded;
 		if (bm) {
 			ret = nnp_ctl_tun_apply_bitmap_locked(ctl, bm, 4096U);
-		} else if (!en && vpriv->v2_drv->fw_loaded) {
+		} else if (vpriv->v2_drv->fw_loaded) {
 			(void)nnp_drv_tun_dport_clear_all(vpriv->v2_drv);
 			ctl->tun_dport_count = 0U;
 			ctl->tun_dport_armed = false;
+			if (en)
+				nnp_ctl_tun_set_fakeip_feat_locked(
+					vpriv->v2_drv, true);
+		}
+		if (req->op == ZTE_NPU_TUN_V2_OP_APPLY_FULL) {
+			if (en && ctl->tun_active && ncfg) {
+				nnp_tun_v2_publish_cfg_locked(ctl, ncfg);
+				ncfg = NULL;
+			} else {
+				nnp_tun_v2_publish_cfg_locked(ctl, NULL);
+			}
 		}
 		mutex_unlock(&vpriv->base.datapath_lock);
 		mutex_unlock(&g_nnp_ctl_lock);
+		kfree(ncfg);
 		kvfree(bm);
 		break;
 	}
@@ -2212,23 +2547,13 @@ static int nnp_ctl_tun_cfg_v2(struct nnp_ctl_state *ctl, void __user *argp)
 				return -EFAULT;
 			}
 		}
-		mutex_lock(&g_nnp_ctl_lock);
-		for (idx = 0U; idx < cnt; ++idx) {
-			if (items[idx].is_del) {
-				if (ctl->tun_direct_entries > 0U)
-					ctl->tun_direct_entries--;
-			} else {
-				ctl->tun_direct_entries++;
-			}
-		}
-		mutex_unlock(&g_nnp_ctl_lock);
+		for (idx = 0U; idx < cnt; ++idx)
+			nnp_tun_direct_apply_item(ctl, &items[idx]);
 		kvfree(items);
 		break;
 	}
 	case ZTE_NPU_TUN_V2_OP_DIRECT_FLUSH:
-		mutex_lock(&g_nnp_ctl_lock);
-		ctl->tun_direct_entries = 0U;
-		mutex_unlock(&g_nnp_ctl_lock);
+		nnp_tun_direct_flush(ctl);
 		break;
 	case ZTE_NPU_TUN_V2_OP_DISABLE:
 		mutex_lock(&g_nnp_ctl_lock);
@@ -2239,9 +2564,10 @@ static int nnp_ctl_tun_cfg_v2(struct nnp_ctl_state *ctl, void __user *argp)
 		ctl->tun_active = false;
 		ctl->tun_dport_armed = false;
 		ctl->tun_dport_count = 0U;
-		ctl->tun_direct_entries = 0U;
+		nnp_tun_v2_publish_cfg_locked(ctl, NULL);
 		mutex_unlock(&vpriv->base.datapath_lock);
 		mutex_unlock(&g_nnp_ctl_lock);
+		nnp_tun_direct_flush(ctl);
 		break;
 	case ZTE_NPU_TUN_V2_OP_GET_STATS:
 		break;
@@ -2251,22 +2577,210 @@ static int nnp_ctl_tun_cfg_v2(struct nnp_ctl_state *ctl, void __user *argp)
 	}
 
 	mutex_lock(&g_nnp_ctl_lock);
+	{
+		const struct nnp_tun_v2_cfg *cur_cfg =
+			rcu_dereference_protected(ctl->tun_v2_cfg,
+						  lockdep_is_held(&g_nnp_ctl_lock));
+
+		if (cur_cfg && cur_cfg->active) {
+			strscpy(req->tun_name, cur_cfg->tun_name,
+				sizeof(req->tun_name));
+			strscpy(req->lan_name, cur_cfg->lan_name,
+				sizeof(req->lan_name));
+			req->route_fwmark = cur_cfg->route_fwmark;
+		} else {
+			req->tun_name[0] = '\0';
+			req->lan_name[0] = '\0';
+			req->route_fwmark = 0U;
+		}
+	}
 	req->status_flags = 0U;
 	if (ctl->tun_active)
 		req->status_flags |= ZTE_NPU_TUN_V2_S_ACTIVE |
-				     ZTE_NPU_TUN_V2_S_PPU_TUN_ARMED;
+				     ZTE_NPU_TUN_V2_S_PPU_TUN_ARMED |
+				     ZTE_NPU_TUN_V2_S_DL_DIRECT_READY;
 	if (ctl->tun_dport_armed)
 		req->status_flags |= ZTE_NPU_TUN_V2_S_PPU_DPORT_ARMED;
 	if (vpriv->base.is_zx279132)
 		req->status_flags |= ZTE_NPU_TUN_V2_S_IS_ZX279132;
-	req->direct_ht_entries = ctl->tun_direct_entries;
-	req->rx_fakeip_hits = nnp_rx_sum_fakeip(vpriv);
+	req->direct_ht_entries = READ_ONCE(ctl->tun_direct_entries);
+	req->rx_fakeip_hits = nnp_rx_sum_fakeip(vpriv) +
+			      (u64)atomic64_read(&ctl->tun_stats.rx_fakeip_sw_hits);
+	req->rx_route_hits = (u64)atomic64_read(&ctl->tun_stats.rx_route_hits);
+	req->rx_dport_bypasses = (u64)atomic64_read(&ctl->tun_stats.rx_dport_bypasses);
+	req->rx_cn_acl_bypasses = (u64)atomic64_read(&ctl->tun_stats.rx_cn_acl_bypasses);
+	req->rx_direct_ht_hits = (u64)atomic64_read(&ctl->tun_stats.rx_direct_ht_hits);
+	req->tx_dl_direct_pkts = (u64)atomic64_read(&ctl->tun_stats.tx_dl_direct_pkts);
+	req->tx_dl_sqm_punts = (u64)atomic64_read(&ctl->tun_stats.tx_dl_sqm_punts);
 	mutex_unlock(&g_nnp_ctl_lock);
 
 	if (copy_to_user(argp, req, sizeof(*req)))
 		ret = -EFAULT;
 	kfree(req);
 	return ret;
+}
+
+bool nnp_ctl_tun_v2_is_fakeip_v4(const struct nnp_kmod_priv *vpriv,
+				 __be32 dst_ip)
+{
+	struct nnp_ctl_state *ctl = READ_ONCE(g_nnp_ctl);
+	const struct nnp_tun_v2_cfg *cfg;
+	bool hit = false;
+
+	if (!ctl || ctl->vpriv != vpriv)
+		return false;
+	rcu_read_lock();
+	cfg = rcu_dereference(ctl->tun_v2_cfg);
+	if (cfg && cfg->active && cfg->has_fakeip4 &&
+	    (dst_ip & cfg->fakeip4_mask) == cfg->fakeip4_net)
+		hit = true;
+	rcu_read_unlock();
+	return hit;
+}
+
+bool nnp_ctl_tun_v2_is_fakeip_v6(const struct nnp_kmod_priv *vpriv,
+				 const struct in6_addr *dst_ip)
+{
+	struct nnp_ctl_state *ctl = READ_ONCE(g_nnp_ctl);
+	const struct nnp_tun_v2_cfg *cfg;
+	bool hit = false;
+
+	if (!ctl || ctl->vpriv != vpriv || !dst_ip)
+		return false;
+	rcu_read_lock();
+	cfg = rcu_dereference(ctl->tun_v2_cfg);
+	if (cfg && cfg->active && cfg->has_fakeip6) {
+		u64 hi = get_unaligned_be64(&dst_ip->s6_addr[0]);
+		u64 lo = get_unaligned_be64(&dst_ip->s6_addr[8]);
+
+		if ((hi & cfg->fakeip6_mask_hi) == cfg->fakeip6_hi &&
+		    (lo & cfg->fakeip6_mask_lo) == cfg->fakeip6_lo)
+			hit = true;
+	}
+	rcu_read_unlock();
+	return hit;
+}
+
+bool nnp_ctl_tun_v2_rx_hook(struct nnp_kmod_priv *vpriv, struct sk_buff *skb,
+			    bool hw_fakeip_hit, u32 m3)
+{
+	struct nnp_ctl_state *ctl = READ_ONCE(g_nnp_ctl);
+	const struct nnp_tun_v2_cfg *cfg;
+	const u8 *data;
+	u32 len, l3_off = ETH_HLEN;
+	__be16 proto;
+	bool is_fakeip = hw_fakeip_hit;
+	bool consumed = false;
+
+	(void)m3;
+	if (likely(!ctl || ctl->vpriv != vpriv ||
+		   !rcu_access_pointer(ctl->tun_v2_cfg)))
+		return false;
+
+	len = skb->len;
+	if (unlikely(len < ETH_HLEN + sizeof(struct iphdr)))
+		return false;
+	data = skb->data;
+	proto = get_unaligned((const __be16 *)(data + 12));
+	if (proto == htons(ETH_P_8021Q) && len >= ETH_HLEN + 4U + sizeof(struct iphdr)) {
+		proto = get_unaligned((const __be16 *)(data + 16));
+		l3_off = ETH_HLEN + 4U;
+	}
+	if (proto != htons(ETH_P_IP) && proto != htons(ETH_P_IPV6))
+		return false;
+
+	rcu_read_lock();
+	cfg = rcu_dereference(ctl->tun_v2_cfg);
+	if (unlikely(!cfg || !cfg->active))
+		goto out_rcu;
+
+	if (proto == htons(ETH_P_IP)) {
+		const struct iphdr *iph = (const struct iphdr *)(data + l3_off);
+
+		if (len < l3_off + sizeof(*iph) || iph->version != 4U)
+			goto out_rcu;
+		if (!is_fakeip && cfg->has_fakeip4 &&
+		    (iph->daddr & cfg->fakeip4_mask) == cfg->fakeip4_net)
+			is_fakeip = true;
+		if (!is_fakeip) {
+			u8 addr16[16] = {};
+
+			memcpy(addr16, &iph->daddr, 4U);
+			if (nnp_tun_direct_lookup_rcu(ctl, AF_INET, addr16))
+				atomic64_inc(&ctl->tun_stats.rx_direct_ht_hits);
+			goto out_rcu;
+		}
+	} else {
+		const struct ipv6hdr *ip6 = (const struct ipv6hdr *)(data + l3_off);
+
+		if (len < l3_off + sizeof(*ip6) || ip6->version != 6U)
+			goto out_rcu;
+		if (!is_fakeip && cfg->has_fakeip6) {
+			u64 hi = get_unaligned_be64(&ip6->daddr.s6_addr[0]);
+			u64 lo = get_unaligned_be64(&ip6->daddr.s6_addr[8]);
+
+			if ((hi & cfg->fakeip6_mask_hi) == cfg->fakeip6_hi &&
+			    (lo & cfg->fakeip6_mask_lo) == cfg->fakeip6_lo)
+				is_fakeip = true;
+		}
+		if (!is_fakeip) {
+			if (nnp_tun_direct_lookup_rcu(ctl, AF_INET6,
+						      ip6->daddr.s6_addr))
+				atomic64_inc(&ctl->tun_stats.rx_direct_ht_hits);
+			goto out_rcu;
+		}
+	}
+
+	if (!hw_fakeip_hit)
+		atomic64_inc(&ctl->tun_stats.rx_fakeip_sw_hits);
+
+	if (cfg->route_fwmark != 0U) {
+		skb->mark = cfg->route_fwmark;
+		atomic64_inc(&ctl->tun_stats.rx_route_hits);
+	} else if (cfg->tun_name[0] && l3_off == ETH_HLEN) {
+		struct net_device *tdev = dev_get_by_name_rcu(&init_net,
+							      cfg->tun_name);
+
+		if (tdev && (tdev->flags & IFF_UP) &&
+		    (tdev->flags & IFF_NOARP)) {
+			skb_pull(skb, ETH_HLEN);
+			skb_reset_mac_header(skb);
+			skb_reset_network_header(skb);
+			skb->protocol = proto;
+			skb->dev = tdev;
+			atomic64_inc(&ctl->tun_stats.rx_route_hits);
+			(void)dev_queue_xmit(skb);
+			consumed = true;
+		}
+	}
+
+out_rcu:
+	rcu_read_unlock();
+	return consumed;
+}
+
+void nnp_ctl_tun_v2_debugfs_show(struct seq_file *m,
+				 const struct nnp_kmod_priv *vpriv)
+{
+	struct nnp_ctl_state *ctl = READ_ONCE(g_nnp_ctl);
+	const struct nnp_tun_v2_cfg *cfg;
+
+	if (!ctl || ctl->vpriv != vpriv)
+		return;
+	rcu_read_lock();
+	cfg = rcu_dereference(ctl->tun_v2_cfg);
+	seq_printf(m, "tun_v2: active=%u tun=%s fwmark=0x%x dport_armed=%u dport_bits=%u direct_ht=%u fakeip_hits=%llu route_hits=%llu direct_hits=%llu\n",
+		   (cfg && cfg->active) ? 1U : 0U,
+		   (cfg && cfg->tun_name[0]) ? cfg->tun_name : "-",
+		   cfg ? cfg->route_fwmark : 0U,
+		   ctl->tun_dport_armed ? 1U : 0U,
+		   ctl->tun_dport_count,
+		   READ_ONCE(ctl->tun_direct_entries),
+		   (unsigned long long)(nnp_rx_sum_fakeip(vpriv) +
+			(u64)atomic64_read(&ctl->tun_stats.rx_fakeip_sw_hits)),
+		   (unsigned long long)atomic64_read(&ctl->tun_stats.rx_route_hits),
+		   (unsigned long long)atomic64_read(&ctl->tun_stats.rx_direct_ht_hits));
+	rcu_read_unlock();
 }
 
 static long nnp_ctl_unlocked_ioctl(struct file *file, unsigned int cmd,
@@ -2442,18 +2956,40 @@ static int nnp_dbg_l2br_show(struct seq_file *m, void *v)
 	if (vpriv->v2_drv) {
 		unsigned int i, shown = 0U;
 
-		seq_printf(m, "l2_fdb_installed=%u fdb_lru_evictions=%u fttr_nodes=%u br_ifidx=%d\n",
+		seq_printf(m, "l2_fdb_installed=%u fdb_lru_evictions=%u fttr_nodes=%u br_ifidx=%d sink_vid=%u\n",
 			   vpriv->v2_drv->l2_fdb_installed,
 			   vpriv->v2_drv->fdb_lru_evictions,
 			   vpriv->v2_drv->fttr_nodes_installed,
-			   READ_ONCE(vpriv->l2_br_ifindex));
-		for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow) && shown < 16U;
+			   READ_ONCE(vpriv->l2_br_ifindex),
+			   READ_ONCE(vpriv->l2_subif_sink_vid12));
+		for (i = 0U; i < NNP_MAX_L2_BRIDGES; ++i) {
+			char br_name[IFNAMSIZ];
+			struct net_device *br_dev;
+
+			if (!vpriv->l2_bridges[i].active)
+				continue;
+			rcu_read_lock();
+			br_dev = dev_get_by_index_rcu(&init_net,
+						      vpriv->l2_bridges[i].br_ifindex);
+			strscpy(br_name, br_dev ? br_dev->name : "?",
+				sizeof(br_name));
+			rcu_read_unlock();
+			seq_printf(m, "  br[%u] ifidx=%d name=%s untagged_vid=%u primary=%u subif=%u ports=%u\n",
+				   i, vpriv->l2_bridges[i].br_ifindex, br_name,
+				   vpriv->l2_bridges[i].untagged_vid12,
+				   vpriv->l2_bridges[i].is_primary ? 1U : 0U,
+				   vpriv->l2_bridges[i].subif_only ? 1U : 0U,
+				   vpriv->l2_bridges[i].port_count);
+		}
+		for (i = 0U; i < ARRAY_SIZE(vpriv->l2_fdb_shadow) && shown < 32U;
 		     ++i) {
 			if (!vpriv->l2_fdb_shadow[i].active)
 				continue;
-			seq_printf(m, "  fdb[%u] mac=%pM vid=%u port=%u ifidx=%d stat=%u pkts=%llu ext=%u\n",
+			seq_printf(m, "  fdb[%u] mac=%pM vid=%u raw_vid=%u br=%d port=%u ifidx=%d stat=%u pkts=%llu ext=%u\n",
 				   i, vpriv->l2_fdb_shadow[i].dmac,
 				   vpriv->l2_fdb_shadow[i].vid12,
+				   vpriv->l2_fdb_shadow[i].br_raw_vid,
+				   vpriv->l2_fdb_shadow[i].br_ifindex,
 				   vpriv->l2_fdb_shadow[i].hw_port,
 				   vpriv->l2_fdb_shadow[i].ifindex,
 				   vpriv->l2_fdb_shadow[i].has_stat ?
@@ -2822,6 +3358,13 @@ int nnp_ctl_cdev_init(struct nnp_kmod_priv *vpriv)
 	if (!ctl)
 		return -ENOMEM;
 
+	ctl->direct_ht = kvzalloc(sizeof(*ctl->direct_ht) * NNP_TUN_DIRECT_SLOTS,
+				  GFP_KERNEL);
+	if (!ctl->direct_ht) {
+		kfree(ctl);
+		return -ENOMEM;
+	}
+	spin_lock_init(&ctl->direct_ht_lock);
 	ctl->vpriv = vpriv;
 	ctl->miscdev.minor = MISC_DYNAMIC_MINOR;
 	ctl->miscdev.name = "nnp";
@@ -2848,6 +3391,7 @@ int nnp_ctl_cdev_init(struct nnp_kmod_priv *vpriv)
 		if (g_nnp_ctl == ctl)
 			g_nnp_ctl = NULL;
 		mutex_unlock(&g_nnp_ctl_lock);
+		kvfree(ctl->direct_ht);
 		kfree(ctl);
 		return ret;
 	}
@@ -2858,6 +3402,7 @@ int nnp_ctl_cdev_init(struct nnp_kmod_priv *vpriv)
 void nnp_ctl_cdev_exit(struct nnp_kmod_priv *vpriv)
 {
 	struct nnp_ctl_state *ctl;
+	struct nnp_tun_v2_cfg *cfg;
 
 	mutex_lock(&g_nnp_ctl_lock);
 	ctl = g_nnp_ctl;
@@ -2865,11 +3410,16 @@ void nnp_ctl_cdev_exit(struct nnp_kmod_priv *vpriv)
 		mutex_unlock(&g_nnp_ctl_lock);
 		return;
 	}
+	cfg = rcu_dereference_protected(ctl->tun_v2_cfg, 1);
+	RCU_INIT_POINTER(ctl->tun_v2_cfg, NULL);
 	g_nnp_ctl = NULL;
 	mutex_unlock(&g_nnp_ctl_lock);
 
 	if (ctl->misc_registered)
 		misc_deregister(&ctl->miscdev);
+	synchronize_rcu();
+	kfree(cfg);
+	kvfree(ctl->direct_ht);
 	kfree(ctl);
 }
 

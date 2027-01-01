@@ -3173,9 +3173,21 @@ static int nnp_parse_cls_rule_ctx(struct nnp_kmod_priv *vpriv,
 
 	if (addr_type == FLOW_DISSECTOR_KEY_IPV4_ADDRS &&
 	    flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV4_ADDRS)) {
+		struct flow_match_ipv4_addrs mv4_chk;
+
+		flow_rule_match_ipv4_addrs(rule, &mv4_chk);
+		if (nnp_ctl_tun_v2_is_fakeip_v4(vpriv, mv4_chk.key->dst) ||
+		    nnp_ctl_tun_v2_is_fakeip_v4(vpriv, mv4_chk.key->src))
+			return -EOPNOTSUPP;
 		*out_is_ipv6 = false;
 	} else if (addr_type == FLOW_DISSECTOR_KEY_IPV6_ADDRS &&
 		   flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV6_ADDRS)) {
+		struct flow_match_ipv6_addrs mv6_chk;
+
+		flow_rule_match_ipv6_addrs(rule, &mv6_chk);
+		if (nnp_ctl_tun_v2_is_fakeip_v6(vpriv, &mv6_chk.key->dst) ||
+		    nnp_ctl_tun_v2_is_fakeip_v6(vpriv, &mv6_chk.key->src))
+			return -EOPNOTSUPP;
 		*out_is_ipv6 = true;
 	} else {
 		return -EOPNOTSUPP;
@@ -3250,6 +3262,16 @@ static bool nnp_pppoe_sess_is_cached(const struct nnp_ft_state *st,
 	return true;
 }
 
+static inline u16
+nnp_flow_eff_ingress_vid(const struct nnp_kmod_priv *vpriv,
+			 const struct nnp_ft_parsed_acts *pa)
+{
+	if (pa->has_in_pppoe)
+		return 0U;
+	return pa->vid ? pa->vid :
+	       nnp_kmod_port_default_vid_get(vpriv, pa->in_port);
+}
+
 /*
  * 4-Core Parallel IPv4 DDR Fast Commit (runs under `down_read(&topology_rwsem)`):
  * Zero `datapath_lock` contention across 4 Cortex-A53 cores on ZX279132 and
@@ -3297,7 +3319,7 @@ static int nnp_commit_v4_ddr_fast(struct nnp_kmod_priv *vpriv,
 	fs->dport = pa->dport;
 	fs->proto = pa->ip_proto;
 	fs->in_ttl = pa->in_ttl ? pa->in_ttl : 64U;
-	fs->ingress_vid = pa->has_in_pppoe ? 0U : pa->vid;
+	fs->ingress_vid = nnp_flow_eff_ingress_vid(vpriv, pa);
 	fs->dst_port6 = pa->out_port;
 	fs->vlan_op = opt_nh->vlan_op;
 	fs->is_snat = pa->is_snat ? 1U : 0U;
@@ -3425,7 +3447,7 @@ static int nnp_commit_cls_flow_locked(struct nnp_kmod_priv *vpriv,
 		fs->dport = pa->dport;
 		fs->proto = pa->ip_proto;
 		fs->in_ttl = pa->in_ttl ? pa->in_ttl : 64U;
-		fs->ingress_vid = pa->has_in_pppoe ? 0U : pa->vid;
+		fs->ingress_vid = nnp_flow_eff_ingress_vid(vpriv, pa);
 		fs->dst_port6 = pa->out_port;
 		fs->vlan_op = vpriv->v2_ft->v2_nh_scratch.vlan_op;
 		fs->is_snat = pa->is_snat ? 1U : 0U;
@@ -3516,7 +3538,7 @@ static int nnp_commit_cls_flow_locked(struct nnp_kmod_priv *vpriv,
 				es->sport_be = sp_h;
 				es->dport_be = dp_h;
 				es->proto = pa->ip_proto;
-				es->ingress_vid12 = pa->has_in_pppoe ? 0U : pa->vid;
+				es->ingress_vid12 = nnp_flow_eff_ingress_vid(vpriv, pa);
 				es->peer_id6 = peer_id6;
 				es->nh_idx9 = nh_idx9;
 				es->egress_queue3 = pa->egress_queue & 7U;
@@ -3573,6 +3595,7 @@ static int nnp_commit_cls_flow_locked(struct nnp_kmod_priv *vpriv,
 						vpriv->v2_ft->tnl_4in6_flows[fslot].sport = sp_h;
 						vpriv->v2_ft->tnl_4in6_flows[fslot].dport = dp_h;
 						vpriv->v2_ft->tnl_4in6_flows[fslot].proto = pa->ip_proto;
+						vpriv->v2_ft->tnl_4in6_flows[fslot].in_port = pa->in_port;
 						vpriv->v2_ft->tnl_4in6_flows[fslot].ingress_vid12 = es->ingress_vid12;
 						vpriv->v2_ft->tnl_4in6_flows[fslot].peer_id6 = peer_id6;
 						vpriv->v2_ft->tnl_4in6_flows[fslot].nh_idx9 = nh_idx9;
@@ -3698,7 +3721,7 @@ static int nnp_commit_cls_flow_locked(struct nnp_kmod_priv *vpriv,
 		fs->dport = pa->dport;
 		fs->next_hdr = pa->ip_proto;
 		fs->in_hoplimit = pa->in_ttl ? pa->in_ttl : 64U;
-		fs->ingress_vid = pa->has_in_pppoe ? 0U : pa->vid;
+		fs->ingress_vid = nnp_flow_eff_ingress_vid(vpriv, pa);
 		fs->dst_port6 = pa->out_port;
 		fs->vlan_op = vpriv->v2_ft->v2_nh_scratch.vlan_op;
 		fs->is_snat66 = pa->is_snat66 ? 1U : 0U;
@@ -3764,7 +3787,7 @@ static int nnp_commit_cls_flow_locked(struct nnp_kmod_priv *vpriv,
 		fs->dport = pa->dport;
 		fs->next_hdr = pa->ip_proto;
 		fs->in_hoplimit = pa->in_ttl ? pa->in_ttl : 64U;
-		fs->ingress_vid = pa->has_in_pppoe ? 0U : pa->vid;
+		fs->ingress_vid = nnp_flow_eff_ingress_vid(vpriv, pa);
 		fs->dst_port6 = pa->out_port;
 		fs->vlan_op = vpriv->v2_ft->v2_nh_scratch.vlan_op;
 		fs->wiretap_mirror = mirror ? 1U : 0U;
@@ -4901,6 +4924,83 @@ void nnp_flow_offload_flush_port(struct nnp_priv *priv, u8 hw_port)
 		vpriv->v2_ft->port_flushes++;
 	up_write(&vpriv->v2_ft->topology_rwsem);
 	mutex_unlock(&priv->datapath_lock);
+}
+
+/*
+ * Selective ingress-port flow flush (caller holds `vpriv->base.datapath_lock`).
+ * Evicts only dynamic L3 flows (`SDT 2/3/9/10` + NAT46/64 xlate) whose ingress
+ * `in_port` matches `hw_port_mask`, and notifies `nf_flow_table` via
+ * `stale_ring`. Never touches TC ACL, Wiretap, VXLAN TEP, or unrelated ports.
+ */
+void nnp_flow_offload_flush_ports_mask_locked(struct nnp_kmod_priv *vpriv,
+					      u64 hw_port_mask)
+{
+	struct nnp_ft_state *st;
+	struct nnp_driver *drv;
+	u32 flushed = 0U, i;
+
+	if (!vpriv || hw_port_mask == 0ULL)
+		return;
+	st = vpriv->v2_ft;
+	drv = vpriv->v2_drv;
+	if (st && drv) {
+		down_write(&st->topology_rwsem);
+		if (st->ddr_enabled &&
+		    (st->ddr_active + st->zcam_victim_active) > 0U) {
+			u32 hw = READ_ONCE(st->ddr_high_water);
+
+			for (i = 0U; i < hw; ++i) {
+				struct nnp_ddr_flow_entry *e =
+					nnp_ddr_entry_at(st, i);
+
+				if (nnp_ddr_entry_occupied(e) &&
+				    !(e->flags8 & NNP_DDR_F_EXT_OWNED) &&
+				    e->in_port < 64U &&
+				    (hw_port_mask & BIT_ULL(e->in_port)) != 0ULL) {
+					u64 c = e->cookie;
+
+					if (nnp_ddr_v4_del_and_unbind_locked(
+						    vpriv, c, true) == 0) {
+						nnp_ft_stale_push(st, c);
+						flushed++;
+					}
+				}
+			}
+		}
+		for (i = 0U; i < NNP_MAX_FLOW_TRACK; ++i) {
+			const struct nnp_flow_record *fr =
+				&drv->zcam_ledger.flows[i];
+
+			if (fr->occupied && fr->in_port < 64U &&
+			    (hw_port_mask & BIT_ULL(fr->in_port)) != 0ULL) {
+				u64 c = fr->cookie;
+
+				if (nnp_zcam_flow_del_and_unbind_locked(
+					    vpriv, c, true) == 0) {
+					nnp_ft_stale_push(st, c);
+					flushed++;
+				}
+			}
+		}
+		for (i = 0U; i < ARRAY_SIZE(st->tnl_4in6_flows); ++i) {
+			if (st->tnl_4in6_flows[i].active &&
+			    st->tnl_4in6_flows[i].in_port < 64U &&
+			    (hw_port_mask &
+			     BIT_ULL(st->tnl_4in6_flows[i].in_port)) != 0ULL) {
+				u64 c = st->tnl_4in6_flows[i].cookie;
+
+				if (nnp_ft_4in6_flow_del_locked(
+					    vpriv, c, false) == 0) {
+					nnp_ft_stale_push(st, c);
+					flushed++;
+				}
+			}
+		}
+		if (flushed > 0U)
+			st->port_flushes++;
+		up_write(&st->topology_rwsem);
+	}
+	nnp_xlate_offload_flush_ports_mask_locked(vpriv, hw_port_mask);
 }
 
 static bool nnp_wifi_peer_matches_flow(const struct nnp_driver *drv,

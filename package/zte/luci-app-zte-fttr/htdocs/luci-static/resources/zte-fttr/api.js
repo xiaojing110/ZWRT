@@ -36,7 +36,7 @@ function validIPv4(ip) {
 		s.split('.').every(function(o) { return Number(o) <= 255; });
 }
 
-/* Web UI of a slave: LuCI on ZWRT, / on stock firmware; '' when unknown */
+/* Web UI of a slave: LuCI on ZWRT, / on factory system; '' when unknown */
 function onuWebUrl(o) {
 	var w = (o && o.web) || {};
 	if (!validIPv4(w.ip))
@@ -184,7 +184,7 @@ var callActivateFpgaFirmware = rpc.declare({
 
 function uploadAndActivateFpga(file, target, onProgress) {
 	if (!file)
-		return Promise.reject(new Error('请先选择原厂 FPGA 比特流 (.bin) 或多型号打包 (.tar.gz)'));
+		return Promise.reject(new Error('请先选择外部 FPGA 比特流 (.bin) 或多型号打包 (.tar.gz)'));
 	if (file.size < FPGA_MIN_BYTES || file.size > FPGA_MAX_BYTES)
 		return Promise.reject(new Error('文件大小需在 64 KiB ~ 16 MiB 之间（单个 .bin 不超过 8 MiB）'));
 

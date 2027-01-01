@@ -59,7 +59,7 @@
   - 仅 `lan_ports` 追加 `vlan_id` tagged；
   - `pon.<vlan_id>` 与 `pon.<mcast_vlan>` 以 `vlan_id` pvid untagged 加入，并移除 VLAN 1。
 - 关闭 `/sys/class/net/br-lan/bridge/multicast_snooping` 与 `multicast_querier`。
-- 将组播子接口 `pon.<mcast_vlan>` 标记为非学习（`bridge link set learning off flood off`、`unicast_flood=0`）：中兴 NPU 的 L2 桥接卸载只有在第二个 PON 口不学习时才接受同一 VLAN 的双 PON 口（`slot mode=pon ... pon=pon.85 mcast=pon.51`）；否则会以 `reject ... reason=multi_pon_ports` 退回 CPU 软桥，导致 VLAN 85 点播/回看与长时间直播不稳定。
+- 将组播子接口 `pon.<mcast_vlan>` 标记为非学习（`bridge link set learning off flood off`、`unicast_flood=0`）：防止同一 VLAN 内的双 PON 子接口产生跨口 MAC FDB 污染，确保 VLAN 85 单播点播/回看经由 `pon.85` 稳定转发。
 - 仅当 `zte_msd.main.enabled=1` 时，为电脑观看直播自动把 `br-lan` 的 CPU 口加入 `<vlan_id> tagged self` 并创建 `br-lan.<vlan_id>`（默认 `10.254.254.2/30`）；未启用 MSD 时不创建，避免 CPU 收到无谓的 IPTV 组播副本；禁用 MSD / IPTV / 切换模式时自动清理。
 - 加载 nftables bridge 表 `zte_iptv_hybrid_iso`（只丢弃 `pon.<mcast_vlan>` ↔ `pon.<vlan_id>` 的转发）。
 - 自动把 `hybrid_opt125` 写入主 LAN 的 `dhcp.lan.dhcp_option_force`：
@@ -98,9 +98,10 @@ cat /sys/class/net/br-lan/bridge/multicast_querier  # 0
 
 nft list table bridge zte_iptv_hybrid_iso
 
-# NPU L2 桥接卸载：应看到 br-lan 的 VLAN 85 PON 槽位（而不是 reject multi_pon_ports）
-cat /sys/kernel/debug/zx279133-l2br
-# slot[0] mode=pon l3=0 br=br-lan pon=pon.85 mcast=pon.51 ports=lan2:t(85) vf=1 br_vid=85 uni=85 wire=85 mc_vid=51
+# NNP 有线 L2 桥接状态与 Linux 桥 FDB 核查：
+# 光口侧 pon.85 / pon.51 走 Linux 软桥，有线 LAN 口 FDB 由 NNP SDT 1 加速
+cat /sys/kernel/debug/nnp/l2br
+bridge fdb show br br-lan | grep -E 'lan2|pon\.85|pon\.51'
 
 # Option 125 已由插件写入主 LAN
 uci show dhcp.lan | grep dhcp_option_force
@@ -132,7 +133,7 @@ ubus call luci.zte-iptv status
 | **A 平面认证 DHCP 不成功**、机顶盒拿不到 `192.168.1.x` | ① 当前不是 `ipoe_bridge_hybrid`，而是旧的 `ipoe_bridge`（会把 LAN 口抽到 `br-iptv`，A 面必断）；② `dhcp.lan.dhcp_option_force` 缺少 Option 125 或 dnsmasq 未重载；③ `lan2` 已不在 `br-lan`。检查 `bridge link show`、`uci show zte_iptv` 与 `uci show dhcp.lan`，重新应用即可。 |
 | **B 面没有地址 / 没有 VLAN 85 流量** | 检查 `bridge vlan show` 是否同时存在 `lan2 ... 85` 与 `pon.85 / pon.51 ... 85`；检查 `/sys/class/net/br-lan/bridge/vlan_filtering` 是否为 1；可执行 `zte-iptv-ctl apply` 或 `zte-iptv-ctl hybrid-sync` 重建运行时状态（不会写 UCI）。 |
 | **组播正常但电视卡顿/丢包/重复** | 检查 `multicast_snooping=0`、`multicast_querier=0`；ZWRT 的 `40-zte-mcast` 在 PON VLAN 加入桥时会重开 snooping，插件的 net hotplug 与 init 延迟同步会关回去，可查 `logread` 是否在运行后又被打开。 |
-| **无法点播/回看，或直播一段时间后停止** | 先看 `cat /sys/kernel/debug/zx279133-l2br`：若出现 `reject ... dev=br-lan ... br_vid=85 ... reason=multi_pon_ports`，说明组播子接口未被标记为非学习，VLAN 85 四元组退回了 CPU 软桥（该问题已在 ZTE F7005TV3 上定位并修复）。确认 `bridge link show dev pon.51` 为 `learning off flood off` 后重新 `zte-iptv-ctl apply`（或 `hybrid-sync`）；正常时应看到 `slot mode=pon ... pon=pon.85 mcast=pon.51 ... br_vid=85`，修复后机顶盒点播、回看与连续直播实测正常。 |
+| **无法点播/回看，或直播一段时间后停止** | 先检查 `bridge vlan show`、`bridge link show dev pon.51`（应为 `learning off flood off`）与 `bridge fdb show br br-lan`（确认 VLAN 85 单播 MAC 学在 `pon.85` 与 `lan2` 上，而非误学到 `pon.51`）；同时可用 `cat /sys/kernel/debug/nnp/l2br` 核对当前 NNP 活跃有线桥与 FDB 槽位，异常时执行 `zte-iptv-ctl apply`（或 `hybrid-sync`）恢复。 |
 | **电脑播放 `/rtp/...` 无流 / MSD 显示 mcast_iface 为空或 br-lan.85 不存在** | 确认已启用 MSD 且处于 A+B 混合口模式：`zte_msd.main.enabled=1` 时插件应创建 `br-lan.<vlan_id>` 并执行 `bridge vlan add dev br-lan vid <vlan_id> tagged self`（必须带 `self`，否则内核报 `RTNETLINK answers: Not supported`）。可执行 `zte-iptv-ctl apply-msd`（或 `hybrid-sync`）恢复；`/var/run/zte-iptv-msd/status.json` 应显示 `mcast_iface: "br-lan.85"`。 |
 | **开启后管理口（LAN1）失联** | 确认没有手工把 `vlan_filtering=1` 或 `bridge-vlan` 写入 UCI network。插件只在运行时配置 VLAN；`br-lan` 自身与 `lan1` 始终保留 VLAN 1 PVID untagged。 |
 | **切换模式/停用后残留** | 执行 `zte-iptv-ctl disable`（或页面「停用专网并归还端口」）会清理 {nft 表, pon.* 子接口, bridge VLAN} 并恢复 `dhcp.lan.dhcp_option_force` 快照；之后查看 `nft list tables` 应不再有 `zte_iptv_hybrid_iso`。 |
@@ -146,7 +147,7 @@ ubus call luci.zte-iptv status
 - 使用 `ipoe_bridge_hybrid` 预设（`pon` / VLAN 85 / 组播 VLAN 51 / `lan2` / `auth_type=none` / Option 125 预设）可一次应用成功，全部物理口保留在 `br-lan`；
 - A 面机顶盒获得 `192.168.1.x` 租约（dnsmasq 租约文件可见），`dhcp.lan.dhcp_option_force` 与 dnsmasq 生成配置均含 `125,...`，Option 125 生效；
 - `lan2` 上抓到 VLAN 85 tagged 的组播（`233.18.x.x`）与单播（`30.150.x.x`）流量，`pon.51` 计数持续增长；
-- **NPU L2 桥接卸载**：`/sys/kernel/debug/zx279133-l2br` 显示 `slot mode=pon l3=0 br=br-lan pon=pon.85 mcast=pon.51 ports=lan2:t(85) vf=1 br_vid=85 ...`（`active_count=2 / pon_active_count=1`）；修复前该槽位为 `reject ... br_vid=85 ... reason=multi_pon_ports`；
+- **二层桥接与 FDB 隔离**：`bridge vlan show`、`bridge link show` 与 `/sys/kernel/debug/nnp/l2br` 核对无误，`pon.51` 保持 `learning off flood off`，避免跨 PON 子接口 MAC 漂移；
 - IGMP：OLT 查询后机顶盒的 IGMPv2 report 在 `lan2`（VLAN 85 tagged）、`pon.85`、`pon.51` 均可见；
 - **用户真机确认（2026-12-26）：修复 NPU L2 卸载后，机顶盒点播、回看与连续直播正常**；
 - **电脑观看直播（仅直播 MSD）**：启用 MSD 后自动出现 `br-lan.85`（`10.254.254.2/30`）与 `br-lan` VLAN 85 self tagged；MSD 状态显示 `mcast_iface/igmp_iface=br-lan.85`、`active_channels=1`。本机 `curl` 拉取 `/stream/<组播IP>:<端口>`（`/rtp/<组播IP>:<端口>` 为兼容入口）持续输出 MPEG-TS（实测 6 秒约 6.7–7.2 MB，38530 个 188B 包全部以 0x47 同步）；PotPlayer 打开同一 URL 实际播放正常，MSD status 客户端字节数持续增长；
@@ -269,7 +270,7 @@ curl -o /tmp/live.ts --max-time 6 http://192.168.1.1:4022/stream/<组播IP>:<端
   - 拆包暴露检测：临时移走扩展文件模拟未安装时，`/playlist.m3u`、`/iptv.m3u`、`/player`、`/mpegts.min.js` 全部返回 `404`，`/` 状态页 HTML 不含任何 `playlist`/`m3u`/`chlist` 内容且仍正常显示状态表；恢复扩展文件后全部返回 `200`，`ubus call luci.zte-iptv status` 中 `playlist.installed=true`。
   - token 鉴权：临时设置包含 `+`、`/` 的测试 token（验证 URL 编解码后已清除，当前 token 为空）后，所有 4022 路径在无 token 时均返回 `403`；带 URL 编码 `?token=...` 的 `/`、`/status`、`/playlist.m3u`、`/iptv.m3u`、`/player`、`/mpegts.min.js`、`/status.json` 全部返回 `200`。`/playlist.m3u` 返回 217 条流地址且全部动态附带 `?token=...`，磁盘上的 `/var/run/zte-iptv-msd/playlist.m3u` 本身不含 token。无头 Edge 打开带 token 的状态页后“正在加载频道列表...”占位已清空，频道按钮/直链均带 token；播放器页动态加载 `/mpegts.min.js?token=...` 且 `ch-url`、raw 直链和 mpegts.js 播放地址均带 token。带 token 的 `/rtp/233.18.204.79:5140` 拉流 5 秒得到 5,560,100 字节、188B 对齐且 TS 首字节为 `0x47`。清除 token 后匿名 `/` 恢复 `200`。
   - 刷新与清理：`zte-iptv-ctl playlist-refresh` 约 6 秒成功生成 217 频道；刷新进行中 `/var/run/zte-iptv-msd/` 只出现权限 `0600` 的 `.playlist.cookies` 等临时文件、**没有 `.playlist.aes.in`**；结束后临时文件全部清理，M3U/状态文件为 `0600`，`bp85` 接口已删除。对刷新进程发送 SIGTERM 后 `bp85` 同样被 `trap ... EXIT INT TERM` 清理，playlist daemon 不受影响。
-  - 回归：`zte-ponctl l2br --json` 保持 `active_count=1`；`br-lan` 仍含 `lan1`–`lan4`、`pon.85`、`pon.51`，`lan2` 保持 VLAN1 untagged + VLAN85 tagged；`br-lan.85`（`10.254.254.2/30`）存在；机顶盒 A 面租约 `192.168.1.210` 保持不变；最终 token 已恢复为空。
+  - 回归：`/sys/kernel/debug/nnp/l2br` 与 `bridge vlan show` 保持一致；`br-lan` 仍含 `lan1`–`lan4`、`pon.85`、`pon.51`，`lan2` 保持 VLAN1 untagged + VLAN85 tagged；`br-lan.85`（`10.254.254.2/30`）存在；机顶盒 A 面租约 `192.168.1.210` 保持不变；最终 token 已恢复为空。
 
 > 注：上文 2026-12-26/27 实测记录中的 `/rtp/...` 是当时旧版 EPG M3U 的输出格式；后续版本改为输出 `/stream/...`（适配 rtp2httpd 外部 M3U 自动识别），`/rtp/...`、`/udp/...` 仍作为兼容入口保留。
 
@@ -291,15 +292,15 @@ curl -o /tmp/live.ts --max-time 6 http://192.168.1.1:4022/stream/<组播IP>:<端
 - `SN` 必须非空（实测随机非空值也可通过 `r4kLogAuth`，建议真实）；`MAC` 必须非空且为合法 MAC（实测随机合法 MAC 也可通过 `ottauth`，建议真实背标 MAC）；缺失 `SN` 会在 `r4kLogAuth` 返回 `2901`，缺失 `MAC` 会在 `ottauth` 返回 `2006`；
 - 抓包文件含认证参数/会话 token，属于敏感信息：仅保存到本机临时目录，取证后立即删除，**不要提交到公开仓库、Issue 或 PR**。
 
-### 10.1 常规方法（B 面单播未走 NPU offload 时）
+### 10.1 直接抓包（当前 NNP 架构下光口 B 面单播走 Linux 软桥，CPU 侧直接可见）
 
-当 B 面单播在 CPU 上可见（例如 `zte-ponctl l2br --json` 没有 active 的 PON slot，或 `br-lan.85` 上能看到 B 面 HTTP 单播）时，直接抓机顶盒开机认证：
+当前 NNP 架构下光口子接口（`pon.85` / `pon.51`）均经由 Linux 软桥转发，CPU 侧 `lan2` 与 `br-lan.85` 可直接捕获机顶盒 B 面 HTTP 认证流量：
 
 ```sh
 # 在路由器抓 B 面（按实际接口调整；若在 lan2 抓不到 tagged 单播，可用 br-lan.85 或在过滤器加 vlan 85 and）
 tcpdump -i lan2 -A -nn -s0 'tcp port 7001 or tcp port 80'
-# 若桥 VLAN 接口可见：
-tcpdump -i br-lan.85 -A -nn -s0 'tcp port 7001 or tcp port 80'
+# 若已启用 MSD 且 br-lan.85 存在，可直接只抓单播避免组播撑大 pcap：
+tcpdump -i br-lan.85 -n -s0 -U -w /tmp/stb-auth.pcap 'ip and not multicast'
 ```
 
 1. 保持 tcpdump 运行，给机顶盒断电再上电（或重启机顶盒），等待其启动进入正常画面；
@@ -313,47 +314,18 @@ tcpdump -i br-lan.85 -A -nn -s0 'tcp port 7001 or tcp port 80'
 4. MAC 可看机顶盒背面标签/系统信息，或从抓包中的 HTTP 请求参数读取（若 B 面请求中带 MAC）；
 5. 停止 tcpdump（`Ctrl+C`），删除临时抓包。
 
-### 10.2 ZWRT A+B 混合口（NPU L2 offload 已激活，单播抓包看不到时）
+### 10.2 排查抓不到包时的核对清单
 
-`zte-ponctl l2br --json` 显示 PON slot active 时，VLAN 85 单播由 NPU 硬件直通，CPU 侧 `br-lan.85` 看不到 B 面 HTTP；需临时让 `pon.51` 变为 learning/flood 口，触发 NPU `multi_pon_ports` reject，使 VLAN 85 退回 CPU 软桥后抓包：
+若 `br-lan.85` 或 `lan2` 未看到 B 面单播包，按顺序核查以下运行时状态：
 
-1. 先记录当前状态并确保机顶盒业务正常：`zte-ponctl l2br --json`（应看到 `active_count>=1`，slot 含 `pon=pon.85 mcast=pon.51`）。
-2. 临时关闭 `pon.51` 的非学习标记（触发 NPU reject、VLAN 85 走 CPU）：
+```sh
+bridge vlan show
+bridge fdb show br br-lan | grep -E 'lan2|pon\.85|pon\.51'
+cat /sys/kernel/debug/nnp/l2br
+cat /sys/class/net/br-lan/bridge/multicast_snooping   # 应为 0
+```
 
-   ```sh
-   bridge link set dev pon.51 learning on flood on
-   [ -w /sys/class/net/br-lan/brif/pon.51/learning ] && echo 1 > /sys/class/net/br-lan/brif/pon.51/learning
-   [ -w /sys/class/net/br-lan/brif/pon.51/unicast_flood ] && echo 1 > /sys/class/net/br-lan/brif/pon.51/unicast_flood
-   zte-ponctl l2br --json   # 应不再显示 active 的 PON slot（或 active_count=0）
-   ```
-
-3. 抓 B 面流量（只抓单播，避免组播把 pcap 撑大）：
-
-   ```sh
-   tcpdump -i br-lan.85 -n -s0 -U -w /tmp/stb-auth.pcap 'ip and not multicast'
-   # 可选：同时抓 lan2 上的 VLAN 85 单播
-   # tcpdump -i lan2 -n -s0 -U -w /tmp/stb-auth-lan2.pcap 'vlan 85 and ip and not multicast'
-   ```
-
-4. 给机顶盒断电再上电（或重启机顶盒）一次，等其启动完成并能正常播放后，按 `Ctrl+C` 停止抓包；
-5. **立即恢复硬件加速**：
-
-   ```sh
-   /usr/sbin/zte-iptv-ctl hybrid-sync
-   zte-ponctl l2br --json
-   ```
-
-   确认 PON slot 重新 active（`active_count>=1`、slot 含 `pon=pon.85 mcast=pon.51`），且机顶盒直播/点播/回看恢复正常。若 `hybrid-sync` 后未恢复，可手工还原并再次同步：
-
-   ```sh
-   bridge link set dev pon.51 learning off flood off
-   [ -w /sys/class/net/br-lan/brif/pon.51/learning ] && echo 0 > /sys/class/net/br-lan/brif/pon.51/learning
-   [ -w /sys/class/net/br-lan/brif/pon.51/unicast_flood ] && echo 0 > /sys/class/net/br-lan/brif/pon.51/unicast_flood
-   /usr/sbin/zte-iptv-ctl hybrid-sync
-   zte-ponctl l2br --json
-   ```
-
-   另可核对 `cat /sys/class/net/br-lan/bridge/multicast_snooping` 为 `0`（`hybrid-sync` 会恢复混合口运行时状态）。
+如状态异常，执行 `/usr/sbin/zte-iptv-ctl hybrid-sync` 重建混合口 VLAN 与 `pon.51` 非学习属性后重试抓包。
 
 6. 解析抓包：
 

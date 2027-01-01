@@ -676,7 +676,7 @@ static int open_pon_rdonly(const char *dev_path, struct zte_pon_info *info_out)
 	return fd;
 }
 
-static const char *l2br_vlan_act_str(uint8_t act)
+static const char *pon_vlan_act_str(uint8_t act)
 {
 	switch (act) {
 	case ZTE_PON_VLAN_TRANSLATE:
@@ -686,221 +686,6 @@ static const char *l2br_vlan_act_str(uint8_t act)
 	default:
 		return "pass";
 	}
-}
-
-static void format_lan_ports_mask(uint8_t port_mask, uint8_t tag_mask,
-				  uint16_t lan_vid, bool vlan_filtered,
-				  char *out, size_t out_sz)
-{
-	size_t off = 0;
-	int p;
-
-	if (!out_sz)
-		return;
-	out[0] = '\0';
-	for (p = 1; p <= 6; p++) {
-		uint8_t bit = (uint8_t)(1U << p);
-		int n;
-
-		if (!(port_mask & bit))
-			continue;
-		if (tag_mask & bit) {
-			n = snprintf(out + off, out_sz - off,
-				     vlan_filtered ? "%slan%d:t(%u)" : "%slan%d.%u",
-				     off ? "," : "", p, (unsigned int)lan_vid);
-		} else {
-			n = snprintf(out + off, out_sz - off, "%slan%d",
-				     off ? "," : "", p);
-		}
-		if (n < 0 || (size_t)n >= out_sz - off)
-			break;
-		off += (size_t)n;
-	}
-	if (!out[0])
-		snprintf(out, out_sz, "-");
-}
-
-static bool read_l2br_status(const char *dev_path,
-			     struct zte_pon_l2br_status *out)
-{
-	int fd;
-	bool ok;
-
-	memset(out, 0, sizeof(*out));
-	fd = open(dev_path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return false;
-	ok = (ioctl(fd, ZTE_PON_IOC_GET_L2BR, out) == 0);
-	close(fd);
-	return ok;
-}
-
-static void append_l2br_json(struct zte_strbuf *sb,
-			     const struct zte_pon_l2br_status *l2,
-			     bool supported)
-{
-	unsigned int k, first = 1;
-	uint32_t sdet_in = l2->sdet_pon_in_ok & 0xffffU;
-	uint32_t sdet_ok = (l2->sdet_pon_in_ok >> 16) & 0xffffU;
-	uint32_t sdet_eop = l2->sdet_pon_eop_out & 0xffffU;
-	uint32_t sdet_out = (l2->sdet_pon_eop_out >> 16) & 0xffffU;
-
-	sb_appendf(sb,
-		   "{\"supported\":%s,\"version\":%u,\"ppu_armed\":%s,"
-		   "\"vid_key_active\":%s,\"active_wan_port\":%u,"
-		   "\"active_count\":%u,\"fdb_cache_used\":%u,"
-		   "\"fdb_hw_programmed\":%u,\"pon_sta_tx_pkts\":%u,"
-		   "\"pon_sta_rx_pkts\":%u,\"sdet_rx_in\":%u,\"sdet_rx_ok\":%u,"
-		   "\"sdet_rx_eop\":%u,\"sdet_rx_out\":%u,\"slots\":[",
-		   supported ? "true" : "false",
-		   (unsigned int)l2->version,
-		   l2->ppu_armed ? "true" : "false",
-		   l2->vid_key_active ? "true" : "false",
-		   (unsigned int)l2->active_wan_port,
-		   (unsigned int)l2->active_count,
-		   (unsigned int)l2->fdb_cache_used,
-		   (unsigned int)l2->fdb_hw_programmed,
-		   (unsigned int)l2->pon_sta_tx_pkts,
-		   (unsigned int)l2->pon_sta_rx_pkts,
-		   (unsigned int)sdet_in, (unsigned int)sdet_ok,
-		   (unsigned int)sdet_eop, (unsigned int)sdet_out);
-	for (k = 0; k < ZTE_PON_MAX_L2BR_SLOTS; k++) {
-		const struct zte_pon_l2br_slot_info *s = &l2->slots[k];
-		char lan_str[64];
-
-		if (!s->active)
-			continue;
-		if (l2->version >= 2U && s->lan_ports[0]) {
-			snprintf(lan_str, sizeof(lan_str), "%.63s", s->lan_ports);
-		} else {
-			format_lan_ports_mask(s->lan_port_mask, s->lan_tag_mask,
-					      s->lan_vid, s->vlan_filtered != 0U,
-					      lan_str, sizeof(lan_str));
-		}
-		if (!first)
-			sb_puts(sb, ",");
-		first = 0;
-		sb_appendf(sb, "{\"slot\":%u,\"bridge\":", k);
-		sb_put_json_str(sb, s->br_name[0] ? s->br_name : "-");
-		sb_puts(sb, ",\"pon_ifname\":");
-		sb_put_json_str(sb, s->pon_ifname[0] ? s->pon_ifname : "-");
-		sb_puts(sb, ",\"mcast_ifname\":");
-		sb_put_json_str(sb, s->mcast_ifname);
-		sb_puts(sb, ",\"lan_ports\":");
-		sb_put_json_str(sb, lan_str);
-		sb_appendf(sb,
-			   ",\"vlan_filtered\":%s,\"br_vid\":%u,\"uni_vid\":%u,"
-			   "\"wire_vid\":%u,\"mcast_vid\":%u,\"lan_vid\":%u,"
-			   "\"vlan_act\":",
-			   s->vlan_filtered ? "true" : "false",
-			   (unsigned int)s->br_vid,
-			   (unsigned int)s->uni_vid,
-			   (unsigned int)s->wire_vid,
-			   (unsigned int)s->mcast_vid,
-			   (unsigned int)s->lan_vid);
-		sb_put_json_str(sb, l2br_vlan_act_str(s->vlan_act));
-		sb_appendf(sb,
-			   ",\"pon_pcp\":%u,\"lan_pcp\":%u,\"gem_id\":%u,"
-			   "\"tcont_idx\":%u,\"usch_qid\":%u,"
-			   "\"lan_port_mask\":%u,\"lan_tag_mask\":%u,"
-			   "\"fdb_learned\":%u,\"fdb_hw_active\":%u,"
-			   "\"tx_mon_slot\":%d,\"rx_mon_slot\":%d,"
-			   "\"ugem_tx_pkts\":%u,\"ugem_tx_bytes\":%u,"
-			   "\"drsmt_rx_pkts\":%u,\"drsmt_rx_bytes\":%u}",
-			   (unsigned int)s->pon_pcp,
-			   (unsigned int)s->lan_pcp,
-			   (unsigned int)s->gem_id,
-			   (unsigned int)s->tcont_idx,
-			   (unsigned int)s->usch_qid,
-			   (unsigned int)s->lan_port_mask,
-			   (unsigned int)s->lan_tag_mask,
-			   (unsigned int)s->fdb_learned,
-			   (unsigned int)s->fdb_hw_active,
-			   (int)s->tx_mon_slot, (int)s->rx_mon_slot,
-			   (unsigned int)s->ugem_cnt[1],
-			   (unsigned int)s->ugem_cnt[0],
-			   (unsigned int)s->drsmt_cnt[0],
-			   (unsigned int)s->drsmt_cnt[1]);
-	}
-	sb_puts(sb, "]}");
-}
-
-static void print_l2br_human(const struct zte_pon_l2br_status *l2,
-			     bool header)
-{
-	unsigned int k;
-
-	if (header)
-		printf("=== ZWRT ZX279133 zfp-l2b Optical L2 Bridge Offload ===\n");
-	printf("L2 Bridge Offload  : ppu_armed=%u active_bridges=%u fdb_hw=%u/%u wan_port=%u pon_pkts(rx=%u,tx=%u)\n",
-	       (unsigned int)l2->ppu_armed,
-	       (unsigned int)l2->active_count,
-	       (unsigned int)l2->fdb_hw_programmed,
-		(unsigned int)l2->fdb_cache_used,
-	       (unsigned int)l2->active_wan_port,
-	       (unsigned int)l2->pon_sta_rx_pkts,
-	       (unsigned int)l2->pon_sta_tx_pkts);
-	for (k = 0; k < ZTE_PON_MAX_L2BR_SLOTS; k++) {
-		const struct zte_pon_l2br_slot_info *s = &l2->slots[k];
-		char lan_str[64];
-
-		if (!s->active)
-			continue;
-		if (l2->version >= 2U && s->lan_ports[0]) {
-			snprintf(lan_str, sizeof(lan_str), "%.63s", s->lan_ports);
-		} else {
-			format_lan_ports_mask(s->lan_port_mask, s->lan_tag_mask,
-					      s->lan_vid, s->vlan_filtered != 0U,
-					      lan_str, sizeof(lan_str));
-		}
-		printf("  L2B Slot[%u]      : %s (%s%s%s <-> %s) uni=%u wire=%u(%s,pcp=%u) gem=%u tcont=%u usch=%u fdb=%u/%u",
-		       k, s->br_name[0] ? s->br_name : "-",
-		       s->pon_ifname[0] ? s->pon_ifname : "-",
-		       s->mcast_ifname[0] ? "+" : "",
-		       s->mcast_ifname[0] ? s->mcast_ifname : "",
-		       lan_str,
-		       (unsigned int)s->uni_vid,
-		       (unsigned int)s->wire_vid,
-		       l2br_vlan_act_str(s->vlan_act),
-		       (unsigned int)s->pon_pcp,
-		       (unsigned int)s->gem_id,
-		       (unsigned int)s->tcont_idx,
-		       (unsigned int)s->usch_qid,
-		       (unsigned int)s->fdb_hw_active,
-		       (unsigned int)s->fdb_learned);
-		if (s->tx_mon_slot >= 0 || s->rx_mon_slot >= 0) {
-			printf(" hw_gem(tx=%u/%uB,rx=%u/%uB)",
-			       (unsigned int)s->ugem_cnt[1],
-			       (unsigned int)s->ugem_cnt[0],
-			       (unsigned int)s->drsmt_cnt[0],
-			       (unsigned int)s->drsmt_cnt[1]);
-		}
-		printf("\n");
-	}
-}
-
-static int cmd_l2br(const char *dev_path, bool as_json)
-{
-	struct zte_pon_l2br_status l2;
-	struct zte_strbuf sb;
-	bool ok = read_l2br_status(dev_path, &l2);
-
-	if (as_json) {
-		sb_init(&sb, 1024);
-		append_l2br_json(&sb, &l2, ok);
-		sb_puts(&sb, "\n");
-		if (!sb.oom && sb.buf)
-			fputs(sb.buf, stdout);
-		sb_free(&sb);
-		return 0;
-	}
-	if (!ok) {
-		fprintf(stderr, "zte-ponctl: L2 bridge status unavailable on %s\n",
-			dev_path);
-		return 1;
-	}
-	print_l2br_human(&l2, true);
-	return 0;
 }
 
 static bool format_kernel_datapath_json(struct zte_strbuf *sb,
@@ -950,7 +735,7 @@ static bool format_kernel_datapath_json(struct zte_strbuf *sb,
 			   (unsigned int)f->uni_vid,
 			   (unsigned int)f->ani_vid,
 			   (unsigned int)f->vlan_act);
-		sb_put_json_str(sb, l2br_vlan_act_str(f->vlan_act));
+		sb_put_json_str(sb, pon_vlan_act_str(f->vlan_act));
 		/* The v1 diagnostic flow does not include a P-bit mask. */
 		sb_appendf(sb, ",\"pbit_mask\":null,\"multicast\":%s,\"aes_enable\":%s}",
 			   f->multicast ? "true" : "false",
@@ -984,13 +769,12 @@ static int cmd_status_json(const char *dev_path, const char *pon_cfg_path,
 	struct zte_factory_info fac;
 	struct zte_uci_cfg ucfg;
 	struct zte_pon_info info;
-	struct zte_pon_l2br_status l2st;
 	struct zte_pon_epon_info einfo;
 	struct pon_sysfs_extra ex;
 	struct pon_optical_telemetry opt;
 	struct pon_netdev_stat pon_nd, vlans[16];
 	struct zte_strbuf sb, pond_sb, dp_sb;
-	bool have_drv = false, have_l2br = false, have_epon = false, have_pond, have_dp;
+	bool have_drv = false, have_epon = false, have_pond, have_dp;
 	char onu_id_buf[32], tag_hex[20];
 	size_t nvlan, i;
 	int fd;
@@ -999,12 +783,10 @@ static int cmd_status_json(const char *dev_path, const char *pon_cfg_path,
 	(void)zte_load_uci_cfg(pon_cfg_path, "/etc/config/zte-pon", &fac, &ucfg);
 
 	memset(&info, 0, sizeof(info));
-	memset(&l2st, 0, sizeof(l2st));
 	memset(&einfo, 0, sizeof(einfo));
 	fd = open_pon_rdonly(dev_path, &info);
 	if (fd >= 0) {
 		have_drv = true;
-		have_l2br = (ioctl(fd, ZTE_PON_IOC_GET_L2BR, &l2st) == 0);
 		if (zte_mode_is_epon(info.pon_mode))
 			have_epon = (ioctl(fd, ZTE_PON_IOC_GET_EPON_INFO, &einfo) == 0);
 		close(fd);
@@ -1275,8 +1057,6 @@ static int cmd_status_json(const char *dev_path, const char *pon_cfg_path,
 	sb_puts(&sb, have_pond ? pond_sb.buf : "null");
 	sb_puts(&sb, ",\"datapath\":");
 	sb_puts(&sb, have_dp ? dp_sb.buf : "null");
-	sb_puts(&sb, ",\"l2br\":");
-	append_l2br_json(&sb, &l2st, have_l2br);
 	sb_puts(&sb, "}\n");
 
 	if (!sb.oom && sb.buf)
@@ -1296,13 +1076,12 @@ static int cmd_status_human(const char *dev_path, const char *pon_cfg_path,
 	struct zte_factory_info fac;
 	struct zte_uci_cfg ucfg;
 	struct zte_pon_info info;
-	struct zte_pon_l2br_status l2st;
 	struct zte_pon_epon_info einfo;
 	struct pon_sysfs_extra ex;
 	struct pon_optical_telemetry opt;
 	struct pon_netdev_stat pon_nd, vlans[16];
 	struct zte_strbuf pond_sb, dp_sb;
-	bool have_l2br, have_epon = false;
+	bool have_epon = false;
 	size_t nvlan, i;
 	int fd;
 
@@ -1317,9 +1096,7 @@ static int cmd_status_human(const char *dev_path, const char *pon_cfg_path,
 		zte_secure_zero(&ucfg, sizeof(ucfg));
 		return 1;
 	}
-	memset(&l2st, 0, sizeof(l2st));
 	memset(&einfo, 0, sizeof(einfo));
-	have_l2br = (ioctl(fd, ZTE_PON_IOC_GET_L2BR, &l2st) == 0);
 	if (zte_mode_is_epon(info.pon_mode))
 		have_epon = (ioctl(fd, ZTE_PON_IOC_GET_EPON_INFO, &einfo) == 0);
 	close(fd);
@@ -1481,8 +1258,6 @@ static int cmd_status_human(const char *dev_path, const char *pon_cfg_path,
 		       (unsigned long long)vlans[i].rx_packets,
 		       (unsigned long long)vlans[i].tx_packets);
 	}
-	if (have_l2br)
-		print_l2br_human(&l2st, false);
 
 	sb_init(&pond_sb, 512);
 	sb_init(&dp_sb, 512);
@@ -3305,7 +3080,6 @@ static void print_usage(void)
 		"  calibrate | recalibrate  Program GN28L96/GN28L97 BOSA LUTs\n"
 		"  calibrate-bin [--force] <blob> [bus]  Program 1028B/1024B binary BOSA image\n"
 		"  datapath | gemport       Show active OMCI T-CONT/GEM/VLAN flows\n"
-		"  l2br [--json|-j]         Show zfp-l2b pure-L2 optical bridge offload status\n"
 		"  peers [--json|-j]        List the ONUs seen on this PON port (deduplicated)\n"
 		"  peers clear              Forget the ONUs recorded so far\n"
 		"  sn|mac|loid|loid-password|regid [val]  Get or set credential\n"
@@ -3374,10 +3148,6 @@ int main(int argc, char **argv)
 
 	if (!strcmp(sub, "status-json"))
 		return cmd_status_json(dev_path, pon_cfg_path, sock_path);
-	if (!strcmp(sub, "l2br-json"))
-		return cmd_l2br(dev_path, true);
-	if (!strcmp(sub, "l2br"))
-		return cmd_l2br(dev_path, json_flag);
 	if (!strcmp(sub, "status"))
 		return json_flag ?
 		       cmd_status_json(dev_path, pon_cfg_path, sock_path) :

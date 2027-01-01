@@ -660,6 +660,7 @@ struct nnp_priv {
 	u16 tx_cons;
 	u16 tx_done_hw;
 	u16 tx_pending;
+	u16 tx_notify_pending;
 	u16 q0_tx_prod;
 	u16 q0_tx_done_hw;
 	u16 q0_tx_pending;

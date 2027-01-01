@@ -23,7 +23,7 @@
 | :--- | :--- |
 | **微码与驱动架构** | 独立自研预编译统一微码 `nnp.bin` / `nnp-eth.bin`（`nnp-firmware`，独立二进制许可；21 张运行时基础 SDT）+ 全开源单体驱动 `nnp.ko`（`GPL-2.0-only`），统一覆盖 `ZX279133` 与 `ZX279132` |
 | **三层流表与共享 DDR 池** | **`L1 NPU (0-pkt 直通) → L2 SW Flowtable (兜底) → L3 CPU`**（`direct-FT v5`，512 MiB 最低内存底线）；`SDT 2/3/9/10` 共享 4-Way SE-DDR 池（512M **229,376 桶 / 56 chunks**，1G **253,952 桶 / 62 chunks**）+ 按需扩容 + `Soft-Park`（12k/6k cps）+ ZCAM Victim（`133` 2,432 / `132` 1,408）+ `133` 1:1 `HW_AGE`（262,144 深） |
-| **双栈、二层与隧道能力** | 原生全对称 **IPv4 (`SDT 2`) / IPv6 (`SDT 3`) / NAPT66 (`SDT 9`) / 4in6·XLATE46 (`SDT 10`) + VLAN/QinQ + PPPoE (`SDT 5`) + VXLAN + L2 FDB (`SDT 1` 1,024 槽) + FTTR `UNI 56 (0x0702)` (`SDT 13`)** |
+| **双栈、二层与隧道能力** | 原生全对称 **IPv4 (`SDT 2`) / IPv6 (`SDT 3`) / NAPT66 (`SDT 9`) / 4in6·XLATE46 (`SDT 10`) + VLAN/QinQ + PPPoE (`SDT 5`) + VXLAN + 多路有线二层桥接（`SDT 1` 256 项硬件 FDB，支持独立物理口与同 VID 子接口多桥隔离加速） + FTTR `UNI 56 (0x0702)` (`SDT 13`)** |
 | **Wi-Fi 6/7 WOE 0-CPU** | **0-ERAM MLO `ext32` + 动态 `SDT 17/18`（4,096 槽）+ `SPA_PROG` 双向 0-CPU 卸载**（覆盖 20 款 `mt76` 机型；实测 `G7615AV5` 双向 ~884 Mbps、`sirq ~3%`、`EQ2/EQ3` 100% 守恒） |
 | **硬件流控（SQM/PLCR）** | 统一 `SDT 11` + `SDT 26`（**4,096 组**硬件 `SE_PLCR`）+ DSCP 分类/映射，按需门控零空耗 |
 | **外挂扩展与维护性** | 开放 **`PC [4096..8176)` 4,080 槽动态指令池**（3 锚点 `ext_hooks` + 4 个 `SPA_PROG`）、静态指令校验器与 **100% 刷 `IDLE` 安全卸载** |
@@ -39,7 +39,7 @@
 | **T0 启动与门禁** | <kbd>🟢 通过</kbd> | `nnp_direct_ft_selftest.sh` **PASS=6 / FAIL=0**；`zwrt-ppu-selftest --all --json` 10 域 **fail=0**（实机 GPON `O5` 下含 `5.v2-pon-omci-serdes` PASS，空闲态 `10.flowtable-hw-share` 自动 SKIP）；LuCI 隐藏伴随口 `eth0`/`mini-olt`，首页 `hw/sw` 统计准确 |
 | **T1 IPv4/IPv6 与共享 DDR 扩容** | <kbd>🟢 通过</kbd> | IPv4 UL/DL **941.3 / 941.0 Mbps**（`sirq 0.2%/0.3%`），IPv6 UL/DL **928.0 / 927.7 Mbps**（`sirq 0.0%/0.1%`），0-pkt 准入 0 丢包；单栈 10,400 / 混合 12,800 并发流按需扩容至 `4/56 chunks`，1:1 `HW_AGE` 精准老化归 0 无泄漏 |
 | **T2 NAPT66 / 4in6 / GPON+PPPoE** | <kbd>🟡 主干通过</kbd> | **NAPT66 (`SDT 9`)** TCP/UDP 0 丢包归零；**GPON `O5` + LOID + PPPoE (`SDT 5`)** 实测 UL **709** / DL **723 Mbps**（受限于对端软件 `pppoe-server`），DUT `sirq 0.2%–0.9%`，同制式 `zte-pond` 热重启不断网不卡死；**4in6 (`SDT 10`)** `encap` 硬件入表 0 丢包，`decap` 经 companion 口触发 `rej=1` 自动回落 L2 SW 0 丢包（独立 NAT64 待单测） |
-| **T3 L2 桥接 & FTTR (`UNI 56`)** | <kbd>🟢 通过</kbd> | `SDT 1` L2 FDB `cap=1024` 学习稳定零驱逐；FTTR 从猫 `UNI 56 (0x0702)` 端到端 0-CPU 卸载通过（`eth0 RX=0`，1B–1452B 短/长帧 80/80 零丢包） |
+| **T3 L2 桥接 & FTTR (`UNI 56`)** | <kbd>🟢 通过</kbd> | `SDT 1` 256 项硬件 L2 FDB 学习稳定零驱逐（支持多路有线物理口 / 同 VID 子接口隔离桥接加速）；FTTR 从猫 `UNI 56 (0x0702)` 端到端 0-CPU 卸载通过（`eth0 RX=0`，1B–1452B 短/长帧 80/80 零丢包） |
 | **T4 Wi-Fi WED / 硬件流控 / 突刺清流** | <kbd>🟢 通过</kbd> | MT7916 WED 双向 **~883.8 Mbps**（`sirq 2.98%`，UL ~97.8% / DL 99.96% 0-CPU，`EQ2=4096/4096`、`EQ3=4032/4032` 守恒）；`zte-client-limits` 200M 硬件限速 UL 182.3 / DL 181.3 Mbps、撤限瞬回 941.2 Mbps；`~23.8k flows/s` 突刺达 50,002 HW 流，`ifdown/ifup wan` 2 秒内全清零且 `bmu_free` 守恒 |
 
 **仍在进行中的测试项与已知限制（尚未定版）**：
@@ -51,8 +51,8 @@
 
 ## 功能特点
 
-- **NNP 三层硬件级网络加速**：直接对接 OpenWrt 原生 `firewall4` / `nf_flow_table` 流量卸载（`direct-FT v5`，含 `FLOW_DISSECTOR_KEY_PPPOE`），遵循 `L1 NPU (0-pkt 直通) → L2 SW Flowtable → L3 CPU` 单向分级路径，最低内存底线 512 MiB；IPv4 / IPv6、VLAN + PPPoE 拨号、NAPT66、DS-Lite / XLATE46、VXLAN、纯二层桥接（`SDT 1=1024`）及 FTTR `UNI 56 (0x0702)` 均可由 PPU 硬件线速转发，并内置 `Soft-Park` 建流突刺保护与 WAN 闪断自动清流。
-- **原生 10G 光口（PON）与 FTTR 支持**：支持 XG-PON、XGS-PON、GPON、10G-EPON 光纤直连及双 BoB（如 `GN25L95`）硬件驱动，支持 AXI 安全停光、同制式 `zte-pond` 热重启防卡死保护与开机自动提取原厂校准参数；提供 LuCI 网页管理界面查看光功率/温度并配置 LOID / SN / MAC 完成注册。搭载 `ZX279201 + UX3326` 的 FTTR 主网关支持下行从光猫管理及 `0x0702` 0-CPU 转发，并在 LuCI 中自动隐藏内部伴随通道 `eth0` / `mini-olt` 防止误配。
+- **NNP 三层硬件级网络加速**：直接对接 OpenWrt 原生 `firewall4` / `nf_flow_table` 流量卸载（`direct-FT v5`，含 `FLOW_DISSECTOR_KEY_PPPOE`），遵循 `L1 NPU (0-pkt 直通) → L2 SW Flowtable → L3 CPU` 单向分级路径，最低内存底线 512 MiB；IPv4 / IPv6、VLAN + PPPoE 拨号、NAPT66、DS-Lite / XLATE46、VXLAN、多路有线二层桥接（`SDT 1` 硬件 FDB，支持独立物理口与同 VID 子接口多桥隔离加速）及 FTTR `UNI 56 (0x0702)` 均可由 PPU 硬件线速转发，并内置 `Soft-Park` 建流突刺保护与 WAN 闪断自动清流。
+- **原生 10G 光口（PON）与 FTTR 支持**：支持 XG-PON、XGS-PON、GPON、10G-EPON 光纤直连及双 BoB（如 `GN25L95`）硬件驱动，支持 AXI 安全停光、同制式 `zte-pond` 热重启防卡死保护与开机自动提取出厂校准参数；提供 LuCI 网页管理界面查看光功率/温度并配置 LOID / SN / MAC 完成注册。搭载 `ZX279201 + UX3326` 的 FTTR 主网关支持下行从光猫管理及 `0x0702` 0-CPU 转发，并在 LuCI 中自动隐藏内部伴随通道 `eth0` / `mini-olt` 防止误配。
 - **全开源 Wi-Fi 6 / Wi-Fi 7 与 0-CPU WED 卸载**：统一采用上游开源 `mt76`（MT7916 / MT7993）与 `ath12k`（QCN6224 / QCN9224）无线驱动栈，配合 `kmod-zte-nnp-wed` 实现双向 0-CPU WOE 硬件卸载、EQ2/EQ3 严格资源守恒，以及控制面帧、弱信号与深度休眠去抖的 CPU 兜底保护。
 - **透明代理、VPN 与硬件加密提速**：内置 `kmod-npu-tun` 配合 NNP `SDT 15/16` FakeIP/TUN 硬件分流与 XDP 批处理，显著降低 Mihomo、Sing-box、Tailscale、WireGuard 的 CPU 开销；驱动内置 BTTL SEC 硬件加密引擎加速 AES-GCM、SM4、SHA、IPsec 与 TLS。
 - **硬件流控（SQM）与可扩展外挂指令槽**：默认关闭流控保持最高线速；开启后由 `SDT 26`（4,096 组 `SE_PLCR`）接管队列、DSCP 映射与限速。外部内核模块可通过 `nnp_ext_api.h` 在 `PC [4096..8176)` 动态申领微码槽、挂载自定义转发逻辑并在卸载时安全归零。
@@ -75,7 +75,7 @@
 
 > **重要提醒**：
 > 1. 所有带电话接口的光猫**均不支持电话语音（POTS / VoIP）功能**。
-> 2. 绝大多数光猫首次刷机需要拆机连接 **3.3V TTL 串口**（严禁接 `VCC` 电源脚，严禁擦写原厂校准分区）。动手前请务必先看 **[`docs/flashing/README.md`（刷机安全须知与分区方案说明）](docs/flashing/README.md)**。
+> 2. 绝大多数光猫首次刷机需要拆机连接 **3.3V TTL 串口**（严禁接 `VCC` 电源脚，严禁擦写设备出厂校准分区）。动手前请务必先看 **[`docs/flashing/README.md`（刷机安全须知与分区方案说明）](docs/flashing/README.md)**。
 
 ### 1. 无线 / 有线路由器（4 款，无光纤口）
 
@@ -161,7 +161,7 @@ make download -j$(nproc)
 make -j$(nproc)
 ```
 
-> **关于 SR1010 / SR1010 Max 编译**：仓库不含原厂外部引导打包文件 `sr1010-uboot.bin` 与 `sr1010-header.bin`。未传入时构建会优雅降级为仅生成 `initramfs.itb`；如需生成 `sysupgrade.bin`，请按 [`docs/flashing/ttl-flash-sr1010.md`](docs/flashing/ttl-flash-sr1010.md) 从自己持有的设备本机备份提取后传入：
+> **关于 SR1010 / SR1010 Max 编译**：仓库不含外部引导打包文件 `sr1010-uboot.bin` 与 `sr1010-header.bin`。未传入时构建会优雅降级为仅生成 `initramfs.itb`；如需生成 `sysupgrade.bin`，请按 [`docs/flashing/ttl-flash-sr1010.md`](docs/flashing/ttl-flash-sr1010.md) 从自己持有的设备本机备份提取后传入：
 > `SR1010_UBOOT_BIN=/path/to/sr1010-uboot.bin SR1010_HEADER_BIN=/path/to/sr1010-header.bin make -j$(nproc)`
 >
 > **关于 SR7420（问天 BE7200 MAX）编译**：仓库不含外部引导打包文件 `sr7420-uboot.bin` 与 `sr7420-header.bin`。生成 `sysupgrade.bin` 前请按 [`docs/flashing/sr7420.md`](docs/flashing/sr7420.md) 准备文件并核对 SHA256，再通过 `SR7420_UBOOT_BIN=... SR7420_HEADER_BIN=... make -j$(nproc)` 编译。
@@ -196,12 +196,12 @@ cat /sys/kernel/debug/nnp/status /sys/kernel/debug/nnp/tables /sys/kernel/debug/
 dmesg | grep -Ei 'zx27913|nnp|npu|ppu|pon|woe|wed|warn|bug|oops|panic' | tail -n 80
 ```
 
-> **隐私提醒**：发帖前请自行打码日志中的 **光猫 SN、宽带 LOID / 密码、PPPoE 账号密码、公网 IP 以及设备 MAC 后三位**，切勿在公开 Issue 上传未脱敏的原厂 `parameter tags` 或整机编程器备份。
+> **隐私提醒**：发帖前请自行打码日志中的 **光猫 SN、宽带 LOID / 密码、PPPoE 账号密码、公网 IP 以及设备 MAC 后三位**，切勿在公开 Issue 上传未脱敏的设备 `parameter tags` 或整机编程器备份。
 
 ### 提交 Pull Request
 
 欢迎提交新机型适配、Bug 修复或插件改进。动手前请先阅读 [`docs/development/new-device-and-pr-guide.md`](docs/development/new-device-and-pr-guide.md)：
-- 新增机型只需添加对应的 `.dts` 和 `image/boards/community/<vendor>_<model>.mk`，必须把所有原厂引导与光/无线校准分区设为只读（`read-only;`）；尚未在真机验证写闪存前请保持 `IMAGES :=` 仅生成内存版。
+- 新增机型只需添加对应的 `.dts` 和 `image/boards/community/<vendor>_<model>.mk`，必须把所有出厂引导与光/无线校准分区设为只读（`read-only;`）；尚未在真机验证写闪存前请保持 `IMAGES :=` 仅生成内存版。
 - 修改内核补丁需保持 `100% 0-offset` 并折叠回原驱动补丁；涉及 NPU 微码需遵守指令槽「登记 → 注册 → 销毁」规范并在实机跑通 `zwrt-ppu-selftest --all`（`FAIL=0`）。
 
 ---
@@ -220,7 +220,7 @@ ZWRT 的持续演进离不开上游开源社区的技术积累，也离不开众
 ### 2. 引导程序与硬件先行探索
 
 - 感谢 **Syzygy U-Boot** 为中兴 `ZX279132` 四核光猫（`G7615` / `G7615A` 等）提供的现代 64-bit FIT 引导、双 UBI 分区布局与 Web 恢复支持。
-- 感谢早期在中兴 `ZX279133` / `ZX279132` / `ZX279131` 平台上探索拆机引脚、整理原厂分区规律、分析光模块校准机制并无私分享资料的所有先行开发者。
+- 感谢早期在中兴 `ZX279133` / `ZX279132` / `ZX279131` 平台上探索拆机引脚、整理闪存分区规律、分析光模块校准机制并无私分享资料的所有先行开发者。
 
 ### 3. 社区代码与机型适配贡献者
 

@@ -10,8 +10,6 @@ var CSS_HREF = L.resource('zte-pon/zte-pon.css') + '?v=3.0.0-12';
 var MGR_RPC_METHODS = {
 	'status-json': 'status_json',
 	'bind-context': 'bind_context',
-	'l2br-json': 'l2br_json',
-	'l2br': 'l2br',
 	'status': 'status',
 	'events': 'events',
 	'hw-regs': 'hw_regs',
@@ -40,8 +38,6 @@ var BIND_RPC_METHODS = {
 var READONLY_MGR_CMDS = {
 	'status-json': true,
 	'bind-context': true,
-	'l2br-json': true,
-	'l2br': true,
 	'status': true,
 	'events': true,
 	'hw-regs': true,
@@ -182,7 +178,7 @@ function defaultBindContext() {
 		pon_dev: 'pon',
 		iptv_installed: false,
 		dsa_reserved_vids: [59, 60, 61, 62],
-		max_l2_bridges: 4,
+		max_l2_bridges: 16,
 		unmanaged_pon_bridge_count: 0,
 		firewall_wan_zone_exists: false,
 		br_lan_section: '',

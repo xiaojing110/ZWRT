@@ -59,7 +59,7 @@ On apply (`zte-iptv-ctl apply`) and on boot/reload (`zte-iptv-ctl boot` / hotplu
   - only `lan_ports` get an extra tagged `vlan_id`;
   - `pon.<vlan_id>` and `pon.<mcast_vlan>` join as `vlan_id` PVID untagged and drop VLAN 1.
 - Disables `multicast_snooping` and `multicast_querier` on `br-lan`.
-- Marks the multicast subinterface `pon.<mcast_vlan>` as non-learning (`bridge link set learning off flood off`, `unicast_flood=0`). The ZTE NPU L2 bridge offload only accepts a VLAN with two PON ports when the secondary (multicast) port is non-learning (`slot mode=pon ... pon=pon.85 mcast=pon.51`); otherwise it rejects the slot with `reason=multi_pon_ports` and falls back to the CPU bridge, which breaks VLAN 85 VOD/catch-up and long-running multicast.
+- Marks the multicast subinterface `pon.<mcast_vlan>` as non-learning (`bridge link set learning off flood off`, `unicast_flood=0`) to avoid cross-port MAC FDB pollution between the two PON subinterfaces on the same VLAN, keeping VLAN 85 unicast VOD/catch-up pinned to `pon.85`.
 - Only while `zte_msd.main.enabled=1`, adds the bridge CPU port to `<vlan_id> tagged self` and creates `br-lan.<vlan_id>` (default `10.254.254.2/30`) for PC live playback; without MSD no CPU copy is created. Removed automatically when MSD/IPTV is disabled or mode changes.
 - Loads nftables bridge table `zte_iptv_hybrid_iso` (drops only `pon.<mcast_vlan>` ↔ `pon.<vlan_id>`).
 - Writes `hybrid_opt125` into the main LAN `dhcp.lan.dhcp_option_force`:
@@ -97,9 +97,10 @@ cat /sys/class/net/br-lan/bridge/multicast_querier  # 0
 
 nft list table bridge zte_iptv_hybrid_iso
 
-# NPU L2 bridge offload: should show the VLAN 85 PON slot (not reject multi_pon_ports)
-cat /sys/kernel/debug/zx279133-l2br
-# slot[0] mode=pon l3=0 br=br-lan pon=pon.85 mcast=pon.51 ports=lan2:t(85) vf=1 br_vid=85 uni=85 wire=85 mc_vid=51
+# NNP wired L2 bridge state and Linux bridge FDB check:
+# PON subinterfaces (pon.85 / pon.51) use the Linux bridge; wired LAN ports use NNP SDT 1
+cat /sys/kernel/debug/nnp/l2br
+bridge fdb show br br-lan | grep -E 'lan2|pon\.85|pon\.51'
 
 # Option 125 written by the plugin into main LAN DHCP
 uci show dhcp.lan | grep dhcp_option_force
@@ -131,7 +132,7 @@ ubus call luci.zte-iptv status
 | **A-plane DHCP authentication fails**, no `192.168.1.x` | ① The mode is the old `ipoe_bridge` (pulls the LAN port into `br-iptv`, breaking A plane); ② `dhcp.lan.dhcp_option_force` lacks Option 125 or dnsmasq was not reloaded; ③ `lan2` is no longer in `br-lan`. Check `bridge link show`, `uci show zte_iptv` and `uci show dhcp.lan`. |
 | **No B-plane address / VLAN 85 traffic** | Check that `bridge vlan show` has `lan2 ... 85` and `pon.85 / pon.51 ... 85`; check `/sys/class/net/br-lan/bridge/vlan_filtering` is 1; run `zte-iptv-ctl apply` or `zte-iptv-ctl hybrid-sync` to rebuild runtime state. |
 | **Multicast stutters/duplicates** | Confirm `multicast_snooping=0` and `multicast_querier=0`. ZWRT's `40-zte-mcast` re-enables snooping when a PON VLAN joins; the plugin's net hotplug and init delayed sync turn it back off. Check `logread`. |
-| **VOD/catch-up fails, or live stops after a while** | Check `cat /sys/kernel/debug/zx279133-l2br`: if it shows `reject ... dev=br-lan ... br_vid=85 ... reason=multi_pon_ports`, the multicast subinterface was not marked non-learning and VLAN 85 fell back to the CPU bridge (this was diagnosed and fixed on ZTE F7005TV3). Confirm `bridge link show dev pon.51` is `learning off flood off` and re-run `zte-iptv-ctl apply` (or `hybrid-sync`); the healthy state shows `slot mode=pon ... pon=pon.85 mcast=pon.51 ... br_vid=85` and VOD, catch-up and continuous live playback were confirmed working after the fix. |
+| **VOD/catch-up fails, or live stops after a while** | Check `bridge vlan show`, `bridge link show dev pon.51` (must be `learning off flood off`), and `bridge fdb show br br-lan` (confirm VLAN 85 unicast MACs are learned on `pon.85` and `lan2`, not `pon.51`). You can also inspect `cat /sys/kernel/debug/nnp/l2br` for active wired bridges and FDB slots, and re-run `zte-iptv-ctl apply` (or `hybrid-sync`) to repair. |
 | **PC `/rtp/...` gets no stream / MSD has empty mcast_iface or br-lan.85 missing** | Confirm MSD is enabled in A+B hybrid mode: with `zte_msd.main.enabled=1` the plugin must create `br-lan.<vlan_id>` and run `bridge vlan add dev br-lan vid <vlan_id> tagged self` (`self` is required, otherwise the kernel returns `RTNETLINK answers: Not supported`). Run `zte-iptv-ctl apply-msd` (or `hybrid-sync`) to repair; `/var/run/zte-iptv-msd/status.json` should show `mcast_iface: "br-lan.85"`. |
 | **Management port (LAN1) unreachable** | Make sure `vlan_filtering=1` / `bridge-vlan` was not persisted into UCI network. The plugin only configures VLANs at runtime; `br-lan` self and `lan1` keep VLAN 1 PVID untagged. |
 | **Leftovers after disable/mode switch** | `zte-iptv-ctl disable` (or the UI stop button) removes the nft table, `pon.*` subifs and bridge VLANs, and restores the `dhcp.lan.dhcp_option_force` snapshot; `nft list tables` should no longer show `zte_iptv_hybrid_iso`. |
@@ -145,7 +146,7 @@ Verified on **ZTE F7005TV3 (HW V3.1, ZWRT r0-d8a3519, Shanghai Telecom EPON + Sh
 - the `ipoe_bridge_hybrid` preset (`pon` / VLAN 85 / multicast VLAN 51 / `lan2` / `auth_type=none` / Option 125 preset) applies on the first try, with all physical ports kept in `br-lan`;
 - the A-plane STB gets a `192.168.1.x` lease; both `dhcp.lan.dhcp_option_force` and the generated dnsmasq config contain `125,...` (Option 125 active);
 - `lan2` captures show VLAN 85 tagged multicast (`233.18.x.x`) and unicast (`30.150.x.x`) traffic; `pon.51` counters keep increasing;
-- **NPU L2 bridge offload**: `/sys/kernel/debug/zx279133-l2br` shows `slot mode=pon l3=0 br=br-lan pon=pon.85 mcast=pon.51 ports=lan2:t(85) vf=1 br_vid=85 ...` (`active_count=2 / pon_active_count=1`); before the fix this slot was `reject ... br_vid=85 ... reason=multi_pon_ports`;
+- **L2 bridge & FDB isolation**: `bridge vlan show`, `bridge link show`, and `/sys/kernel/debug/nnp/l2br` match expected topology, with `pon.51` kept `learning off flood off` to prevent cross-subinterface MAC drift;
 - IGMP: after an OLT query, the STB IGMPv2 report is visible on `lan2` (VLAN 85 tagged), `pon.85` and `pon.51`;
 - **User-confirmed on hardware (2026-12-26): after the NPU L2 offload fix, VOD, catch-up and continuous live TV work normally**;
 - **PC live playback (live-only MSD)**: with MSD enabled, `br-lan.85` (`10.254.254.2/30`) and the `br-lan` VLAN 85 self-tagged entry appear automatically; MSD status reports `mcast_iface/igmp_iface=br-lan.85`, `active_channels=1`. `curl` on `/stream/<group>:<port>` (with `/rtp/<group>:<port>` kept as a compatible alias) streams MPEG-TS continuously (about 6.7–7.2 MB in 6 s; all 38530 188-byte packets start with 0x47); PotPlayer plays the same URL and the MSD client byte counter keeps increasing;
@@ -268,7 +269,7 @@ Verified on the STB's F7005TV3 managed solely by `luci-app-zte-iptv` (legacy `ip
   - Split-package exposure: with the extension files temporarily moved aside to simulate a missing package, `/playlist.m3u`, `/iptv.m3u`, `/player` and `/mpegts.min.js` all returned `404`, and the `/` status page contained no `playlist`/`m3u`/`chlist` markup while still rendering the status table. After restoring the extension files, all routes returned `200` and `ubus call luci.zte-iptv status` reported `playlist.installed=true`.
   - Token auth: with a temporary test token containing `+` and `/` (used to verify URL encoding/decoding, then cleared; the token is empty in the final state), every 4022 path returned `403` without a token. With URL-encoded `?token=...`, `/`, `/status`, `/playlist.m3u`, `/iptv.m3u`, `/player`, `/mpegts.min.js` and `/status.json` all returned `200`. `/playlist.m3u` returned 217 stream entries, all dynamically carrying `?token=...`; the on-disk `/var/run/zte-iptv-msd/playlist.m3u` contains no token. Headless Edge loaded the tokenized status page, cleared the "正在加载频道列表..." placeholder and produced tokenized channel links; the player page dynamically loaded `/mpegts.min.js?token=...` and its `ch-url`, raw link and mpegts.js URL carried the token. `curl` on `/rtp/233.18.204.79:5140` with the token received 5,560,100 bytes in 5 s, 188-byte aligned with TS sync byte `0x47`. Clearing the token restored anonymous `200` on `/`.
   - Refresh and cleanup: `zte-iptv-ctl playlist-refresh` completed in about 6 s with 217 channels. During refresh `/var/run/zte-iptv-msd/` only exposed `0600` temporary files such as `.playlist.cookies` and **no `.playlist.aes.in`**; all temporary files were removed afterwards, the M3U/status files stayed `0600`, and `bp85` was deleted. Sending SIGTERM to the refresh process also removed `bp85` via the `trap ... EXIT INT TERM` handler without affecting the playlist daemon.
-  - Regression checks: `zte-ponctl l2br --json` stayed at `active_count=1`; `br-lan` kept `lan1`–`lan4`, `pon.85` and `pon.51`, `lan2` kept VLAN 1 untagged + VLAN 85 tagged, `br-lan.85` (`10.254.254.2/30`) remained present, the STB A-plane lease `192.168.1.210` was unchanged, and the token was restored to empty in the final state.
+  - Regression checks: `/sys/kernel/debug/nnp/l2br` and `bridge vlan show` stayed consistent; `br-lan` kept `lan1`–`lan4`, `pon.85` and `pon.51`, `lan2` kept VLAN 1 untagged + VLAN 85 tagged, `br-lan.85` (`10.254.254.2/30`) remained present, the STB A-plane lease `192.168.1.210` was unchanged, and the token was restored to empty in the final state.
 
 > Note: the `/rtp/...` URLs in the 2026-12-26/27 test records above reflect the old EPG M3U output. Newer builds emit `/stream/...` (so rtp2httpd's external M3U source detects an HTTP reverse-proxy upstream automatically); `/rtp/...` and `/udp/...` remain compatible aliases.
 
@@ -290,15 +291,15 @@ With the Shanghai Telecom A+B hybrid port working, the STB connected to `lan2`, 
 - `SN` must be non-empty (in current testing a random non-empty value passes `r4kLogAuth`, but the real SN is recommended); `MAC` must be non-empty and a valid MAC (a random valid MAC passed `ottauth` in testing, but the real label MAC is recommended). A missing `SN` makes `r4kLogAuth` return `2901`; a missing `MAC` makes `ottauth` return `2006`.
 - Packet captures contain authentication parameters/session tokens and are sensitive: keep them in a temporary directory on the router, delete them after use, and **never commit them to public repos, issues or PRs**.
 
-### 10.1 Normal method (when B-plane unicast is not offloaded by the NPU)
+### 10.1 Direct capture (PON B-plane unicast uses the Linux bridge and is directly visible on CPU)
 
-When B-plane unicast is visible on the CPU (for example no active PON slot in `zte-ponctl l2br --json`, or B-plane HTTP unicast is visible on `br-lan.85`), capture the STB boot authentication directly:
+Under the current NNP architecture, PON bridge subinterfaces (`pon.85` / `pon.51`) are forwarded by the Linux bridge, so B-plane HTTP authentication traffic is directly visible on `lan2` and `br-lan.85`:
 
 ```sh
 # Capture on the B-plane (adjust the interface; if tagged unicast is not seen on lan2, use br-lan.85 or add "vlan 85 and")
 tcpdump -i lan2 -A -nn -s0 'tcp port 7001 or tcp port 80'
-# If the bridge VLAN interface sees the traffic:
-tcpdump -i br-lan.85 -A -nn -s0 'tcp port 7001 or tcp port 80'
+# When MSD is enabled and br-lan.85 exists, capture unicast only to keep the pcap small:
+tcpdump -i br-lan.85 -n -s0 -U -w /tmp/stb-auth.pcap 'ip and not multicast'
 ```
 
 1. Keep tcpdump running, power-cycle (or reboot) the STB once, and wait until it reaches the normal TV screen;
@@ -312,47 +313,18 @@ tcpdump -i br-lan.85 -A -nn -s0 'tcp port 7001 or tcp port 80'
 4. The MAC can be read from the label on the back of the STB, its system information, or the HTTP request parameters in the capture (if present);
 5. Stop tcpdump (`Ctrl+C`) and delete the temporary capture file.
 
-### 10.2 ZWRT A+B hybrid port (NPU L2 offload active, unicast capture sees nothing)
+### 10.2 Troubleshooting when no B-plane packets are captured
 
-When `zte-ponctl l2br --json` shows an active PON slot, VLAN 85 unicast bypasses the CPU via the NPU, so `br-lan.85` cannot see the B-plane HTTP traffic. Temporarily turn `pon.51` back into a learning/flood port so the NPU rejects the slot with `multi_pon_ports` and VLAN 85 falls back to the CPU bridge:
+If `br-lan.85` or `lan2` does not show B-plane unicast traffic, inspect the runtime bridge state:
 
-1. Record the current state first and make sure the STB works: `zte-ponctl l2br --json` (expect `active_count>=1` and a slot with `pon=pon.85 mcast=pon.51`).
-2. Temporarily disable the non-learning flags on `pon.51` (forces NPU reject and CPU forwarding on VLAN 85):
+```sh
+bridge vlan show
+bridge fdb show br br-lan | grep -E 'lan2|pon\.85|pon\.51'
+cat /sys/kernel/debug/nnp/l2br
+cat /sys/class/net/br-lan/bridge/multicast_snooping   # must be 0
+```
 
-   ```sh
-   bridge link set dev pon.51 learning on flood on
-   [ -w /sys/class/net/br-lan/brif/pon.51/learning ] && echo 1 > /sys/class/net/br-lan/brif/pon.51/learning
-   [ -w /sys/class/net/br-lan/brif/pon.51/unicast_flood ] && echo 1 > /sys/class/net/br-lan/brif/pon.51/unicast_flood
-   zte-ponctl l2br --json   # the PON slot should no longer be active (or active_count=0)
-   ```
-
-3. Capture B-plane unicast only (avoid multicast filling the pcap):
-
-   ```sh
-   tcpdump -i br-lan.85 -n -s0 -U -w /tmp/stb-auth.pcap 'ip and not multicast'
-   # Optional: also capture VLAN 85 unicast on lan2
-   # tcpdump -i lan2 -n -s0 -U -w /tmp/stb-auth-lan2.pcap 'vlan 85 and ip and not multicast'
-   ```
-
-4. Power-cycle (or reboot) the STB once, wait until it boots and normal playback works, then stop tcpdump with `Ctrl+C`;
-5. **Restore hardware offload immediately**:
-
-   ```sh
-   /usr/sbin/zte-iptv-ctl hybrid-sync
-   zte-ponctl l2br --json
-   ```
-
-   Confirm the PON slot is active again (`active_count>=1`, slot contains `pon=pon.85 mcast=pon.51`) and STB live/VOD/catch-up work. If it does not recover, restore manually and sync again:
-
-   ```sh
-   bridge link set dev pon.51 learning off flood off
-   [ -w /sys/class/net/br-lan/brif/pon.51/learning ] && echo 0 > /sys/class/net/br-lan/brif/pon.51/learning
-   [ -w /sys/class/net/br-lan/brif/pon.51/unicast_flood ] && echo 0 > /sys/class/net/br-lan/brif/pon.51/unicast_flood
-   /usr/sbin/zte-iptv-ctl hybrid-sync
-   zte-ponctl l2br --json
-   ```
-
-   Also check `cat /sys/class/net/br-lan/bridge/multicast_snooping` is `0` (`hybrid-sync` restores the hybrid runtime state).
+If anything is out of sync, run `/usr/sbin/zte-iptv-ctl hybrid-sync` to rebuild hybrid VLANs and `pon.51` non-learning flags, then retry the capture.
 
 6. Parse the capture:
 

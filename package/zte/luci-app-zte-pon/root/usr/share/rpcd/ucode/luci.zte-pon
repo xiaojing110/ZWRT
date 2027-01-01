@@ -12,7 +12,7 @@ const MGR = '/usr/sbin/zte-pon-mgr';
 const PONCTL = '/usr/sbin/zte-ponctl';
 const PONDCTL = '/usr/bin/zte-pondctl';
 const CALIB_STATE = '/var/run/zte-pon-calib.state';
-const MAX_L2_PON_BRIDGES = 4;
+const MAX_L2_PON_BRIDGES = 16;
 const DEBUGFS_DIR = '/sys/kernel/debug/nnp';
 const NPU_SDT_PARAM = '/sys/module/npu/parameters/pon_sdt_wan';
 
@@ -995,18 +995,6 @@ const methods = {
 				stdout: sprintf('%J\n', build_bind_context()),
 				stderr: ''
 			};
-		}
-	},
-
-	l2br_json: {
-		call: function() {
-			return run_read_cmd(`${PONCTL} l2br-json`);
-		}
-	},
-
-	l2br: {
-		call: function() {
-			return run_read_cmd(`${PONCTL} l2br`);
 		}
 	},
 

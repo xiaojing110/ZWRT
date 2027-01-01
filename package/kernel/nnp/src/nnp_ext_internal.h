@@ -108,6 +108,18 @@ void nnp_wifi_dbg_dump(const struct nnp_kmod_priv *vpriv, struct seq_file *m);
 int nnp_xlate_offload_init(struct nnp_kmod_priv *vpriv);
 void nnp_xlate_offload_exit(struct nnp_kmod_priv *vpriv);
 void nnp_xlate_offload_on_fw_reload(struct nnp_kmod_priv *vpriv);
+#ifdef NNP_HAS_XLATE_OFFLOAD
+void nnp_xlate_offload_flush_ports_mask_locked(struct nnp_kmod_priv *vpriv,
+					       u64 hw_port_mask);
+#else
+static inline void
+nnp_xlate_offload_flush_ports_mask_locked(struct nnp_kmod_priv *vpriv,
+					  u64 hw_port_mask)
+{
+	(void)vpriv;
+	(void)hw_port_mask;
+}
+#endif
 long nnp_xlate_offload_flow_op_ioctl(struct nnp_kmod_priv *vpriv,
 				     void __user *argp);
 long nnp_xlate_offload_stats_ioctl(struct nnp_kmod_priv *vpriv,

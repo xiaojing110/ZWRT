@@ -1210,21 +1210,8 @@ return view.extend({
 				var portText = Array.isArray(b.lan_ports) && b.lan_ports.length ? b.lan_ports.join(',') : b.bridge;
 				badges.push({
 					tone: 'warn',
-					text: _('D-13 Bridge (%s %s)').format(portText, modeShort)
+					text: _('Optical Bridge (%s %s)').format(portText, modeShort)
 				});
-			});
-
-			var l2Slots = (st && st.l2br && Array.isArray(st.l2br.slots)) ? st.l2br.slots : [];
-			l2Slots.forEach(function(s) {
-				if (seenBridges[s.bridge])
-					return;
-				if (s.pon_ifname === spec.dev || (isMc && s.mcast_ifname === spec.dev)) {
-					seenBridges[s.bridge] = true;
-					badges.push({
-						tone: 'warn',
-						text: _('D-13 Bridge (%s)').format(s.bridge || '-')
-					});
-				}
 			});
 		}
 
@@ -1342,7 +1329,7 @@ return view.extend({
 								'class': 'zpon-btn zpon-btn-xs',
 								'disabled': 'disabled',
 								'title': spec.barePon
-									? _('D-13 optical L2 bridge requires a numerical VLAN ID (1–4094) to build %s.<VID>.').format(baseDev)
+									? _('Optical L2 bridge requires a numerical VLAN ID (1–4094) to build %s.<VID>.').format(baseDev)
 									: _('VLAN %d conflicts with reserved internal switch S-VLANs (%s).').format(spec.vid, (ctx.dsa_reserved_vids || []).join(', '))
 							}, _('Bridge to LAN')));
 						} else {
@@ -1424,102 +1411,48 @@ return view.extend({
 
 	buildL2BridgeCard: function(st) {
 		var self = this;
-		var l2 = st.l2br || {};
 		var ctx = this.bindContext || {};
 		var managed = Array.isArray(ctx.managed_bridges) ? ctx.managed_bridges : [];
-		var slots = Array.isArray(l2.slots) ? l2.slots : [];
-		var armed = api.flagOn(l2.ppu_armed);
 
-		if (!managed.length && !slots.length && !armed)
+		if (!managed.length)
 			return '';
 
-		var slotMap = {};
-		slots.forEach(function(s) {
-			if (s && s.bridge)
-				slotMap[s.bridge] = s;
-		});
-
-		var mergedRows = [];
-		var seen = {};
-		managed.forEach(function(m) {
-			seen[m.bridge] = true;
-			mergedRows.push({ managed: m, slot: slotMap[m.bridge] || null });
-		});
-		slots.forEach(function(s) {
-			if (s && s.bridge && !seen[s.bridge]) {
-				seen[s.bridge] = true;
-				mergedRows.push({ managed: null, slot: s });
-			}
-		});
-
-		var fdbBadge = _('HW FDB: %d / %d').format(
-			Number(l2.fdb_hw_programmed || 0),
-			Number(l2.fdb_cache_used || 0)
-		);
 		var brLanList = Array.isArray(ctx.br_lan_ports) && ctx.br_lan_ports.length
 			? ctx.br_lan_ports.join(', ')
 			: '-';
 
-		var bodyNode = mergedRows.length ? E('div', { 'class': 'zpon-table-wrap' }, [
+		var bodyNode = E('div', { 'class': 'zpon-table-wrap' }, [
 			E('table', { 'class': 'zpon-table' }, [
 				E('thead', {}, [
 					E('tr', {}, [
 						E('th', {}, _('Bridge')),
 						E('th', {}, _('PON Port')),
 						E('th', {}, _('LAN Trunk / Ports')),
-						E('th', {}, _('UNI → ANI VLAN')),
-						E('th', {}, _('GEM / USCH QID')),
-						E('th', {}, _('HW FDB')),
-						E('th', {}, _('HW GEM RX / TX')),
+						E('th', {}, _('VLAN Mode')),
 						E('th', {}, _('Actions'))
 					])
 				]),
-				E('tbody', {}, mergedRows.map(function(row) {
-					var m = row.managed;
-					var s = row.slot;
-					var brName = (m && m.bridge) || (s && s.bridge) || '-';
-
-					var ponLabel = (s && s.pon_ifname) || (m && m.pon_dev) || '-';
-					var mcDev = (s && s.mcast_ifname) || (m && m.mcast_dev) || '';
-					if (mcDev)
-						ponLabel += ' + ' + mcDev;
+				E('tbody', {}, managed.map(function(m) {
+					var brName = (m && m.bridge) || '-';
+					var ponLabel = (m && m.pon_dev) || '-';
+					if (m && m.mcast_dev)
+						ponLabel += ' + ' + m.mcast_dev;
 
 					var lanLabel = '-';
-					if (m && Array.isArray(m.lan_ifnames) && m.lan_ifnames.length) {
+					if (m && Array.isArray(m.lan_ifnames) && m.lan_ifnames.length)
 						lanLabel = m.lan_ifnames.join(', ') + (m.mode === 'tagged' ? ' (Trunk)' : ' (' + _('Untagged') + ')');
-					} else if (s && s.lan_ports) {
-						lanLabel = s.lan_ports;
-					}
+					else if (m && Array.isArray(m.lan_ports) && m.lan_ports.length)
+						lanLabel = m.lan_ports.join(', ');
 
-					var vlanLabel;
-					if (s) {
-						var uniStr = s.uni_vid ? String(s.uni_vid) : 'Untagged';
-						var actUpper = String(s.vlan_act || 'pass').toUpperCase();
-						vlanLabel = uniStr + ' → ' + String(s.wire_vid || '-') +
-							' (' + actUpper + ', P' + Number(s.pon_pcp || 0) + ')';
-					} else if (m) {
-						vlanLabel = (m.mode === 'tagged' ? ('VID ' + m.lan_vid) : 'Untagged') + ' → ' + String(m.vid);
-					} else {
-						vlanLabel = '-';
-					}
-
-					var gemLabel = s ? (String(s.gem_id || 0) + ' / Q' + String(s.usch_qid || 0)) : _('Pending O5 / Traffic');
-					var fdbCell = s ? (String(s.fdb_hw_active || 0) + ' / ' + String(s.fdb_learned || 0)) : '0 / 0';
-					var hwCnt = s
-						? ((Number(s.tx_mon_slot) >= 0 || Number(s.rx_mon_slot) >= 0)
-							? (api.fmtNum(s.drsmt_rx_pkts) + ' (' + api.fmtBytes(s.drsmt_rx_bytes) + ') / ' +
-							   api.fmtNum(s.ugem_tx_pkts) + ' (' + api.fmtBytes(s.ugem_tx_bytes) + ')')
-							: (api.fmtNum(l2.pon_sta_rx_pkts) + ' / ' + api.fmtNum(l2.pon_sta_tx_pkts)))
+					var vlanLabel = m
+						? ((m.mode === 'tagged' ? ('Tagged VID ' + m.lan_vid) : _('Untagged')) + ' ↔ PON VID ' + String(m.vid))
 						: '-';
 
-					var fallbackVid = (!m && /^br-pon-[1-9]\d*$/.test(brName))
-						? Number(brName.replace(/^br-pon-/, ''))
-						: NaN;
-					var canUnbind = !!(m ? isValidVidNum(m.vid) : isValidVidNum(fallbackVid));
+					var canUnbind = !!(m && isValidVidNum(m.vid));
 					var actBtn = canUnbind ? E('button', {
 						'type': 'button',
 						'class': 'zpon-btn zpon-btn-xs zpon-btn-danger',
-						'click': function() { self.openUnbindBridgeModal(m || { bridge: brName, vid: fallbackVid }); }
+						'click': function() { self.openUnbindBridgeModal(m); }
 					}, _('Unbind & Restore')) : E('span', { 'style': 'color:var(--zpon-text-muted);font-size:11.5px;' }, _('External'));
 
 					return E('tr', {}, [
@@ -1527,24 +1460,20 @@ return view.extend({
 						E('td', { 'class': 'zpon-mono' }, ponLabel),
 						E('td', { 'class': 'zpon-mono' }, lanLabel),
 						E('td', { 'class': 'zpon-mono' }, vlanLabel),
-						E('td', { 'class': 'zpon-mono' }, gemLabel),
-						E('td', { 'class': 'zpon-mono' }, fdbCell),
-						E('td', { 'class': 'zpon-mono' }, hwCnt),
 						E('td', {}, actBtn)
 					]);
 				}))
 			])
-		]) : E('div', { 'class': 'zpon-empty' }, _('No pure-L2 optical bridge active.'));
+		]);
 
 		return E('section', { 'class': 'zpon-card' }, [
 			E('div', { 'class': 'zpon-card-header' }, [
 				E('div', {}, [
-					E('h3', { 'class': 'zpon-card-title' }, _('Optical L2 Bridge Hardware Offload (D-13)')),
-					E('div', { 'class': 'zpon-card-sub' }, _('Zero-CPU PPU wire-speed bridging for PPPoE, IPv4, IPv6, IPTV & VLAN trunks · br-lan management ports: %s').format(brLanList))
+					E('h3', { 'class': 'zpon-card-title' }, _('Optical L2 Bridge (Linux Bridge)')),
+					E('div', { 'class': 'zpon-card-sub' }, _('Transparent Layer-2 bridge for PPPoE, IPv4, IPv6, IPTV & VLAN trunks · br-lan management ports: %s').format(brLanList))
 				]),
 				E('div', { 'class': 'zpon-hero-meta' }, [
-					api.pill(armed ? 'ok' : 'warn', armed ? _('PPU Armed') : _('Standby')),
-					api.pill('info', fdbBadge)
+					api.pill('info', _('%d active').format(managed.length))
 				])
 			]),
 			bodyNode
@@ -2294,12 +2223,11 @@ return view.extend({
 		var ctx = this.bindContext || {};
 		var stData = this.statusData || {};
 		var baseDev = this.getPonBaseDev(stData);
-		var maxBridges = Number(ctx.max_l2_bridges || 4);
+		var maxBridges = Number(ctx.max_l2_bridges || 16);
 		var primaryVidOk = isValidVidNum(spec.vid);
 		var dsaBlocked = isDsaReserved(spec.vid, ctx);
 		var targetBrName = 'br-pon-' + spec.vid;
 		var managedList = Array.isArray(ctx.managed_bridges) ? ctx.managed_bridges : [];
-		var l2Slots = (stData.l2br && Array.isArray(stData.l2br.slots)) ? stData.l2br.slots : [];
 		var managedNames = {};
 		var existingBr = null;
 		managedList.forEach(function(b) {
@@ -2310,12 +2238,6 @@ return view.extend({
 		});
 
 		var unmanagedBridges = [];
-		l2Slots.forEach(function(s) {
-			if (!s || !s.bridge || managedNames[s.bridge] || s.bridge === targetBrName)
-				return;
-			if (unmanagedBridges.indexOf(s.bridge) === -1)
-				unmanagedBridges.push(s.bridge);
-		});
 		if (ctx.iptv && ctx.iptv.mode === 'ipoe_bridge' &&
 		    Array.isArray(ctx.iptv.active_pon_devs) && ctx.iptv.active_pon_devs.length > 0 &&
 		    !managedNames['br-iptv'] && unmanagedBridges.indexOf('br-iptv') === -1) {
@@ -2336,13 +2258,6 @@ return view.extend({
 				    (Array.isArray(b.ports) && b.ports.indexOf(devName) !== -1)) {
 					return b.bridge;
 				}
-			}
-			for (var j = 0; j < l2Slots.length; j++) {
-				var s = l2Slots[j];
-				if (!s || !s.bridge || managedNames[s.bridge] || (allowSelfPrimary && s.bridge === targetBrName))
-					continue;
-				if (s.pon_ifname === devName || s.mcast_ifname === devName)
-					return s.bridge;
 			}
 			return null;
 		}
@@ -2523,7 +2438,7 @@ return view.extend({
 					]);
 				})),
 				E('div', { 'class': 'zpon-form-help' },
-					_('Creates an independent hardware-offloaded br-pon-<VID> per checked VLAN on the same Trunk cable (single-wire multi-service #15).'))
+					_('Creates an independent Linux bridge br-pon-<VID> per checked VLAN on the same Trunk cable (single-wire multi-service).'))
 			])
 		]) : '';
 
@@ -2632,7 +2547,7 @@ return view.extend({
 					self.busy = false;
 					ui.hideModal();
 					var brs = (res && Array.isArray(res.bridges) && res.bridges.length) ? res.bridges.join(', ') : targetBrName;
-					var msg = _('Created D-13 optical L2 bridge: %s.').format(brs);
+					var msg = _('Created optical L2 bridge: %s.').format(brs);
 					if (res && Array.isArray(res.restored_ports) && res.restored_ports.length)
 						msg += ' ' + _('Restored ports to br-lan: %s.').format(res.restored_ports.join(', '));
 					api.notify('info', msg);
@@ -2640,13 +2555,13 @@ return view.extend({
 				}).catch(function(err) {
 					submitting = false;
 					self.busy = false;
-					submitBtn.textContent = _('Apply D-13 Bridge');
+					submitBtn.textContent = _('Apply Optical Bridge');
 					evaluateState(true);
 					errBox.textContent = err && err.message ? err.message : String(err);
 					errBox.style.display = '';
 				});
 			}
-		}, _('Apply D-13 Bridge'));
+		}, _('Apply Optical Bridge'));
 
 		function getBatchPonVids() {
 			var list = [Number(spec.vid)];
@@ -2818,7 +2733,7 @@ return view.extend({
 			if (dsaBlocked)
 				blockReason = _('VLAN %d conflicts with reserved switch S-VLANs.').format(spec.vid);
 			else if (overMaxBridges)
-				blockReason = _('Exceeds the hardware limit of %d concurrent D-13 optical bridges (%d requested).').format(maxBridges, totalBridges);
+				blockReason = _('Exceeds the limit of %d concurrent optical bridges (%d requested).').format(maxBridges, totalBridges);
 			else if (vidError)
 				blockReason = vidError;
 			else if (!draft.selectedPorts.length)
@@ -2958,7 +2873,7 @@ return view.extend({
 			if (stCheck.overMaxBridges) {
 				banners.push(E('div', { 'class': 'zpon-modal-banner is-err' }, [
 					E('strong', {}, _('Bridge Instance Limit Reached:')),
-					E('span', {}, _('Up to %d concurrent D-13 hardware bridges are supported (%d requested). Unbind an unused bridge first.').format(
+					E('span', {}, _('Up to %d concurrent optical bridges are supported (%d requested). Unbind an unused bridge first.').format(
 						maxBridges, stCheck.totalBridges))
 				]));
 			}
@@ -3038,18 +2953,18 @@ return view.extend({
 
 		var translateBanner = spec.isTranslate ? E('div', { 'class': 'zpon-modal-banner is-warn' }, [
 			E('strong', {}, _('OLT VLAN Translation: UNI %d ↔ ANI %d').format(spec.uniVid, spec.aniVid)),
-			E('span', {}, _('Bridges ANI subinterface %s for D-13 PPU PC 607 wire-speed forwarding.').format(spec.dev))
+			E('span', {}, _('Bridges ANI subinterface %s via Linux Layer-2 transparent bridge.').format(spec.dev))
 		]) : '';
 
-		ui.showModal(_('Configure D-13 Optical L2 Bridge / Trunk'), [
+		ui.showModal(_('Configure Optical L2 Bridge / Trunk'), [
 			E('div', { 'class': 'zpon-modal-body' }, [
 				E('div', { 'class': 'zpon-modal-sub' },
-					_('PPU PC 607 zero-CPU wire-speed bridge for PPPoE, IPv4, IPv6 & single-wire VLAN Trunk (max %d bridges)').format(maxBridges)),
+					_('Linux Layer-2 transparent bridge for PPPoE, IPv4, IPv6 & single-wire VLAN Trunk')),
 				E('div', { 'class': 'zpon-modal-banner is-info' }, [
 					E('div', {}, [
 						E('strong', {}, _('Primary Flow: %s → %s').format(spec.dev, targetBrName)),
 						' ',
-						api.pill('ok', _('SPA_ONU_MAC Excluded · Downstream MAC Clone Ready'))
+						api.pill('info', _('Linux L2 Bridge'))
 					]),
 					E('span', {}, spec.hint)
 				]),
@@ -3075,7 +2990,7 @@ return view.extend({
 					cliBox
 				]),
 				E('div', { 'class': 'zpon-modal-foot' }, [
-					E('span', { 'class': 'zpon-form-help' }, _('Active bridges appear immediately in the D-13 card below')),
+					E('span', { 'class': 'zpon-form-help' }, _('Active bridges appear immediately in the Optical L2 Bridge card below')),
 					E('div', { 'class': 'zpon-modal-foot-right button-row right' }, [
 						cancelBtn,
 						submitBtn
@@ -3152,7 +3067,7 @@ return view.extend({
 			}
 		}, _('Unbind & Restore'));
 
-		ui.showModal(_('Unbind D-13 Optical Bridge'), [
+		ui.showModal(_('Unbind Optical Bridge'), [
 			E('div', { 'class': 'zpon-modal-body' }, [
 				E('div', { 'class': 'zpon-modal-sub' },
 					_('Remove pure-L2 transparent bridge %s and reconcile physical LAN port assignments').format(brName)),

@@ -288,6 +288,8 @@ int nnp_drv_set_port_xlate_enable(struct nnp_driver *drv, uint8_t hw_port,
 				     bool xlate46_en, bool xlate64_en);
 int nnp_drv_set_port_l2_bridge_enable(struct nnp_driver *drv, uint8_t hw_port,
 				      bool enable);
+int nnp_drv_set_port_default_vid(struct nnp_driver *drv, uint8_t hw_port,
+				 uint16_t default_vid12);
 int nnp_drv_set_port_comp_lan_0703_enable(struct nnp_driver *drv,
 					  uint8_t hw_port, bool enable);
 int nnp_drv_set_port_tnl_rss_enable(struct nnp_driver *drv, uint8_t hw_port,

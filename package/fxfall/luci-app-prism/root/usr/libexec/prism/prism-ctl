@@ -317,15 +317,27 @@ npu_tun_write() {
 
 npu_tun_read() {
 	local npu_sysfs="" raw=""
-	if npu_sysfs="$(find_npu_tun_sysfs)"; then
-		raw="$(tr '\n' ' ' < "$npu_sysfs" 2>/dev/null | sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//' || true)"
+	if [ -x "$MEM_TOOL" ]; then
+		raw="$("$MEM_TOOL" tun-stat 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//' || true)"
+		if [ -n "$raw" ]; then
+			printf '%s\n' "$raw"
+			return 0
+		fi
+		raw="$("$MEM_TOOL" tun-get 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//' || true)"
 		if [ -n "$raw" ]; then
 			printf '%s\n' "$raw"
 			return 0
 		fi
 	fi
-	if [ -x "$MEM_TOOL" ]; then
-		raw="$("$MEM_TOOL" tun-get 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//' || true)"
+	if [ -r /sys/kernel/debug/nnp/status ]; then
+		raw="$(grep '^tun_v2:' /sys/kernel/debug/nnp/status 2>/dev/null || true)"
+		if [ -n "$raw" ]; then
+			printf '%s\n' "$raw"
+			return 0
+		fi
+	fi
+	if npu_sysfs="$(find_npu_tun_sysfs)"; then
+		raw="$(tr '\n' ' ' < "$npu_sysfs" 2>/dev/null | sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//' || true)"
 		if [ -n "$raw" ]; then
 			printf '%s\n' "$raw"
 			return 0

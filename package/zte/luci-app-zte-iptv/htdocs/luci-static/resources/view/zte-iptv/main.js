@@ -2014,7 +2014,7 @@ return view.extend({
 		o.depends('mode', 'ipoe_bridge');
 
 		o = s.taboption('basic', form.Flag, 'bridge_igmp_snooping', _('二层桥接启用 IGMP Snooping'),
-			_('默认关闭（纯二层透传，且关闭网桥自带查询器），与原厂光猫桥接一致，可避免双 VLAN 组播或局端 OLT 查询器场景下直播黑屏。仅在 br-iptv 绑定多个 LAN 口且需按端口隔离组播流时开启；开启后仍会自动关闭自带 Querier 并将上游 VLAN 固定为组播路由口。'));
+			_('默认关闭（纯二层透传，且关闭网桥自带查询器），与标准光猫二层桥接行为一致，可避免双 VLAN 组播或局端 OLT 查询器场景下直播黑屏。仅在 br-iptv 绑定多个 LAN 口且需按端口隔离组播流时开启；开启后仍会自动关闭自带 Querier 并将上游 VLAN 固定为组播路由口。'));
 		o.default = '0';
 		o.rmempty = false;
 		o.depends('mode', 'ipoe_bridge');

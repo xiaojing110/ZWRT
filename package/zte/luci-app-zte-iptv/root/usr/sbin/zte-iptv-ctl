@@ -1918,7 +1918,7 @@ apply_config() {
 					echo 2 > "/sys/class/net/br-iptv/brif/${tok}/multicast_router" 2>/dev/null || true
 			done
 			if [ -n "${mcast_subif}" ]; then
-				# Mark secondary multicast VLAN slave non-learning so D-13 v2 accelerates unicast VOD/time-shift on wan_subif
+				# Mark secondary multicast VLAN slave non-learning to avoid cross-VLAN FDB pollution on wan_subif
 				wait_brif=15
 				while [ "${wait_brif}" -gt 0 ] && [ ! -d "/sys/class/net/br-iptv/brif/${mcast_subif}" ]; do
 					wait_brif=$((wait_brif - 1))

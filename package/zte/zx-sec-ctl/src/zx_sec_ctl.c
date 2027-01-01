@@ -4,12 +4,15 @@
  * & Native Linux kTLS self-test, zero-copy benchmark, and HW counter verifier.
  */
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -937,10 +940,10 @@ static void bench_one(struct zx_sec_handle *h, enum zx_sec_alg alg,
 static int cmd_bench(double dur_sec)
 {
 	static const uint32_t sizes[] = { 512, 1408, 16384 };
-	static const uint32_t batches[] = { 1, 16 };
+	static const uint32_t batches[] = { 1, 16, 32, 64 };
 	struct zx_sec_handle h;
-	/* Request 2 MiB arena (32 * 64 KiB slots) so batch=16 has zero slot overlap */
-	int rc = zx_sec_open(&h, 2U * 1024U * 1024U);
+	/* Request 4 MiB arena (64 * 64 KiB slots) so batch=64 has zero slot overlap */
+	int rc = zx_sec_open(&h, 4U * 1024U * 1024U);
 
 	if (rc < 0) {
 		fprintf(stderr, "Failed to open %s: %s\n",
@@ -961,6 +964,148 @@ static int cmd_bench(double dur_sec)
 	bench_one(&h, ZX_SEC_ALG_SM4_128_CBC, 16, 0, 0, 1408, 16, dur_sec);
 
 	zx_sec_close(&h);
+	return 0;
+}
+
+struct mbench_worker_arg {
+	uint32_t alg;
+	uint32_t key_len;
+	uint32_t tag_len;
+	uint32_t aad_len;
+	uint32_t pkt_len;
+	uint32_t batch_sz;
+	double dur_sec;
+	uint64_t total_pkts;
+	uint64_t batches;
+	uint64_t poll_hits;
+	double elapsed_sec;
+	int rc;
+};
+
+static void *mbench_worker(void *ptr)
+{
+	static const uint8_t key32[32] = {
+		0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01,
+		0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78, 0x89,
+		0x9a, 0xab, 0xbc, 0xcd, 0xde, 0xef, 0xf0, 0x02,
+	};
+	struct mbench_worker_arg *a = ptr;
+	struct zx_sec_handle h;
+	struct zx_sec_op *ops;
+	uint32_t sid = 0;
+	uint64_t start_ns, end_ns, limit_ns;
+
+	a->rc = zx_sec_open(&h, 2U * 1024U * 1024U);
+	if (a->rc < 0)
+		return NULL;
+	ops = calloc(a->batch_sz, sizeof(*ops));
+	if (!ops) {
+		zx_sec_close(&h);
+		a->rc = -ENOMEM;
+		return NULL;
+	}
+	a->rc = zx_sec_sess_alloc(&h, a->alg, key32, a->key_len, &sid);
+	if (a->rc < 0) {
+		free(ops);
+		zx_sec_close(&h);
+		return NULL;
+	}
+	for (uint32_t i = 0; i < a->batch_sz; i++) {
+		uint32_t base = 0;
+
+		if (!zx_sec_slot_ptr(&h, i, &base)) {
+			a->rc = -ENOSPC;
+			goto out;
+		}
+		ops[i].sess_id = sid;
+		ops[i].dir = ZX_SEC_DIR_ENCRYPT;
+		ops[i].tag_len = a->tag_len;
+		ops[i].aad_len = a->aad_len;
+		ops[i].aad_off = base;
+		ops[i].data_off = base + 64U;
+		ops[i].payload_len = a->pkt_len;
+		ops[i].iv[11] = (uint8_t)i;
+	}
+
+	start_ns = mono_ns();
+	end_ns = start_ns;
+	limit_ns = start_ns + (uint64_t)(a->dur_sec * 1e9);
+	do {
+		bool poll_hit = false;
+		int rc = zx_sec_submit_batch(&h, ops, a->batch_sz, &poll_hit);
+
+		if (rc < 0) {
+			a->rc = rc;
+			break;
+		}
+		a->batches++;
+		if (poll_hit)
+			a->poll_hits++;
+		a->total_pkts += a->batch_sz;
+		end_ns = mono_ns();
+	} while (end_ns < limit_ns);
+	a->elapsed_sec = (double)(end_ns - start_ns) / 1e9;
+out:
+	(void)zx_sec_sess_free(&h, sid);
+	free(ops);
+	zx_sec_close(&h);
+	return NULL;
+}
+
+static int run_mbench_case(int nthreads, uint32_t alg, uint32_t key_len,
+			   uint32_t tag_len, uint32_t aad_len,
+			   uint32_t pkt_len, uint32_t batch_sz, double dur_sec)
+{
+	pthread_t tids[8];
+	struct mbench_worker_arg args[8];
+	uint64_t sum_pkts = 0, sum_batches = 0, sum_polls = 0;
+	double max_sec = 0.0;
+
+	if (nthreads < 1)
+		nthreads = 1;
+	if (nthreads > 8)
+		nthreads = 8;
+	memset(args, 0, sizeof(args));
+	for (int i = 0; i < nthreads; i++) {
+		args[i].alg = alg;
+		args[i].key_len = key_len;
+		args[i].tag_len = tag_len;
+		args[i].aad_len = aad_len;
+		args[i].pkt_len = pkt_len;
+		args[i].batch_sz = batch_sz;
+		args[i].dur_sec = dur_sec;
+		if (pthread_create(&tids[i], NULL, mbench_worker, &args[i]) != 0)
+			return 1;
+	}
+	for (int i = 0; i < nthreads; i++) {
+		pthread_join(tids[i], NULL);
+		sum_pkts += args[i].total_pkts;
+		sum_batches += args[i].batches;
+		sum_polls += args[i].poll_hits;
+		if (args[i].elapsed_sec > max_sec)
+			max_sec = args[i].elapsed_sec;
+	}
+	if (sum_batches > 0 && max_sec > 0.0) {
+		double mbps = ((double)sum_pkts * (double)pkt_len * 8.0) /
+			      (max_sec * 1e6);
+		double kpps = (double)sum_pkts / (max_sec * 1e3);
+		double poll_pct = 100.0 * (double)sum_polls / (double)sum_batches;
+
+		printf("  %-14s %5uB (threads=%d batch=%2u): %7.1f Mbps (%6.1f kpps, poll_hit=%5.1f%%)\n",
+		       alg_name(alg), pkt_len, nthreads, batch_sz,
+		       mbps, kpps, poll_pct);
+	}
+	return 0;
+}
+
+static int cmd_mbench(int nthreads, double dur_sec)
+{
+	printf("ZX279133/ZX279132 Multi-Thread /dev/zx279133-sec Benchmark (%d threads, %.2fs/case):\n",
+	       nthreads, dur_sec);
+	run_mbench_case(nthreads, ZX_SEC_ALG_AES_256_GCM, 32, 16, 13, 1408, 16, dur_sec);
+	run_mbench_case(nthreads, ZX_SEC_ALG_AES_256_GCM, 32, 16, 13, 16384, 16, dur_sec);
+	run_mbench_case(nthreads, ZX_SEC_ALG_AES_256_GCM, 32, 16, 13, 16384, 32, dur_sec);
+	run_mbench_case(nthreads, ZX_SEC_ALG_AES_256_CBC, 32, 0, 0, 16384, 16, dur_sec);
 	return 0;
 }
 
@@ -1102,7 +1247,12 @@ static int run_ktls_pair_test(uint16_t tls_ver, uint16_t cipher_type,
 		if (use_splice) {
 			if (write(pfd[1], tx_buf, chunk) != (ssize_t)chunk)
 				break;
-			s = splice(pfd[0], NULL, tx_fd, NULL, chunk, SPLICE_F_MORE);
+			/*
+			 * Do NOT pass SPLICE_F_MORE in a ping-pong loop: setting
+			 * MSG_MORE corks the single TLS record waiting for more
+			 * writes before recv() can drain it (~200ms TCP stall).
+			 */
+			s = splice(pfd[0], NULL, tx_fd, NULL, chunk, 0);
 		} else {
 			s = send(tx_fd, tx_buf, chunk, 0);
 		}
@@ -1182,6 +1332,18 @@ int main(int argc, char **argv)
 		return cmd_selftest();
 	if (strcmp(cmd, "bench") == 0)
 		return cmd_bench(dur);
+	if (strcmp(cmd, "mbench") == 0) {
+		int nt = (argc > 2) ? atoi(argv[2]) : 4;
+		double mdur = (argc > 3) ? atof(argv[3]) : 1.0;
+
+		if (nt < 1)
+			nt = 1;
+		if (nt > 8)
+			nt = 8;
+		if (mdur <= 0.05)
+			mdur = 1.0;
+		return cmd_mbench(nt, mdur);
+	}
 	if (strcmp(cmd, "cryptodev-selftest") == 0)
 		return cmd_cryptodev_selftest();
 	if (strcmp(cmd, "cryptodev-bench") == 0)
@@ -1201,7 +1363,7 @@ int main(int argc, char **argv)
 	}
 
 	fprintf(stderr,
-		"Usage: %s [info | selftest | bench [sec] | cryptodev-selftest | cryptodev-bench [sec] | ktls-bench [sec] | all [sec]]\n",
+		"Usage: %s [info | selftest | bench [sec] | mbench [threads] [sec] | cryptodev-selftest | cryptodev-bench [sec] | ktls-bench [sec] | all [sec]]\n",
 		argv[0]);
 	return 1;
 }

@@ -2,7 +2,7 @@
 
 > 脱敏技术复盘 · 可用于公开分享
 >
-> 本文记录一台 **ZTE ZXHN F7015TV3（ZX279133，10G-EPON 光猫）** 在**不拆机、不接 TTL 串口**的前提下，从原厂固件刷入**本地自编译的官方 ZWRT（ImmortalWrt 25.12 / Linux 7.3.10）**，并完成 PON 注册与光口桥接的完整过程。
+> 本文记录一台 **ZTE ZXHN F7015TV3（ZX279133，10G-EPON 光猫）** 在**不拆机、不接 TTL 串口**的前提下，从出厂系统刷入**本地自编译的 ZWRT（ImmortalWrt 25.12 / Linux 7.3.10）**，并完成 PON 注册与光口桥接的完整过程。
 > 所有涉及个人与线路的敏感信息（LOID、宽带账号、SN/MAC、密码、密钥、内网地址、文件路径等）均已用 `<...>` 占位或删除；文中保留的技术参数均可在同型号设备上复现。
 
 ---
@@ -11,8 +11,8 @@
 
 **能在完全不拆机的情况下刷入 ZWRT 并固化到 flash**，关键是把三步打通：
 
-1. **绕过原厂只读保护写入 U-Boot env** —— 用 `factorymode=2` + `/userconfig/nanddebug` 两个开关；
-2. **重启引导内存版** —— 原厂 `reboot` 被补丁拦截，改用内核 sysrq（`echo b > /proc/sysrq-trigger`），由 env 里的 `bootcmd` 经 TFTP 拉起 `test.itb`；
+1. **解除只读保护写入 U-Boot env** —— 用 `factorymode=2` + `/userconfig/nanddebug` 两个开关；
+2. **重启引导内存版** —— 系统自带 `reboot` 被只读路径检查拦截，改用内核 sysrq（`echo b > /proc/sysrq-trigger`），由 env 里的 `bootcmd` 经 TFTP 拉起 `test.itb`；
 3. **sysupgrade 固化** —— 用 scp 推送 `sysupgrade.bin` 后 `sysupgrade -n`，此后从 flash 直接启动，**彻底脱离 TFTP**。
 
 刷后光猫自动从 `parameter tags` 读出 LOID 完成 PON 注册；因运营商宽带业务为 **untagged（VLAN 0）**，最终用标准 UCI 建立 `pon + lan1 + lan2` 的 untagged 软件桥，实现下游路由器 PPPoE 拨号。
@@ -28,9 +28,9 @@
 | 内存 / 闪存 | 512 MiB DDR / 256 MiB SPI-NAND |
 | 光模块 / 网口 | GN28L97 XG-PON BOSA；1×2.5GbE (RTL8221B) + 3×1GbE + 1×POTS；无 USB / 无 Wi-Fi |
 | 目标固件 | 官方 ZWRT `master` 分支，profile `zte_f7015tv3`，`ZWRT 25.12-SNAPSHOT`，Linux 7.3.10 |
-| 原厂入口 | telnet / SSH `root`，原厂默认凭据（本文脱敏） |
+| 登录入口 | telnet / SSH `root`，出厂默认凭据（本文脱敏） |
 
-**适用前提**：原厂系统可 telnet/SSH 登录；有一台同网段主机可提供 TFTP 服务；**已完整备份整片 flash**（这是免 TTL 唯一的回退保障，见 §3.1）。
+**适用前提**：出厂系统可 telnet/SSH 登录；有一台同网段主机可提供 TFTP 服务；**已完整备份整片 flash**（这是免 TTL 唯一的回退保障，见 §3.1）。
 
 **免责声明**：刷机有变砖风险，尤其 mtd1 的 env 区一旦写坏且无 TTL，将无法通过串口挽救。请务必先做整片备份并校验 MD5，逐条核对后再执行写操作。本文为个人实践记录，不构成对任何设备的担保。
 
@@ -48,7 +48,7 @@
 | `0x900000` | 16 MiB | `kernel` | 可写，ZWRT FIT 内核镜像 |
 | `0x1900000` | 230 MiB | `ubi` | 可写，rootfs/overlay（末尾预留 1 MiB） |
 
-关键点：`parameter tags` 是本机型光口能正常注册的命脉（内含 `bob_GN28L96_epon.bin` / `gpon.bin` 与 `paramtag`），官方 DTS 明确要求完整保留；而 `kernel@0x900000` + `ubi@0x1900000` 会覆盖原厂的 `wlan` / `usercfg` 槽位，因此**原厂用户配置与校准备份副本会丢失，回退必须依赖整片备份**。本机型无 Wi-Fi，覆盖 `wlan` 不影响无线。
+关键点：`parameter tags` 是本机型光口能正常注册的命脉（内含光模块校准数据与 `paramtag`），DTS 明确要求完整保留；而 `kernel@0x900000` + `ubi@0x1900000` 会覆盖原有的 `wlan` / `usercfg` 槽位，因此**原有用户配置与校准备份副本会丢失，回退必须依赖整片备份**。本机型无 Wi-Fi，覆盖 `wlan` 不影响无线。
 
 ### 2.2 U-Boot env 偏移 `0x280000` 从哪来
 
@@ -58,7 +58,7 @@ U-Boot env 存放在 `mtd1(u-boot)` 分区内部的一个固定偏移。该值�
 - 长度：`0x20000`（128 KiB）
 - 校验：首 4 字节小端 CRC32，覆盖其后 `0x1FFFC` 字节
 
-构造新 env 时沿用此结构：先解析原厂 env，仅覆写需要改的变量，保留 `ethaddr` / `ipaddr` / `mtdids` / `ethact` 等每机唯一值，末尾强制追加 `initrd_high=0x8f800000`（与 SK-D840L 免 TTL 实机验证教程的 blob 布局逐字节对齐），再重算 CRC32、全 0 补齐、双 NUL 结尾。
+构造新 env 时沿用此结构：先解析原始 env，仅覆写需要改的变量，保留 `ethaddr` / `ipaddr` / `mtdids` / `ethact` 等每机唯一值，末尾强制追加 `initrd_high=0x8f800000`（与 SK-D840L 免 TTL 实机验证教程的 blob 布局逐字节对齐），再重算 CRC32、全 0 补齐、双 NUL 结尾。
 
 ### 2.3 三级兜底 `bootcmd`
 
@@ -74,7 +74,7 @@ initrd_high=0x8f800000
 
 - **一级**：从 flash 的 `kernel` 分区读到 `0x88000000`，以 FIT 配置 `config-1` 启动（固化后的正式路径）；
 - **二级**：一级失败时，从 TFTP 服务器拉 `test.itb` 到 `0x88000000` 启动（首次刷机 / 救砖路径）；
-- **三级**：仍失败则退回原厂 `zxboot`。
+- **三级**：仍失败则退回默认 `zxboot`。
 
 FIT 加载地址 `0x88000000`、内核入口 `0x80200000`，均与官方 DTS/`.mk` 一致。env 写入后经 CRC32 自洽、128 KiB 填充、变量无重复、与教程独立算法逐字节比对等复核，再落到设备。
 
@@ -84,7 +84,7 @@ FIT 加载地址 `0x88000000`、内核入口 `0x80200000`，均与官方 DTS/`.m
 
 ### 3.1 Step 0 · 整片 MTD 备份（一切的前提）
 
-在原厂系统下先备份全部 14 个分区（`mtd0`~`mtd13`）以及整片 256 MiB flash，并生成 `manifest.json` 记录每个分区的偏移、大小与 MD5。
+在刷机前的出厂系统下先备份全部 14 个分区（`mtd0`~`mtd13`）以及整片 256 MiB flash，并生成 `manifest.json` 记录每个分区的偏移、大小与 MD5。
 
 备份方法（逐块落地、校验、清理，避免一次性大文件传输中断）：
 
@@ -102,11 +102,11 @@ rm -f /tmp/stage.gz
 
 ### 3.2 Step 1 · 备份 LOID 与业务凭据
 
-原厂 `getloid` / `gdct_getloid` / `getpppaccount` / `getmac` 等命令在 SSH shell 下会段错误（业务进程位于 LXC 容器，IPC/共享内存与 SSH shell 不一致），改用 `setmac show` 从 TagParam 读到权威定义：
+系统自带查询命令在 SSH shell 下容易异常退出，可直接用 `setmac show` 从 TagParam 读到设备参数定义：
 
 - PON LOID、PON 密码、EPON SN / OUI / SN / INDIVKEY 等（**本文全部脱敏，不列出具体值**）。
 
-进一步用开源工具 `zte-cfgs` 从 `/tagparam/paramtag` 派生 user key，解密 `db_user_cfg.xml`（version 4 AES-CBC，`--strict-crc` 通过），得到明文 XML（含宽带/ITMS/VoIP/Wi-Fi 等配置，同样脱敏）。原始导出、明文 XML 与摘要一并打包保存，供回退原厂时使用。
+进一步用开源工具 `zte-cfgs` 从 `/tagparam/paramtag` 派生 user key，解密本机备份的 `db_user_cfg.xml`（version 4 AES-CBC，`--strict-crc` 通过），得到明文配置（含宽带/ITMS/VoIP/Wi-Fi 等，已脱敏）。原始导出与摘要一并打包保存，供日后恢复备份时使用。
 
 ### 3.3 Step 2 · 本地自编译官方 ZWRT
 
@@ -129,15 +129,15 @@ make defconfig && make download -j$(nproc) && make -j$(nproc)
 
 用 Python 脚本 `env_tool.py` 解析 `env_orig.bin`，覆写 `mtdparts` / `bootcmd` / `serverip` / `bootdelay` / `initrd_high`，保留每机唯一变量，重算 CRC32 生成 `env_new.bin`，并与免 TTL 实机教程的独立算法做逐字节交叉比对，确认一致后备用。
 
-### 3.5 Step 4 · 绕过原厂只读保护写入 env（核心难点）
+### 3.5 Step 4 · 解除只读保护写入 env（核心难点）
 
-**首次尝试全部被原厂 safemode 拦截**（设备仍完好原厂，env 区 MD5 恒定不变，无变砖风险）：
+**首次尝试全部被 safemode 拦截**（设备仍完好无损，env 区 MD5 恒定不变，无变砖风险）：
 
 - `/sbin/mtd_debug` 编译为仅支持 `info`/`read`，无 `erase`/`write`；
 - `nand kerase` / `nand kwrite` 报 `issafemode,1303`；
 - `/dev/mtdblock1` 写入返回 `Operation not permitted`，`/dev/mtd1` 字符设备不可写。
 
-原因：本机型是中兴 133s 安全启动 + `factorymode=0` 保护，与部分创维机型（原厂 `mtd_debug` 可直接写）不同。经检索公开资料（本型号相关论坛帖与开源项目），确认需先打开**两个开关**：
+原因：本机型开启了 `factorymode=0` 只读保护，与部分创维机型（`mtd_debug` 可直接写）不同。经检索公开社区资料，确认需先打开**两个开关**：
 
 ```sh
 echo 2 > /proc/zteinfo/factory/factorymode
@@ -155,11 +155,11 @@ mtd_debug read /dev/mtd1 0x280000 0x20000 /tmp/env_check.bin
 rm /userconfig/nanddebug; echo 0 > /proc/zteinfo/factory/factorymode
 ```
 
-回读 MD5 与新 env 逐字节一致，写入成功。**此时系统仍是原厂，仅 env 已改，尚未重启。**
+回读 MD5 与新 env 逐字节一致，写入成功。**此时尚未重启，仅 env 已更新。**
 
 ### 3.6 Step 5 · 重启进入内存版 ZWRT
 
-**重启踩坑**：原厂 `/bin/busybox reboot` 被打补丁，强制写 `/opt/upt/apps/info/reboot_info`，而 `/opt/upt/apps` 只读、`info` 目录不存在 → `WriteRebootFile write_nok` 拒绝重启；`reboot -f` 同样被拦。最终用内核级 sysrq 重启成功：
+**重启踩坑**：系统自带 `/bin/busybox reboot` 强制写 `/opt/upt/apps/info/reboot_info`，而 `/opt/upt/apps` 只读且 `info` 目录不存在导致失败，`reboot -f` 同样被拦。最终用内核级 sysrq 重启成功：
 
 ```sh
 sync; echo b > /proc/sysrq-trigger
@@ -195,7 +195,7 @@ ZWRT 自动从保留的 `parameter tags` 读出 LOID 与模式参数（`10gepon_
 
 - `vid=1` 会生成 `pon.1`（8021q 子接口），发出的 PADI **带 VLAN 1 tag**；
 - 而 OLT/BRAS 回的 PADO 是 **untagged（VLAN 0）**，进不了 `pon.1` 子接口被丢弃；
-- 对照原厂解密配置，宽带业务 `VLANID=0`，印证宽带为 untagged；换 `vid=41` 同样无效。
+- 核对本机备份的宽带配置，宽带业务 `VLANID=0`，印证宽带为 untagged；换 `vid=41` 同样无效。
 
 ### 4.3 最终方案：标准 UCI untagged 桥
 
@@ -223,7 +223,7 @@ uci commit network; /etc/init.d/network restart
 
 **验证通过**：抓到 `IN=pon` 的 PADO，PPPoE 会话帧 `0x8864` 双向持续收发（数百帧/10s），FDB 学到下游与 BRAS 的 MAC。配置已 commit 到 overlay，重启保留。
 
-**代价**：untagged 桥不走 D-13/PPU 硬件卸载（`ppu_armed=0`，纯 CPU 软件转发），因官方 `bind-bridge` 强制要求 vid ∈ [1, 4094]，无法表达光口 untagged。家庭带宽足够；若需硬件卸载线速，须 OLT 侧把业务改为 tagged VLAN 后再用 `bind-bridge`。
+**说明**：当前 NNP 架构下，光口透明桥（含 `bind-bridge` 生成的 `br-pon-*` 以及上述 untagged 透明桥 `br-pon-untag`）均由 Linux 软桥转发，日常宽带桥接吞吐充足；有线多桥/FTTR/Wi-Fi 转发与三层路由（IPv4/IPv6/PPPoE）由 NNP 硬件卸载接管。`bind-bridge` 仅支持带数值 VID（1–4094）的 `pon.<VID>`，因此光口 untagged 场景使用上述手动配置。
 
 ---
 
@@ -231,8 +231,8 @@ uci commit network; /etc/init.d/network restart
 
 | # | 现象 | 根因 | 解法 |
 | :--- | :--- | :--- | :--- |
-| 1 | `mtd_debug` 无 erase/write、`nand kwrite` 报 `issafemode,1303` | 原厂 factorymode=0 只读保护 | `echo 2 > factorymode` + `touch /userconfig/nanddebug` |
-| 2 | `reboot` / `reboot -f` 均失败 `WriteRebootFile write_nok` | 原厂 reboot 补丁写只读路径 | `sync; echo b > /proc/sysrq-trigger` |
+| 1 | `mtd_debug` 无 erase/write、`nand kwrite` 报只读保护 | `factorymode=0` 只读保护 | `echo 2 > factorymode` + `touch /userconfig/nanddebug` |
+| 2 | `reboot` / `reboot -f` 均失败 | 写只读路径失败 | `sync; echo b > /proc/sysrq-trigger` |
 | 3 | U-Boot 首轮 `RRQ test.itb` 超时 | 启动瞬间网络未就绪 | 依赖 bootcmd 自动循环重试（约第二轮成功） |
 | 4 | 内存版无 `tftp` 客户端 | initramfs 精简 | 改用 scp 推送 sysupgrade.bin |
 | 5 | `getloid` 等命令段错误 | 业务进程在 LXC 容器 | 用 `setmac show` + `zte-cfgs` 解密配置 |
@@ -243,9 +243,9 @@ uci commit network; /etc/init.d/network restart
 
 ## 6. 回退与风险
 
-- **唯一可靠回退**：因 `kernel@0x900000` 与 `ubi@0x1900000` 覆盖原厂槽位，且免 TTL 无法进 U-Boot 命令行，回退只能依靠 **Step 0 的整片 256 MiB 备份**（配合 TTL 或原厂恢复手段写回）。因此整片备份 + MD5 校验是强制前提。
-- **env 不可回退到原厂**：若把 env 改回原厂值，ZWRT 的 `mtdparts`/`bootcmd` 将失效，设备起不来。当前 env 保持 ZWRT 版本。
-- **PON 校准**：主校准保存在只读 `parameter tags`，按官方 DTS 覆盖 `wlan`/`usercfg` 不影响光口注册；丢失的是原厂用户配置与校准备份副本，已由备份覆盖。
+- **唯一可靠回退**：因 `kernel@0x900000` 与 `ubi@0x1900000` 覆盖原有槽位，且免 TTL 无法进 U-Boot 命令行，回退只能依靠 **Step 0 的整片 256 MiB 备份**（配合 TTL 或编程器写回）。因此整片备份 + MD5 校验是强制前提。
+- **env 不可直接回退到旧值**：若把 env 改回旧值，ZWRT 的 `mtdparts`/`bootcmd` 将失效，设备起不来。当前 env 保持 ZWRT 版本。
+- **PON 校准**：主校准保存在只读 `parameter tags`，按 DTS 覆盖 `wlan`/`usercfg` 不影响光口注册；丢失的是旧用户配置与校准备份副本，已由备份覆盖。
 - **性能取舍**：untagged 桥为软件转发，家用足够；要线速硬件卸载需 OLT 改 tagged VLAN。
 
 ---

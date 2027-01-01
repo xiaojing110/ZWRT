@@ -949,6 +949,53 @@ int nnp_drv_set_port_l2_bridge_enable(struct nnp_driver *drv, uint8_t hw_port,
 	return drv_sdt0_update_w2_bits(drv, hw_port, mask, set_m);
 }
 
+int nnp_drv_set_port_default_vid(struct nnp_driver *drv, uint8_t hw_port,
+				 uint16_t default_vid12)
+{
+	uint8_t row16[16];
+	uint16_t old_vid12, flags16, port_mtu16, epoch16;
+	uint32_t cur_mask, w2;
+	int rc;
+
+	if (!drv || !drv->fw_loaded || hw_port >= NNP_SDT0_MAX_PORTS ||
+	    (uint32_t)hw_port >= drv->manifest.hdr.sdt0_eram_depth ||
+	    !drv->sdt0_mgr.seeded[hw_port] || default_vid12 >= 0x0fffU)
+		return -EINVAL;
+	if (!nnp_fw_manifest_ver_is_abi24(drv->manifest.hdr.abi_major,
+					  drv->manifest.hdr.abi_minor))
+		return -EOPNOTSUPP;
+
+	old_vid12 = (uint16_t)(drv_le16(&drv->sdt0_mgr.rows[hw_port][4]) &
+			       0x0fffU);
+	if (old_vid12 == default_vid12)
+		return 0;
+
+	cur_mask = drv->sdt0_mgr.active_feat_mask[hw_port];
+	flags16 = drv_le16(&drv->sdt0_mgr.rows[hw_port][6]);
+	w2 = drv_le32(&drv->sdt0_mgr.rows[hw_port][8]);
+	port_mtu16 = drv_le16(&drv->sdt0_mgr.rows[hw_port][12]);
+	epoch16 = (uint16_t)(drv_le16(&drv->sdt0_mgr.rows[hw_port][14]) + 1U);
+
+	rc = nnp_sdt0_build_port_row(&drv->manifest, hw_port, cur_mask,
+				     default_vid12, flags16, w2,
+				     port_mtu16, epoch16, row16);
+	if (rc != 0)
+		return rc;
+	rc = drv_commit_and_verify_sdt0_row(drv, hw_port, row16);
+	if (rc != 0) {
+		if (drv->hw_ops.eram_write_row16) {
+			(void)drv->hw_ops.eram_write_row16(
+				drv->hw_ctx,
+				drv->manifest.hdr.sdt0_eram_base_blk,
+				hw_port, drv->sdt0_mgr.rows[hw_port]);
+		}
+		return rc;
+	}
+	nnp_sdt0_commit_shadow_row(&drv->sdt0_mgr, hw_port, cur_mask, row16);
+	drv->sdt0_toggle_commits++;
+	return 0;
+}
+
 int nnp_drv_set_port_comp_lan_0703_enable(struct nnp_driver *drv,
 					  uint8_t hw_port, bool enable)
 {

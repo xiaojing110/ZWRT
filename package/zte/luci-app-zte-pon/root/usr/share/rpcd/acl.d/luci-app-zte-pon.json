@@ -14,8 +14,6 @@
 				"luci.zte-pon": [
 					"status_json",
 					"bind_context",
-					"l2br_json",
-					"l2br",
 					"status",
 					"events",
 					"hw_regs",

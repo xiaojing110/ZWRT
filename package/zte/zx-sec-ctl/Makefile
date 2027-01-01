@@ -32,7 +32,7 @@ endef
 
 define Build/Compile
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_CPPFLAGS) -std=c11 -O2 -Wall -Wextra \
-		-D_GNU_SOURCE -I$(PKG_BUILD_DIR) \
+		-pthread -D_GNU_SOURCE -I$(PKG_BUILD_DIR) \
 		$(TARGET_LDFLAGS) \
 		-o $(PKG_BUILD_DIR)/zx-sec-ctl $(PKG_BUILD_DIR)/zx_sec_ctl.c
 endef

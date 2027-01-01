@@ -924,20 +924,14 @@ msgstr "硬件寄存器转储内容已复制到剪贴板。"
 msgid "Copy"
 msgstr "复制"
 
-msgid "Optical L2 Bridge Hardware Offload (D-13)"
-msgstr "纯二层光猫透明桥硬件加速 (D-13)"
+msgid "Optical L2 Bridge (Linux Bridge)"
+msgstr "光口二层桥接（Linux 软桥）"
 
-msgid "Zero-CPU PPU wire-speed bridging for PPPoE, IPv4, IPv6, IPTV & VLAN trunks"
-msgstr "PPU 微码零 CPU 线速转发 PPPoE、IPv4、IPv6、IPTV 与单线复用 VLAN Trunk"
+msgid "Transparent Layer-2 bridge for PPPoE, IPv4, IPv6, IPTV & VLAN trunks · br-lan management ports: %s"
+msgstr "透明二层软桥，支持 PPPoE、IPv4、IPv6、IPTV 与单线复用 VLAN Trunk · br-lan 管理口：%s"
 
-msgid "PPU Armed"
-msgstr "PPU 硬件加速已就绪"
-
-msgid "Standby"
-msgstr "待机"
-
-msgid "HW FDB: %d / %d"
-msgstr "硬件 FDB: %d / %d"
+msgid "%d active"
+msgstr "%d 个活跃"
 
 msgid "Bridge"
 msgstr "网桥"
@@ -948,20 +942,8 @@ msgstr "光口接口"
 msgid "LAN Trunk / Ports"
 msgstr "LAN 端口 / Trunk"
 
-msgid "UNI → ANI VLAN"
-msgstr "UNI → ANI VLAN"
-
-msgid "GEM / USCH QID"
-msgstr "GEM / USCH 队列"
-
-msgid "HW FDB"
-msgstr "硬件 FDB"
-
-msgid "HW GEM RX / TX"
-msgstr "硬件 GEM 收 / 发"
-
-msgid "No pure-L2 optical bridge active."
-msgstr "当前无活跃的纯二层光口透明网桥（可在上方业务流表点击「桥接到 LAN」一键创建 D-13 硬件线速桥接或单线复用 Trunk）。"
+msgid "VLAN Mode"
+msgstr "VLAN 模式"
 
 msgid "PUSH_ANI → ANI VID %d"
 msgstr "PUSH_ANI → 取 ANI VID %d"
@@ -999,11 +981,8 @@ msgstr "IPTV 组播 VLAN"
 msgid "Untagged"
 msgstr "直出"
 
-msgid "D-13 Bridge (%s %s)"
-msgstr "D-13 桥接 (%s %s)"
-
-msgid "D-13 Bridge (%s)"
-msgstr "D-13 桥接 (%s)"
+msgid "Optical Bridge (%s %s)"
+msgstr "光口桥接 (%s %s)"
 
 msgid "Current Binding"
 msgstr "当前占用"
@@ -1035,8 +1014,8 @@ msgstr "IPTV 绑定要求 1–4094 数值型 802.1Q VLAN ID，双侧 Untagged �
 msgid "IPTV Service ✓"
 msgstr "IPTV 业务 ✓"
 
-msgid "D-13 optical L2 bridge requires a numerical VLAN ID (1–4094) to build %s.<VID>."
-msgstr "D-13 纯二层光桥接需要 1–4094 数值型 VLAN ID 以建立 %s.<VID> 子接口。"
+msgid "Optical L2 bridge requires a numerical VLAN ID (1–4094) to build %s.<VID>."
+msgstr "光口二层桥接需要 1–4094 数值型 VLAN ID 以建立 %s.<VID> 子接口。"
 
 msgid "Bridge to LAN"
 msgstr "桥接到 LAN"
@@ -1278,8 +1257,8 @@ msgstr "单线复用附加 VLAN"
 msgid "→ LAN VID:"
 msgstr "→ LAN VID:"
 
-msgid "Creates an independent hardware-offloaded br-pon-<VID> per checked VLAN on the same Trunk cable (single-wire multi-service #15)."
-msgstr "为每条勾选的单播 VLAN 各自生成独立的硬件加速网桥 br-pon-<VID>，一根网线同时透传多路业务（单线复用 #15）。"
+msgid "Creates an independent Linux bridge br-pon-<VID> per checked VLAN on the same Trunk cable (single-wire multi-service)."
+msgstr "为每条勾选的单播 VLAN 各自生成独立的 Linux 透明软桥 br-pon-<VID>，一根网线同时透传多路业务（单线复用）。"
 
 msgid "Mode A: Untagged Direct — Standard Optical Bridge (Downstream router dials PPPoE without VLAN)"
 msgstr "模式 A：Untagged 直出 — 标准光猫桥接（下级路由器 WAN 口免设 VLAN 直接拨号）"
@@ -1302,11 +1281,11 @@ msgstr "请先修正上方配置冲突或错误后再提交。"
 msgid "Creating..."
 msgstr "正在生成..."
 
-msgid "Created D-13 optical L2 bridge: %s."
-msgstr "已创建 D-13 纯二层光桥接：%s。"
+msgid "Created optical L2 bridge: %s."
+msgstr "已创建光口二层透明桥：%s。"
 
-msgid "Apply D-13 Bridge"
-msgstr "生成 D-13 硬件光桥接"
+msgid "Apply Optical Bridge"
+msgstr "生成光口二层桥接"
 
 msgid "Occupied by br-iptv"
 msgstr "已被 br-iptv 占用"
@@ -1344,8 +1323,8 @@ msgstr "子接口 %s.%d 已被 %s 占用。"
 msgid "VLAN %d conflicts with reserved switch S-VLANs."
 msgstr "VLAN %d 与内置交换机保留 S-VLAN 冲突。"
 
-msgid "Exceeds the hardware limit of %d concurrent D-13 optical bridges (%d requested)."
-msgstr "超出最多 %d 个并发 D-13 硬件光桥接上限（本次共需 %d 个）。"
+msgid "Exceeds the limit of %d concurrent optical bridges (%d requested)."
+msgstr "超出最多 %d 个并发光口透明桥上限（本次共需 %d 个）。"
 
 msgid "Please select at least 1 physical LAN port."
 msgstr "请至少选择 1 个物理 LAN 端口。"
@@ -1381,10 +1360,10 @@ msgid "VLAN %d conflicts with reserved internal switch channels (%s)."
 msgstr "VLAN %d 与内置交换机保留通道 (%s) 冲突。"
 
 msgid "Bridge Instance Limit Reached:"
-msgstr "透明桥硬件实例上限拦截："
+msgstr "透明桥实例上限拦截："
 
-msgid "Up to %d concurrent D-13 hardware bridges are supported (%d requested). Unbind an unused bridge first."
-msgstr "最多同时支持 %d 个 D-13 硬件加速网桥（本次操作后将达 %d 个），请先解绑不再使用的网桥。"
+msgid "Up to %d concurrent optical bridges are supported (%d requested). Unbind an unused bridge first."
+msgstr "最多同时支持 %d 个并发光口透明桥（本次操作后将达 %d 个），请先解绑不再使用的网桥。"
 
 msgid "Anti-Lockout Protection Triggered:"
 msgstr "防锁死强校验已拦截："
@@ -1407,20 +1386,20 @@ msgstr "同步停用本机 network.wan (auto=0)，改为纯光猫桥接由下级
 msgid "<none>"
 msgstr "<未选>"
 
-msgid "Bridges ANI subinterface %s for D-13 PPU PC 607 wire-speed forwarding."
-msgstr "桥接 ANI 子接口 %s，命中 D-13 PPU PC 607 硬件线速透明转发。"
+msgid "Bridges ANI subinterface %s via Linux Layer-2 transparent bridge."
+msgstr "通过 Linux 二层透明软桥透传 ANI 子接口 %s。"
 
-msgid "Configure D-13 Optical L2 Bridge / Trunk"
-msgstr "一键配置 D-13 纯二层光桥接 / 单线复用"
+msgid "Configure Optical L2 Bridge / Trunk"
+msgstr "一键配置光口二层桥接 / 单线复用"
 
-msgid "PPU PC 607 zero-CPU wire-speed bridge for PPPoE, IPv4, IPv6 & single-wire VLAN Trunk (max %d bridges)"
-msgstr "命中 PPU PC 607 微码零 CPU 线速桥接 PPPoE / IPv4 / IPv6 / 单线复用 Trunk（最多 %d 个并发网桥）"
+msgid "Linux Layer-2 transparent bridge for PPPoE, IPv4, IPv6 & single-wire VLAN Trunk"
+msgstr "Linux 二层透明软桥，支持 PPPoE / IPv4 / IPv6 与单线复用 VLAN Trunk"
 
 msgid "Primary Flow: %s → %s"
 msgstr "主桥接流：%s → %s"
 
-msgid "SPA_ONU_MAC Excluded · Downstream MAC Clone Ready"
-msgstr "自动排除 SPA_ONU_MAC · 支持下级路由克隆光猫 MAC"
+msgid "Linux L2 Bridge"
+msgstr "Linux 二层软桥"
 
 msgid "LAN Encapsulation"
 msgstr "电口封装模式"
@@ -1428,8 +1407,8 @@ msgstr "电口封装模式"
 msgid "Physical LAN Ports"
 msgstr "目标物理 LAN 口"
 
-msgid "Active bridges appear immediately in the D-13 card below"
-msgstr "创建后将立即显示在正下方「纯二层光猫透明桥硬件加速 (D-13)」卡片中"
+msgid "Active bridges appear immediately in the Optical L2 Bridge card below"
+msgstr "创建后将立即显示在正下方「光口二层桥接（Linux 软桥）」卡片中"
 
 msgid "Unbinding..."
 msgstr "正在解绑..."
@@ -1437,8 +1416,8 @@ msgstr "正在解绑..."
 msgid "Unbound optical L2 bridge %s."
 msgstr "已解绑纯二层光口透明桥 %s。"
 
-msgid "Unbind D-13 Optical Bridge"
-msgstr "确认解绑 D-13 光口透明桥"
+msgid "Unbind Optical Bridge"
+msgstr "确认解绑光口透明桥"
 
 msgid "Remove pure-L2 transparent bridge %s and reconcile physical LAN port assignments"
 msgstr "移除纯二层透明桥 %s 并自动校验归还物理 LAN 口"

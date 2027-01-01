@@ -261,6 +261,37 @@ void nnp_xlate_offload_on_fw_reload(struct nnp_kmod_priv *vpriv)
 				 msecs_to_jiffies(st->sweep_period_ms));
 }
 
+/* Caller holds `vpriv->base.datapath_lock`. */
+void nnp_xlate_offload_flush_ports_mask_locked(struct nnp_kmod_priv *vpriv,
+					       u64 hw_port_mask)
+{
+	struct nnp_xlate_offload_state *st;
+	u32 i;
+
+	if (!vpriv || hw_port_mask == 0ULL)
+		return;
+	st = vpriv->xlate_offload;
+	if (!st || !vpriv->v2_drv || !vpriv->v2_drv->fw_loaded)
+		return;
+	for (i = 0U; i < NNP_XLATE_MAX_PAIRS; ++i) {
+		const struct nnp_xlate_pair_entry *pe = &st->mgr.pairs[i];
+		bool hit = false;
+
+		if (!pe->occupied)
+			continue;
+		if (pe->has_46 && pe->v4_in_port6 < 64U &&
+		    (hw_port_mask & BIT_ULL(pe->v4_in_port6)) != 0ULL)
+			hit = true;
+		if (pe->has_64 && pe->v6_in_port6 < 64U &&
+		    (hw_port_mask & BIT_ULL(pe->v6_in_port6)) != 0ULL)
+			hit = true;
+		if (hit)
+			(void)nnp_xlate_delete_pair(vpriv->v2_drv, &st->mgr,
+						    pe->pair_id);
+	}
+	WRITE_ONCE(vpriv->xlate_active_pairs, st->mgr.active_pairs);
+}
+
 static void nnp_xlate_uapi_to_nh(const struct nnp_xlate_nh *u,
 				 struct nnp_nh_spec *nh)
 {
@@ -449,10 +480,16 @@ long nnp_xlate_offload_flow_op_ioctl(struct nnp_kmod_priv *vpriv,
 						   ps->v4_in_port6,
 						   &ps->v4_ingress_vid12,
 						   &ps->nh_v6_egress);
+		if (!ret && ps->v4_ingress_vid12 == 0U)
+			ps->v4_ingress_vid12 = nnp_kmod_port_default_vid_get(
+				vpriv, ps->v4_in_port6);
 		if (!ret)
 			ret = nnp_xlate_apply_companion_nh(
 				&vpriv->base, ps->v6_in_port6,
 				&ps->v6_ingress_vid12, &ps->nh_v4_egress);
+		if (!ret && ps->v6_ingress_vid12 == 0U)
+			ps->v6_ingress_vid12 = nnp_kmod_port_default_vid_get(
+				vpriv, ps->v6_in_port6);
 		if (!ret)
 			ret = nnp_xlate_upsert_pair(vpriv->v2_drv, &st->mgr,
 						       ps, &pid, &mode);
@@ -486,6 +523,9 @@ long nnp_xlate_offload_flow_op_ioctl(struct nnp_kmod_priv *vpriv,
 						   req->v4_in_port6,
 						   &s46->ingress_vid12,
 						   &st->nh_scratch);
+		if (!ret && s46->ingress_vid12 == 0U)
+			s46->ingress_vid12 = nnp_kmod_port_default_vid_get(
+				vpriv, req->v4_in_port6);
 		if (!ret)
 			ret = nnp_xlate_upsert_46_only(
 				vpriv->v2_drv, &st->mgr, req->v4_in_port6,
@@ -521,6 +561,9 @@ long nnp_xlate_offload_flow_op_ioctl(struct nnp_kmod_priv *vpriv,
 						   req->v6_in_port6,
 						   &s64->ingress_vid12,
 						   &st->nh_scratch);
+		if (!ret && s64->ingress_vid12 == 0U)
+			s64->ingress_vid12 = nnp_kmod_port_default_vid_get(
+				vpriv, req->v6_in_port6);
 		if (!ret)
 			ret = nnp_xlate_upsert_64_only(
 				vpriv->v2_drv, &st->mgr, req->v6_in_port6,

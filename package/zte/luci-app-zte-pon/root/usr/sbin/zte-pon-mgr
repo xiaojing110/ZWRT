@@ -8,7 +8,7 @@ MGR_LOCK_DIR="/var/lock/zte-pon-mgr.lock"
 FACTORY_CACHE="/tmp/zte-pon-factory"
 CALIB_STATE="/var/run/zte-pon-calib.state"
 BIND_REQ_FILE="/tmp/.zte-pon-bind.req"
-MAX_L2_PON_BRIDGES=4
+MAX_L2_PON_BRIDGES=16
 LOCK_HELD=0
 CLEAN_BIND_REQ=0
 UCI_TX_ACTIVE=0
@@ -2418,7 +2418,7 @@ cmd_bind_wan() {
 		fail_bind "接口 ${target_dev} 当前已被三层接口 (${other_l3}) 占用，请先调整该接口配置后再绑定 WAN"
 	fi
 
-	# Check conflicts against managed D-13 bridges & active IPTV channel
+	# Check conflicts against managed optical bridges & active IPTV channel
 	managed_secs="$(list_managed_bridge_sections)"
 	for sec in $managed_secs; do
 		m_ports="$(get_section_ports "$sec")"
@@ -2905,7 +2905,7 @@ cmd_bind_bridge() {
 	unmanaged_br_cnt="$(count_unmanaged_pon_bridges "$pon_dev")"
 	total_br_cnt=$(( $(count_words "$union_vids") + unmanaged_br_cnt ))
 	if [ "$total_br_cnt" -gt "$MAX_L2_PON_BRIDGES" ]; then
-		fail_bind "纯二层光猫透明桥最多同时支持 ${MAX_L2_PON_BRIDGES} 个硬件加速实例（本次操作后将达 ${total_br_cnt} 个），请先解绑不再使用的网桥"
+		fail_bind "光口透明软桥最多同时配置 ${MAX_L2_PON_BRIDGES} 个并发实例（本次操作后将达 ${total_br_cnt} 个），请先解绑不再使用的网桥"
 	fi
 
 	br_lan_name="$(get_br_lan_name)"
@@ -3242,7 +3242,7 @@ cmd_bind_bridge() {
 		fi
 	fi
 
-	logger -t zte-pon "Created D-13 bridge(s) (${created_bridges}) mode=$mode ports=(${sel_ports}) mcast=${mcast_vid:-none}"
+	logger -t zte-pon "Created optical L2 bridge(s) (${created_bridges}) mode=$mode ports=(${sel_ports}) mcast=${mcast_vid:-none}"
 	printf '{"ok":true,"mode":"%s","bridges":' "$(json_escape "$mode")"
 	json_str_array "$created_bridges"
 	printf ',"ports":'
@@ -3309,7 +3309,7 @@ cmd_unbind_bridge() {
 	ubus call network reload >/dev/null 2>&1 || /etc/init.d/network reload >/dev/null 2>&1 || true
 	ip link del "$br_name" 2>/dev/null || true
 
-	logger -t zte-pon "Unbound D-13 bridge ${br_name}, restored ports=(${RESTORED_PORTS:-none})"
+	logger -t zte-pon "Unbound optical L2 bridge ${br_name}, restored ports=(${RESTORED_PORTS:-none})"
 	printf '{"ok":true,"bridge":"%s","vid":%d,"restored_ports":' "$(json_escape "$br_name")" "$target_vid"
 	json_str_array "$RESTORED_PORTS"
 	printf '}\n'
@@ -3432,12 +3432,6 @@ case "$cmd" in
 	mib|mib-dump)
 		exec /usr/sbin/zte-ponctl mib-dump
 		;;
-	l2br)
-		exec /usr/sbin/zte-ponctl l2br
-		;;
-	l2br-json)
-		exec /usr/sbin/zte-ponctl l2br-json
-		;;
 	bind-context)
 		cmd_bind_context
 		;;
@@ -3454,7 +3448,7 @@ case "$cmd" in
 		cmd_unbind_bridge "$@"
 		;;
 	*)
-		echo "Usage: zte-pon-mgr {boot|apply|reinit|stop|register|calibrate|sync-factory|backup-param|backup-calib|collect-debug|capture-omci|capture-omci-json|hw-regs|events|status-json|capabilities|l2br|l2br-json|bind-context|bind-wan|bind-iptv|bind-bridge|unbind-bridge|factory|ddm|datapath|mib|status}" >&2
+		echo "Usage: zte-pon-mgr {boot|apply|reinit|stop|register|calibrate|sync-factory|backup-param|backup-calib|collect-debug|capture-omci|capture-omci-json|hw-regs|events|status-json|capabilities|bind-context|bind-wan|bind-iptv|bind-bridge|unbind-bridge|factory|ddm|datapath|mib|status}" >&2
 		exit 1
 		;;
 esac
