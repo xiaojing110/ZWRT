@@ -13,4 +13,19 @@ if uci -q get wireless.radio0 >/dev/null 2>&1; then
 	uci -q commit wireless
 fi
 
+#
+# The ZX279133 WED direct-TX path drops frames on radio1 (5 GHz):
+# "mt7996e: wed direct_tx_enqueue ring=1 failed: -28" floods the log and
+# client authentication responses never reach the air, so 5 GHz clients
+# cannot associate.  Run mt7996e without WED offload on this board until
+# the WOE ring sizing is fixed upstream.
+#
+if [ -f /etc/modules.d/mt7996e ]; then
+	if grep -q 'wed_enable=Y' /etc/modules.d/mt7996e; then
+		sed -i 's/wed_enable=Y/wed_enable=N/' /etc/modules.d/mt7996e
+	fi
+	[ -d /sys/module/mt7996e ] && \
+		echo N > /sys/module/mt7996e/parameters/wed_enable 2>/dev/null
+fi
+
 exit 0
