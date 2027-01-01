@@ -306,12 +306,13 @@ struct nnp_sqm_dscp_spec {
 #define NNP_WOE_BA_PUNT_MAGIC_HI   0x574f0000U /* "WO" << 16 | (tid3<<12) | wcid12 */
 
 #define NNP_NNP_SDT1_W0_PUSH_COMP_0703 (1U << 21)
+#define NNP_NNP_SDT1_W0_PON_UPLINK     (1U << 22)
 
 struct nnp_l2_fdb_spec {
 	uint8_t  dmac[6];
 	uint16_t vid12;          /* 0..4094 */
-	uint8_t  dst_port6;      /* 1..6 or 7..63 WOE/FTTR */
-	uint8_t  tm_qid3;        /* 0..7 */
+	uint8_t  dst_port6;      /* 0/6 PON uplink, 1..6 wired, or 7..63 WOE/FTTR */
+	uint8_t  tm_qid3;        /* 0..7 (non-PON egress) */
 	uint8_t  vlan_op;        /* 0=KEEP, 1=PUSH, 2=POP, 3=MANGLE */
 	bool     static_pin;
 	uint16_t egress_tci;
@@ -323,6 +324,11 @@ struct nnp_l2_fdb_spec {
 	bool     mc2uc_rewrite_dmac;
 	uint8_t  uc_dmac[6];
 	bool     push_comp_0703; /* Push 4B 0x0703 0x0000 outer tag on companion-LAN egress */
+	/* L2B PON uplink (`SDT1_W0_PON_UPLINK == 1`, mutually exclusive with mc2uc / 0x0703) */
+	bool     pon_uplink;
+	bool     pon_llid0;      /* EPON LLID=0 flag (requires pon_gem_id16==0 && pon_qid9<=15) */
+	uint16_t pon_gem_id16;   /* 1..0xffff (or 0 when pon_llid0) */
+	uint16_t pon_qid9;       /* 0..511 PON TCONT/queue ID */
 };
 
 struct nnp_pppoe_sess_spec {

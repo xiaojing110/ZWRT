@@ -53,6 +53,7 @@ extern "C" {
 #define ZMESH_STA_CAP_DUAL_BAND      (1U << 0) /* Ever associated on 5G/6G */
 #define ZMESH_STA_CAP_BTM            (1U << 1) /* 802.11v BSS Transition capable */
 #define ZMESH_STA_CAP_RRM            (1U << 2) /* 802.11k RRM capable */
+#define ZMESH_STA_CAP_BTM_KNOWN      (1U << 3) /* 802.11v BTM capability known (IE or STA_CAPS) */
 
 struct zmesh_sta_track_entry {
 	bool     used;
@@ -85,6 +86,7 @@ struct zmesh_sta_track_entry {
 	bool     btm_was_hard;
 	bool     btm_from_weak;
 	uint64_t btm_sent_ms;
+	uint8_t  btm_target_al[6];
 	uint8_t  btm_target_bssid[6];
 	/* Anti-ping-pong: previous owner before the latest cross-node roam */
 	uint8_t  prev_owner_al[6];

@@ -308,10 +308,16 @@ ZMESHD_FUNC void zmeshd_report_client(struct zmeshd_state *st, const uint8_t nod
 					int8_t rem_sig = zmesh_sanitize_rssi_dbm(
 						(int)cli->signal_dbm,
 						(int)st->nodes[idx].rssi_offset_db);
-					/* If local AP is healthy and remote report is a weak ghost, flush remote instead! */
-					if (loc_sig != 0 && rem_sig != ZMESH_RSSI_INVALID &&
-					    ((rem_sig <= -80 && (int)loc_sig >= (int)rem_sig + 10) ||
-					     (rem_sig <= -70 && (int)loc_sig >= (int)rem_sig + 15))) {
+					bool local_fresh = zmeshd_local_hapd_is_recent_assoc(
+						&st->local_hapd, cli->mac, NULL, now_ms, 5000ULL);
+					bool stale_remote = local_fresh &&
+						(((cli->source_bit & ZMESH_CLI_SRC_1905_METRICS) != 0U) ||
+						 cli->online_sec > 0U);
+					bool rssi_ghost = (loc_sig != 0 && rem_sig != ZMESH_RSSI_INVALID &&
+						((rem_sig <= -80 && (int)loc_sig >= (int)rem_sig + 10) ||
+						 (rem_sig <= -70 && (int)loc_sig >= (int)rem_sig + 15)));
+					/* Protect freshly associated local STAs and healthy local links from stale remote reports. */
+					if (stale_remote || rssi_ghost) {
 						if (st->nodes[idx].online) {
 							struct zmesh_mod_host_api hapi;
 							struct zmesh_action_ir ract;
@@ -356,6 +362,16 @@ ZMESHD_FUNC void zmeshd_report_client(struct zmeshd_state *st, const uint8_t nod
 	if (metric_caps && (is_wired || (zmesh_mac_is_zero(cli->bssid) &&
 	    !matches_extra_bss(&st->node_ext[idx], slot, reported_bssid))))
 		metric_caps = 0U;
+
+	if (metric_caps & ZMESH_STA_BTM) {
+		/* Positive 802.11v support from STA_CAPS (also compatible with legacy agents). */
+		clean_cli.btm_cap_known = true;
+		clean_cli.btm_capable = true;
+	} else if (metric_caps & ZMESH_STA_BTM_KNOWN) {
+		/* Agent explicitly confirmed extended_capabilities lacked BTM bit. */
+		clean_cli.btm_cap_known = true;
+		clean_cli.btm_capable = false;
+	}
 
 	if (slot) {
 		struct zmesh_client_ir *dst = &slot->info;
@@ -481,6 +497,11 @@ ZMESHD_FUNC void zmeshd_report_client(struct zmeshd_state *st, const uint8_t nod
 
 	memset(slot, 0, sizeof(*slot));
 	slot->info = *cli;
+	/* btm_cap_known/btm_capable from STA_CAPS are transient inputs for the
+	 * roam tracker (cap_flags); the stored client keeps the legacy view and
+	 * the display reads metric_caps. */
+	slot->info.btm_cap_known = false;
+	slot->info.btm_capable = false;
 	{
 		int8_t san = zmesh_sanitize_rssi_dbm((int)cli->signal_dbm,
 						     (int)st->nodes[idx].rssi_offset_db);
@@ -802,8 +823,11 @@ ZMESHD_FUNC void dp_on_port_roam(const uint8_t sta_mac[6],
 		for (vi = 0U; vi < ZMESHD_LOCAL_MAX_VAPS; ++vi) {
 			if (st->local_hapd.vaps[vi].active &&
 			    strcmp(st->local_hapd.vaps[vi].ifname, old_ifname) == 0) {
-				(void)zmeshd_local_hapd_del_client(&st->local_hapd,
-								   old_ifname, NULL, sta_mac);
+				if (!zmeshd_local_hapd_is_recent_assoc(&st->local_hapd, sta_mac,
+								       old_ifname, st->last_roam_ms, 2000ULL)) {
+					(void)zmeshd_local_hapd_del_client(&st->local_hapd,
+									   old_ifname, NULL, sta_mac);
+				}
 				break;
 			}
 		}
@@ -832,16 +856,39 @@ ZMESHD_FUNC void on_local_hapd_sta_ev(const uint8_t sta_mac[6],
 				 void *ctx)
 {
 	struct zmeshd_state *st = (struct zmeshd_state *)ctx;
+	uint64_t now_ms;
 	size_t k;
 	uint8_t c;
 
 	if (!st || !sta_mac || zmesh_mac_is_zero(sta_mac))
 		return;
 
+	now_ms = zmesh_mono_ms();
 	if (connected) {
 		uint8_t prev_owner_al[6] = { 0, 0, 0, 0, 0, 0 };
 		uint8_t prev_bssid[6]    = { 0, 0, 0, 0, 0, 0 };
+		struct zmesh_client_ir ev_cli;
 		bool roamed = false;
+
+		zmeshd_local_hapd_note_assoc(&st->local_hapd, sta_mac, bssid, ifname, now_ms);
+		memset(&ev_cli, 0, sizeof(ev_cli));
+		memcpy(ev_cli.mac, sta_mac, 6U);
+		if (bssid)
+			memcpy(ev_cli.bssid, bssid, 6U);
+		(void)snprintf(ev_cli.conn_type, sizeof(ev_cli.conn_type), "wifi");
+		ev_cli.source_bit = ZMESH_CLI_SRC_LOCAL_HAPD;
+		for (k = 0U; k < ZMESHD_LOCAL_MAX_VAPS; ++k) {
+			bool bss_hit = (bssid && !zmesh_mac_is_zero(bssid) &&
+					memcmp(st->local_hapd.radios[k].bssid, bssid, 6U) == 0);
+			bool if_hit = (ifname && ifname[0] &&
+				       strcmp(st->local_hapd.vaps[k].ifname, ifname) == 0);
+			if (bss_hit || if_hit) {
+				uint8_t b = st->local_hapd.radios[k].band;
+				(void)snprintf(ev_cli.band, sizeof(ev_cli.band), "%s",
+					       (b == 0U) ? "2.4G" : ((b == 2U) ? "6G" : "5G"));
+				break;
+			}
+		}
 
 		for (k = 0U; k < st->node_count; ++k) {
 			uint8_t j = 0U;
@@ -877,24 +924,25 @@ ZMESHD_FUNC void on_local_hapd_sta_ev(const uint8_t sta_mac[6],
 		if (c == st->local_hapd.client_count &&
 		    st->local_hapd.client_count < ZMESHD_LOCAL_MAX_STAS) {
 			struct zmesh_client_ir *nc = &st->local_hapd.clients[st->local_hapd.client_count++];
-			memset(nc, 0, sizeof(*nc));
-			memcpy(nc->mac, sta_mac, 6U);
-			memcpy(nc->bssid, bssid, 6U);
-			(void)snprintf(nc->conn_type, sizeof(nc->conn_type), "wifi");
-			nc->source_bit = ZMESH_CLI_SRC_LOCAL_HAPD;
+			*nc = ev_cli;
 		}
 		if (roamed) {
 			uint32_t new_idx = (ifname && ifname[0]) ? if_nametoindex(ifname) : 0U;
 			if (new_idx > 0U)
 				zmeshd_datapath_record_sta_port(&st->dp, sta_mac, new_idx, ifname,
-								zmesh_mono_ms());
+								now_ms);
 			handle_logical_sta_roam(st, sta_mac, prev_owner_al, prev_bssid,
-						st->net.local_mac, bssid, zmesh_mono_ms());
+						st->net.local_mac, bssid, now_ms);
 		} else {
 			/* Always evict remote ghost STA even if node_clients missed fast roam */
 			broadcast_remote_roam_flush(st, sta_mac, bssid);
 		}
+		(void)zmeshd_roam_observe_sta(&st->roam, st->net.local_mac, 0, &ev_cli,
+					      st->roam_cfg.roam_rssi_2g,
+					      st->roam_cfg.roam_rssi_5g, now_ms);
 	} else {
+		zmeshd_local_hapd_clear_assoc(&st->local_hapd, sta_mac, bssid);
+		zmeshd_roam_notify_sta_left(&st->roam, st->net.local_mac, sta_mac, bssid);
 		c = 0U;
 		while (c < st->local_hapd.client_count) {
 			if (memcmp(st->local_hapd.clients[c].mac, sta_mac, 6U) == 0 &&

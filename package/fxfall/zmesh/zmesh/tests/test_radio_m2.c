@@ -199,13 +199,26 @@ static void test_station_caps(void)
 	tl.items[2] = (struct zmesh_tlv_span){ ZMESH_TLV_VENDOR_SPECIFIC, sizeof(ext), ext };
 	parse_sta_link_metrics_tlvs(st, 0, &tl);
 	assert(st->node_client_cnt[0] == 2U && rs[0].metric_caps == 0x0DU && rs[1].metric_caps == 0x16U);
-	assert(!rs[0].info.rrm_capable && !rs[1].info.btm_capable && !st->roam_events);
+	/* STA_CAPS 11v state feeds the roam tracker (cap_flags) but must not
+	 * leak into the stored display records. */
+	assert(!rs[0].info.rrm_capable && !rs[0].info.btm_cap_known && !rs[0].info.btm_capable &&
+	       !rs[1].info.rrm_capable && !rs[1].info.btm_cap_known && !rs[1].info.btm_capable &&
+	       !st->roam_events);
 	assert(append_node_clients_json(rs, 2U, zmesh_mono_ms(), g_js, sizeof(g_js), &pos));
-	assert(strstr(g_js, "\"wifi_gen\":5,\"kv_11k\":true,\"kv_11v\":false") &&
-	       strstr(g_js, "\"wifi_gen\":6,\"kv_11k\":false,\"kv_11v\":true"));
+	assert(strstr(g_js, "\"wifi_gen\":5,\"kv_11k\":true,\"kv_11v\":false,\"kv_11r\":false") &&
+	       strstr(g_js, "\"wifi_gen\":6,\"kv_11k\":false,\"kv_11v\":true,\"kv_11r\":false"));
 	pos = 0U;
 	assert(append_node_clients_json(rs, 2U, rs[1].metrics_ms + ZMESH_SIGNAL_STALE_MS + 1U,
 					g_js, sizeof(g_js), &pos) && !strstr(g_js, "wifi_gen"));
+	/* A BTM_KNOWN-only byte carries no display generation/k/v fields. */
+	{
+		struct zmesh_remote_sta known_only = rs[0];
+		known_only.metric_caps = ZMESH_STA_BTM_KNOWN;
+		pos = 0U;
+		g_js[0] = '\0';
+		assert(append_node_clients_json(&known_only, 1U, zmesh_mono_ms(),
+						g_js, sizeof(g_js), &pos) && !strstr(g_js, "wifi_gen"));
+	}
 
 	/* Preserve the standard rows on invalid or missing display data. */
 	tl.items[3] = tl.items[2];
@@ -222,8 +235,38 @@ static void test_station_caps(void)
 	ext[6] = 1U;
 	assert(!sta_caps_for_metrics(&tl));
 	ext[6] = 0U;
-	ext[7] = 0x20U;
+	ext[7] = 0x80U;
 	assert(!sta_caps_for_metrics(&tl));
+	/* ZMESH_STA_FT (0x20) is accepted alone and combined with gen/RRM/BTM/BTM_KNOWN */
+	ext[7] = 0x20U;
+	assert(sta_caps_for_metrics(&tl) != NULL);
+	ext[7] = (uint8_t)(ZMESH_STA_FT | ZMESH_STA_BTM_KNOWN);
+	assert(sta_caps_for_metrics(&tl) != NULL);
+	ext[7] = (uint8_t)(6U | ZMESH_STA_RRM | ZMESH_STA_BTM |
+			   ZMESH_STA_FT | ZMESH_STA_BTM_KNOWN); /* 0x7E */
+	assert(sta_caps_for_metrics(&tl) != NULL);
+	parse_sta_link_metrics_tlvs(st, 0, &tl);
+	assert(rs[0].metric_caps == 0x7EU);
+	pos = 0U;
+	assert(append_node_clients_json(rs, 2U, zmesh_mono_ms(), g_js, sizeof(g_js), &pos));
+	assert(strstr(g_js, "\"wifi_gen\":6,\"kv_11k\":true,\"kv_11v\":true,\"kv_11r\":true"));
+	ext[7] = 0x3EU; /* gen=6 | RRM | BTM | FT */
+	assert(sta_caps_for_metrics(&tl) != NULL);
+	parse_sta_link_metrics_tlvs(st, 0, &tl);
+	assert(rs[0].metric_caps == 0x3EU);
+	pos = 0U;
+	assert(append_node_clients_json(rs, 2U, zmesh_mono_ms(), g_js, sizeof(g_js), &pos));
+	assert(strstr(g_js, "\"wifi_gen\":6,\"kv_11k\":true,\"kv_11v\":true,\"kv_11r\":true"));
+	ext[7] = 0U;
+	parse_sta_link_metrics_tlvs(st, 0, &tl);
+	ext[7] = 0x80U;
+	assert(!sta_caps_for_metrics(&tl));
+	ext[7] = ZMESH_STA_BTM_KNOWN;
+	assert(sta_caps_for_metrics(&tl));
+	ext[7] = (uint8_t)(6U | ZMESH_STA_BTM_KNOWN);
+	assert(sta_caps_for_metrics(&tl));
+	ext[7] = (uint8_t)(6U | ZMESH_STA_BTM | ZMESH_STA_BTM_KNOWN);
+	assert(sta_caps_for_metrics(&tl));
 	ext[7] = 3U;
 	assert(!sta_caps_for_metrics(&tl));
 	ext[7] = 0U;
@@ -638,6 +681,157 @@ static void test_largest_m2(void)
 	printf("[PASS] Radio settings next to the longest names and keys\n");
 }
 
+
+/* End-to-end controller check for STA_CAPS -> zmeshd_report_client ->
+ * zmeshd_roam_arbitrate() automatic soft-BTM recommendation, covering fixed-HE
+ * missing/short, explicit unsupported, explicit supported, and legacy agents. */
+static void test_sta_caps_btm_soft_steer_e2e(void)
+{
+	const uint8_t al0[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x11 };
+	const uint8_t al1[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x22 };
+	const uint8_t bss0[6] = { 0x02, 0x00, 0x00, 0x01, 0x00, 0x11 };
+	const uint8_t bss1[6] = { 0x02, 0x00, 0x00, 0x01, 0x00, 0x22 };
+	const uint8_t sta[6] = { 0x10, 0x22, 0x33, 0x44, 0x55, 0x66 };
+	static const struct {
+		const char *name;
+		bool with_caps_tlv;
+		uint8_t caps_byte;
+		uint8_t want_flags;
+		uint8_t want_mask;
+		size_t want_plans;
+	} cases[] = {
+		{ "HE missing/short ext_capab (0x06)", true, 0x06U, 0U,
+		  (uint8_t)(ZMESH_STA_CAP_BTM_KNOWN | ZMESH_STA_CAP_BTM), 1U },
+		{ "HE + RRM missing ext_capab (0x0E)", true, 0x0EU, 0U,
+		  (uint8_t)(ZMESH_STA_CAP_BTM_KNOWN | ZMESH_STA_CAP_BTM), 1U },
+		{ "HE explicit unsupported (0x46)", true, (uint8_t)(6U | ZMESH_STA_BTM_KNOWN),
+		  ZMESH_STA_CAP_BTM_KNOWN,
+		  (uint8_t)(ZMESH_STA_CAP_BTM_KNOWN | ZMESH_STA_CAP_BTM), 0U },
+		{ "non-HT explicit unsupported (0x40)", true, ZMESH_STA_BTM_KNOWN,
+		  ZMESH_STA_CAP_BTM_KNOWN,
+		  (uint8_t)(ZMESH_STA_CAP_BTM_KNOWN | ZMESH_STA_CAP_BTM), 0U },
+		{ "HE explicit supported (0x56)", true, (uint8_t)(6U | ZMESH_STA_BTM | ZMESH_STA_BTM_KNOWN),
+		  (uint8_t)(ZMESH_STA_CAP_BTM_KNOWN | ZMESH_STA_CAP_BTM),
+		  (uint8_t)(ZMESH_STA_CAP_BTM_KNOWN | ZMESH_STA_CAP_BTM), 1U },
+		{ "legacy agent no STA_CAPS TLV", false, 0U, 0U,
+		  (uint8_t)(ZMESH_STA_CAP_BTM_KNOWN | ZMESH_STA_CAP_BTM), 1U },
+		{ "legacy agent HE without BTM (0x06)", true, 0x06U, 0U,
+		  (uint8_t)(ZMESH_STA_CAP_BTM_KNOWN | ZMESH_STA_CAP_BTM), 1U },
+		{ "legacy agent HE with BTM (0x16)", true, (uint8_t)(6U | ZMESH_STA_BTM),
+		  (uint8_t)(ZMESH_STA_CAP_BTM_KNOWN | ZMESH_STA_CAP_BTM),
+		  (uint8_t)(ZMESH_STA_CAP_BTM_KNOWN | ZMESH_STA_CAP_BTM), 1U },
+	};
+	size_t ci;
+
+	/* Also check controller advertises ZMESH_EXT_CAP_STA_BTM_KNOWN. */
+	{
+		struct zmeshd_state *st = zmeshd_state_alloc();
+		struct zmesh_ext_caps_msg ec;
+		bool has_ext = false;
+
+		assert(st);
+		zmeshd_ir_register_builtins(&st->ir);
+		fill_ctrl_ext_caps(st, &ec, &has_ext);
+		assert(has_ext && (ec.caps_bitmap & ZMESH_EXT_CAP_STA_BTM_KNOWN) != 0U);
+		zmeshd_state_free(st);
+	}
+
+	/* Check local hostapd ext_capab parser requires 3 full valid hex octets. */
+	{
+		bool known = true;
+		assert(!zmeshd_local_hapd_parse_ext_capab_btm("", &known) && !known);
+		assert(!zmeshd_local_hapd_parse_ext_capab_btm("0000", &known) && !known);
+		assert(!zmeshd_local_hapd_parse_ext_capab_btm("0000zz", &known) && !known);
+		assert(!zmeshd_local_hapd_parse_ext_capab_btm("00zz08", &known) && !known);
+		assert(!zmeshd_local_hapd_parse_ext_capab_btm("000000", &known) && known);
+		assert(zmeshd_local_hapd_parse_ext_capab_btm("000008", &known) && known);
+	}
+
+	for (ci = 0U; ci < sizeof(cases) / sizeof(cases[0]); ++ci) {
+		static struct zmesh_tlv_index tl;
+		struct zmeshd_state *st = zmeshd_state_alloc();
+		struct zmesh_roam_cand_bss cands[2];
+		struct zmesh_sta_track_entry *tr;
+		uint8_t slm[26];
+		uint8_t ext[8] = { 0x02, 0x5A, 0x4D, 0x5A, 1, 0x20, 0, cases[ci].caps_byte };
+		uint64_t t_eval;
+		size_t plans;
+
+		assert(st);
+		st->node_count = 2U;
+		memcpy(st->nodes[0].al_mac, al0, 6U);
+		memcpy(st->nodes[1].al_mac, al1, 6U);
+		st->nodes[0].radio_count = 1U;
+		st->nodes[0].radios[0].present = true;
+		st->nodes[0].radios[0].bssid_verified = true;
+		st->nodes[0].radios[0].band = 1U;
+		st->nodes[0].radios[0].channel = 36U;
+		memcpy(st->nodes[0].radios[0].bssid, bss0, 6U);
+		st->nodes[1].radio_count = 1U;
+		st->nodes[1].radios[0].present = true;
+		st->nodes[1].radios[0].bssid_verified = true;
+		st->nodes[1].radios[0].band = 1U;
+		st->nodes[1].radios[0].channel = 149U;
+		memcpy(st->nodes[1].radios[0].bssid, bss1, 6U);
+
+		memset(slm, 0, sizeof(slm));
+		memcpy(slm, sta, 6U);
+		slm[6] = 1U;
+		memcpy(slm + 7U, bss0, 6U);
+		slm[25] = 60U; /* RCPI 60 -> -80 dBm (weak, triggers soft BTM, not hard -84 dBm) */
+
+		memset(&tl, 0, sizeof(tl));
+		tl.items[0] = (struct zmesh_tlv_span){ ZMESH_TLV_ASSOC_STA_LINK_METRIC, sizeof(slm), slm };
+		if (cases[ci].with_caps_tlv) {
+			tl.items[1] = (struct zmesh_tlv_span){ ZMESH_TLV_VENDOR_SPECIFIC, sizeof(ext), ext };
+			tl.count = 2U;
+		} else {
+			tl.count = 1U;
+		}
+
+		parse_sta_link_metrics_tlvs(st, 0, &tl);
+		parse_sta_link_metrics_tlvs(st, 0, &tl);
+		tr = zmeshd_roam_find_sta(&st->roam, sta);
+		assert(tr != NULL);
+		assert((tr->cap_flags & cases[ci].want_mask) == cases[ci].want_flags);
+
+		memset(cands, 0, sizeof(cands));
+		cands[0].slot = 1U;
+		memcpy(cands[0].owner_al, al0, 6U);
+		memcpy(cands[0].bssid, bss0, 6U);
+		(void)snprintf(cands[0].ssid, sizeof(cands[0].ssid), "M");
+		(void)snprintf(cands[0].proto_id, sizeof(cands[0].proto_id), "easymesh");
+		cands[0].band = 1U;
+		cands[0].channel = 36U;
+		cands[0].bw_mhz = 80U;
+		cands[0].op_class = zmesh_calc_global_opclass(1U, 36U, 80U);
+		cands[0].is_he = true;
+		cands[0].est_sta_rssi_dbm = ZMESH_RSSI_INVALID;
+
+		cands[1] = cands[0];
+		cands[1].slot = 2U;
+		memcpy(cands[1].owner_al, al1, 6U);
+		memcpy(cands[1].bssid, bss1, 6U);
+		cands[1].channel = 149U;
+		cands[1].op_class = zmesh_calc_global_opclass(1U, 149U, 80U);
+		cands[1].est_sta_rssi_dbm = -55;
+
+		t_eval = tr->assoc_since_ms + st->roam.assoc_grace_ms + 1000ULL;
+		plans = zmeshd_roam_arbitrate(&st->roam, cands, 2U, true, false,
+					      -78, -74, 8, false, t_eval,
+					      st->roam.plan_scratch, ZMESH_ROAM_MAX_PLANS_TICK);
+		if (plans != cases[ci].want_plans) {
+			fprintf(stderr, "FAIL %s: plans=%zu want=%zu cap_flags=0x%x\n",
+				cases[ci].name, plans, cases[ci].want_plans, (unsigned)tr->cap_flags);
+			assert(plans == cases[ci].want_plans);
+		}
+		if (plans == 1U)
+			assert(st->roam.plan_scratch[0].req.steer_flags == ZMESH_STEER_F_SOFT);
+		zmeshd_state_free(st);
+	}
+	printf("[PASS] STA_CAPS BTM_KNOWN end-to-end soft-BTM recommendation matrix\n");
+}
+
 int main(void)
 {
 	(void)snprintf(g_dir, sizeof(g_dir), "/tmp/zmesh-radio-m2-%ld", (long)getpid());
@@ -647,6 +841,7 @@ int main(void)
 	test_radio_cfg_check();
 	test_other_radio_state();
 	test_station_caps();
+	test_sta_caps_btm_soft_steer_e2e();
 	test_node_radio();
 	(void)unlink(g_conf);
 	return 0;

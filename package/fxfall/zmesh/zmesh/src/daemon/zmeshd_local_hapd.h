@@ -22,8 +22,17 @@ extern "C" {
 #endif
 
 /* Guest, IoT and additional networks count as well */
-#define ZMESHD_LOCAL_MAX_VAPS   16U
-#define ZMESHD_LOCAL_MAX_STAS   64U
+#define ZMESHD_LOCAL_MAX_VAPS      16U
+#define ZMESHD_LOCAL_MAX_STAS      64U
+#define ZMESHD_LOCAL_RECENT_ASSOCS 16U
+
+struct zmeshd_local_assoc_rec {
+	bool     used;
+	uint8_t  mac[6];
+	uint8_t  bssid[6];
+	char     ifname[16];
+	uint64_t assoc_ms;
+};
 
 typedef void (*zmeshd_hapd_sta_ev_fn)(const uint8_t sta_mac[6],
 				      const uint8_t bssid[6],
@@ -53,12 +62,14 @@ struct zmeshd_hapd_vap {
 	bool     attached;
 	bool     is_twin;
 	char     ifname[16];
+	char     parent_dev[32];
 	int      cmd_fd;
 	int      ev_fd;
 	char     cmd_sock_path[108];
 	char     ev_sock_path[108];
 	uint8_t  pushed_bssids[ZMESH_MAX_NR_ENTRIES][6];
 	uint8_t  pushed_count;
+	bool     nr_boot_pruned;
 	uint32_t last_nr_hash;
 };
 
@@ -68,9 +79,10 @@ struct zmeshd_local_hapd {
 	struct zmeshd_hapd_vap  vaps[ZMESHD_LOCAL_MAX_VAPS];
 	struct zmesh_radio_ir   radios[ZMESHD_LOCAL_MAX_VAPS];
 	uint8_t                 radio_count;
-	struct zmesh_client_ir  clients[ZMESHD_LOCAL_MAX_STAS];
-	uint8_t                 client_count;
-	uint64_t                last_scan_ms;
+	struct zmesh_client_ir        clients[ZMESHD_LOCAL_MAX_STAS];
+	uint8_t                       client_count;
+	struct zmeshd_local_assoc_rec recent_assocs[ZMESHD_LOCAL_RECENT_ASSOCS];
+	uint64_t                      last_scan_ms;
 	uint64_t                last_poll_ms;
 
 	/* Off-stack scratch buffers keep all AArch64 frames < 900 B */
@@ -134,10 +146,31 @@ zmesh_err_t zmeshd_local_hapd_req_beacon(struct zmeshd_local_hapd *lh,
 					 const char *ssid, uint8_t *token_out);
 
 /* Evict a ghost/roamed STA from local hostapd VAP(s) and local client cache */
+void zmeshd_local_hapd_note_assoc(struct zmeshd_local_hapd *lh,
+				  const uint8_t sta_mac[6],
+				  const uint8_t bssid[6],
+				  const char *ifname,
+				  uint64_t now_ms);
+bool zmeshd_local_hapd_parse_ext_capab_btm(const char *hex, bool *known_out);
+
+void zmeshd_local_hapd_clear_assoc(struct zmeshd_local_hapd *lh,
+				   const uint8_t sta_mac[6],
+				   const uint8_t opt_bssid[6]);
+bool zmeshd_local_hapd_is_recent_assoc(const struct zmeshd_local_hapd *lh,
+				       const uint8_t sta_mac[6],
+				       const char *opt_ifname,
+				       uint64_t now_ms,
+				       uint64_t window_ms);
+
 zmesh_err_t zmeshd_local_hapd_del_client(struct zmeshd_local_hapd *lh,
 					 const char *opt_ifname,
 					 const uint8_t opt_bssid[6],
 					 const uint8_t sta_mac[6]);
+
+/* Overlay true QSDK RSSI/rates from `wlanconfig <ifname> list sta` output */
+void zmeshd_local_hapd_overlay_wlanconfig(const char *text,
+					  struct zmesh_client_ir *clients,
+					  size_t count);
 
 /* Encode raw SSID bytes as lowercase hex string (immune to spaces, quotes & UTF-8; FG-ZRM-22) */
 void zmesh_ssid_to_hex(const char *ssid, char *hex_out, size_t hex_cap);

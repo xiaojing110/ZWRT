@@ -1047,6 +1047,10 @@ hybrid_runtime_apply() {
 		ip link set dev "${tok}" up 2>/dev/null || true
 	done
 
+	if uci -q show network 2>/dev/null | grep -qE '^network\.zmesh_(bv|pvbv|vapbv)_'; then
+		logger -t zte-iptv -p daemon.warn "A+B hybrid: detected zmesh bridge-vlan sections on br-lan; avoid concurrent zmesh AC port_vlan on br-lan"
+	fi
+
 	bridge vlan add dev br-lan vid 1 pvid untagged self 2>/dev/null || true
 	ip link set dev br-lan type bridge vlan_filtering 1 2>/dev/null || {
 		rm -f /var/run/zte-iptv/hybrid-applying 2>/dev/null || true

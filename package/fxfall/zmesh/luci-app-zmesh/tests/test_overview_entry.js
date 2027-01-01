@@ -735,6 +735,131 @@ async function test(name, fn) {
 		console.log('  #909 heat <g> counts: after expand=' + countAfterExpand + ', sequence(on->off->on)=' + [1, countOff, countOn].join('/'));
 	});
 
+	await test('choosing a plan updates only the current floor across switching and import', () => {
+		const env = createEnv();
+		const fp = env.floorplan;
+		const [a, b, c] = fp.listTemplates();
+		fp.replaceFloors([{ planId: a.id }, { planId: b.id, slab: 'wood', heightM: 4 }], 1);
+		const container = env.doc.createElement('div');
+		env.doc.body.appendChild(container);
+		const d = { enabled: true, role: 'controller', nodes: [], clients: [] };
+		env.view.openFloorplanPicker(container, d);
+		env.uiState.lastModal.querySelector('[data-plan-id="' + c.id + '"]').click();
+		assert.strictEqual(fp.getPlanId(), c.id);
+		assert.deepStrictEqual(fp.listFloors().items.map(f => f.planId), [a.id, c.id]);
+		fp.setActiveFloor(0);
+		assert.strictEqual(fp.getPlanId(), a.id);
+		fp.setActiveFloor(1);
+		assert.strictEqual(fp.getPlanId(), c.id);
+		const restored = createEnv().floorplan;
+		restored.importState(fp.exportState());
+		assert.strictEqual(restored.getPlanId(), c.id);
+		assert.deepStrictEqual(restored.listFloors(), fp.listFloors());
+		assert.strictEqual(restored.getActiveFloor().slab, 'wood');
+		assert.strictEqual(restored.getActiveFloor().heightM, 4);
+	});
+
+	await test('merged template and image panels render the same edited rooms as each single floor', async () => {
+		const env = createEnv();
+		const fp = env.floorplan;
+		const id = fp.listTemplates()[0].id;
+		fp.saveCustomPlan('data:image/png;base64,QUJD', 'Map', 1000, 720);
+		fp.replaceFloors([{ planId: id }, { planId: 'custom', slab: 'wood' }], 0);
+		fp.setLayoutMode('floorplan');
+		fp.setView3D(false);
+		fp.setFloorMerge(false, [0, 1]);
+		const container = env.doc.createElement('div');
+		env.doc.body.appendChild(container);
+		const ap = { node_id: 'ap', __topoNodeKey: 'n:ap', online: true, radios: [{ band: '5G', txpower: 20 }], clients: [], mesh_links: [] };
+		const d = { enabled: true, role: 'controller', nodes: [ap], clients: [] };
+		const saved = [];
+		for (const n of [0, 1]) {
+			fp.setActiveFloor(n);
+			const label = 'Lab' + n;
+			const planId = fp.getPlanId();
+			fp.saveEditableRooms(planId, [{ id: 'lab', name: label, mx: 0, my: 0, mw: 4 + n, mh: 3 }]);
+			saved.push(fp.getActivePlan());
+			env.view.mountContent(container, d);
+			await settle(env.win);
+			assert.strictEqual(container.querySelector('.zmesh-fp-wrap .zmesh-fp-label').textContent, label);
+		}
+		fp.setFloorMerge(true, [0, 1]);
+		env.view.mountContent(container, d);
+		await settle(env.win);
+		const panels = container.querySelectorAll('.zmesh-fp-merge-svg');
+		assert.strictEqual(panels.length, 2);
+		panels.forEach((panel, n) => {
+			assert.strictEqual(panel.querySelector('.zmesh-fp-label').textContent, 'Lab' + n);
+			assert.deepStrictEqual(panel._zmeshMergePlan.rooms, saved[n].rooms);
+		});
+		assert(panels[1].querySelector('.zmesh-fp-customimg'));
+		assert.strictEqual(fp.getActiveFloorIndex(), 1);
+		assert.strictEqual(fp.getPlanId(), 'custom');
+	});
+
+	await test('a remote AP contributes slab-attenuated coverage only, even with an automatic local card', async () => {
+		const env = createEnv();
+		const fp = env.floorplan;
+		const [a, b] = fp.listTemplates();
+		fp.replaceFloors([{ planId: a.id }, { planId: b.id, slab: 'wood' }], 0);
+		fp.setLayoutMode('floorplan');
+		fp.setFloorMerge(false, [0, 1]);
+		fp.setCoverageEnabled(true);
+		const remote = { node_id: 'upstairs', __topoNodeKey: 'n:upstairs', online: true,
+			radios: [{ band: '2.4G', txpower: 18 }, { band: '5G', txpower: 20 }], clients: [], mesh_links: [] };
+		fp.saveDevicePositions({ 'n:upstairs': { x: 0.2, y: 0.55 } }, b.id);
+		const container = env.doc.createElement('div');
+		env.doc.body.appendChild(container);
+		let actual;
+		const refresh = env.api.refreshCoverage;
+		env.api.refreshCoverage = function(svg, plan, nodes, points) {
+			actual = env.signal_ie.collectTelemetry(nodes, points, plan);
+			return refresh(svg, plan, nodes, points);
+		};
+		env.view.mountContent(container, { enabled: true, role: 'controller', nodes: [remote], clients: [] });
+		await settle(env.win);
+		const svg = container.querySelector('.zmesh-fp-wrap .zmesh-topo-svg');
+		assert(svg._zmeshCoveragePlacements()['n:upstairs'], 'the card still renders here');
+		assert.strictEqual(actual.sources.length, 1);
+		const plan = fp.getActivePlan();
+		const panel = env.view._zmeshTest.buildFloorMergePanelData(0, plan, [remote], fp.listFloors());
+		const merged = env.signal_ie.collectTelemetry(panel.covNodes, panel.placements, plan);
+		assert.strictEqual(merged.sources.length, 1);
+		const src = actual.sources[0];
+		assert.strictEqual(src.source, 'cross_floor_slab');
+		assert.strictEqual(src.slabLossDb, 7);
+		for (const key of ['x', 'y', 'power', 'dzM', 'slabLossDb'])
+			assert.strictEqual(src[key], merged.sources[0][key], key);
+	});
+
+	await test('remote placement aliases suppress only an automatic duplicate, preserving local APs and bands', () => {
+		const env = createEnv();
+		const fp = env.floorplan;
+		const [a, b] = fp.listTemplates();
+		fp.replaceFloors([{ planId: a.id }, { planId: b.id }], 0);
+		const plan = fp.getActivePlan();
+		const nodes = ['up', 'here', 'new'].map(id => ({
+			node_id: id, __topoNodeKey: 'n:' + id, online: true,
+			radios: [{ band: '2.4G', txpower: 17 }, { band: '5G', txpower: 20 }]
+		}));
+		const points = { 'n:up': { x: 150, y: 330 }, 'n:here': { x: 200, y: 400 }, 'n:new': { x: 330, y: 330 } };
+		const local = { 'n:up': { x: 0.2, y: 0.3, auto: true }, 'n:here': { x: 0.4, y: 0.5 } };
+		fp.saveDevicePositions(local, a.id);
+		fp.saveDevicePositions({ up: { x: 0.5, y: 0.6 }, 'n:new': { x: 0.8, y: 0.4, auto: true } }, b.id);
+		const get = () => env.view._zmeshTest.buildFloorCoverageInputs(plan, nodes, points);
+		const input = get();
+		assert.strictEqual(input.crossCount, 1);
+		assert.strictEqual(input.placements['n:up'], undefined);
+		assert(points['n:up'], 'display positions are untouched');
+		const tel = env.signal_ie.collectTelemetry(input.nodes, input.placements, plan);
+		assert.strictEqual(tel.sources.length, 3);
+		for (const key of ['n:here', 'n:new'])
+			assert.strictEqual(tel.sources.find(src => src.key === key).bands, '2.4G,5G');
+		local['n:up'].auto = false;
+		fp.saveDevicePositions(local, a.id);
+		assert.deepStrictEqual(get().placements['n:up'], points['n:up'], 'keep an explicit point on this floor');
+	});
+
 	/* ---- 2. Merge coverage OFF -> loadCoverage 0, markers present; ON + reject -> markers survive ---- */
 	await test('merge coverage OFF skips loadCoverage and draws markers; loadCoverage reject keeps markers without unhandled rejection', async () => {
 		const env = createEnv();

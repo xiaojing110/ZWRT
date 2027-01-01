@@ -257,6 +257,17 @@ function read_passphrase(g) {
 	return '';
 }
 
+/* Match zmeshd and sync-local-wifi when upgrading a configuration
+ * containing both names. An empty legacy option does not mask key_*. */
+function read_band_passphrase(g, band, fallback) {
+	return '' + (g['passphrase_' + band] || g['key_' + band] || fallback);
+}
+
+/* The form submits the suggested name as an explicit SSID on the next save. */
+function derived_5g_ssid(ssid, sfx) {
+	return (length(sfx) < 32 ? clean_text(ssid, 32 - length(sfx)) : '') + sfx;
+}
+
 /* The quick form may show a local AP before zmeshd has a profile to send.
  * As in sync-local-wifi, even a disabled AC profile owns its named SSID. */
 function quick_wifi_source(uci, ssid, key, prefilled) {
@@ -1418,15 +1429,53 @@ function local_wifi_managed(g) {
 /* Radios in uci order, with the band rule of sync-local-wifi.uc: the second 5G radio is 5gh */
 function local_wifi_devices(uci) {
 	const out = [];
-	let seen_5g = false;
 	uci.foreach('wireless', 'wifi-device', (s) => {
-		let band = lc('' + (s.band || ''));
-		if (band != '2g' && band != '5g' && band != '6g')
-			band = (lc('' + (s.hwmode || '')) == '11a' || +(s.channel || 0) >= 36) ? '5g' : '2g';
-		push(out, { name: s['.name'], band: band, subband: (band == '5g' && seen_5g) ? '5gh' : band, sec: s });
-		if (band == '5g')
-			seen_5g = true;
+		const raw_band = lc('' + (s.band || ''));
+		const explicit = (raw_band in [ '2g', '5g', '5gh', '6g' ]);
+		const ch = +(s.channel || 0);
+		let band = raw_band;
+		if (!explicit) {
+			const hw = lc('' + (s.hwmode || ''));
+			band = ((index(hw, 'a') >= 0 && index(hw, 'g') < 0) || ch >= 36) ? '5g' : '2g';
+		}
+		push(out, { name: s['.name'], band: (band == '5gh') ? '5g' : band,
+			subband: band, oband: band, explicit: explicit, ch: ch, sec: s });
 	});
+	/* Same rule as sync-local-wifi: explicit band uses order; inferred 5G stays 5g
+	 * when unique, else uses channel (>=100 = 5gh). d.band stays the base band (5g). */
+	const count_5g = length(filter(out, (d) => d.oband == '5g' || d.oband == '5gh'));
+	let seen_5g = false;
+	for (let d in out) {
+		let sb = d.oband;
+		if (sb == '5g' || sb == '5gh') {
+			if (d.explicit) {
+				if (sb == '5gh')
+					seen_5g = true;
+				else if (seen_5g)
+					sb = '5gh';
+				else
+					seen_5g = true;
+			} else if (count_5g <= 1) {
+				sb = '5g';
+				seen_5g = true;
+			} else if (sb == '5gh') {
+				seen_5g = true;
+			} else if (d.ch >= 100) {
+				sb = '5gh';
+				seen_5g = true;
+			} else if (d.ch > 0 && d.ch < 100) {
+				sb = '5g';
+				seen_5g = true;
+			} else if (seen_5g) {
+				sb = '5gh';
+			} else {
+				sb = '5g';
+				seen_5g = true;
+			}
+		}
+		d.subband = sb;
+		d.band = (sb == '5gh') ? '5g' : sb;
+	}
 	/* Several radios of one phy on one band: the band does not say whose a channel is */
 	for (let d in out)
 		d.shared = length(filter(out, (o) => o != d && o.band == d.band &&
@@ -1626,30 +1675,32 @@ function read_wifi_noise_dbm(ifname) {
 	}
 	const raw = p.read('all') || '';
 	p.close();
-	let cur_used = false, cur_noise = null, used_noise = null, first_noise = null;
+	let cur_used = false, cur_noise = null, used_noise = null;
+	let surveys = 0, active = 0;
 	for (let line in split(raw, '\n')) {
 		if (index(line, 'Survey data from') >= 0) {
-			if (cur_used && cur_noise != null && used_noise == null)
+			surveys++;
+			if (cur_used)
 				used_noise = cur_noise;
 			cur_used = false;
 			cur_noise = null;
 			continue;
 		}
-		if (index(line, '[in use]') >= 0 || trim(line) == 'in use')
+		if (!cur_used && (index(line, '[in use]') >= 0 || trim(line) == 'in use')) {
 			cur_used = true;
+			active++;
+		}
 		const nm = match(line, /^\s*noise:\s*(-[0-9]+)/);
 		if (nm) {
 			const v = +nm[1];
-			if (v >= -110 && v <= -40) {
-				if (first_noise == null)
-					first_noise = v;
+			if (v >= -110 && v <= -40)
 				cur_noise = v;
-			}
 		}
 	}
-	if (cur_used && cur_noise != null && used_noise == null)
+	if (cur_used)
 		used_noise = cur_noise;
-	const val = used_noise != null ? used_noise : first_noise;
+	/* A noise figure from another frequency cannot describe this link. */
+	const val = active == 1 ? used_noise : (!active && surveys <= 1 ? cur_noise : null);
 	if (length(noise_cache) >= 32 && !exists(noise_cache, ifname))
 		noise_cache = {};
 	noise_cache[ifname] = { at: now_s, value: val };
@@ -1666,8 +1717,27 @@ function calc_snr_db(rssi, noise) {
 	return (v >= 0 && v <= 90) ? v : null;
 }
 
+function match_local_radio_row(radios, if_rows, ifname, parent_dev, band_key, ch) {
+	if (length(parent_dev)) {
+		const by_par = filter(radios, (r) => r.section == parent_dev)[0];
+		if (by_par)
+			return by_par;
+	}
+	const mapped = length(ifname) ? (if_rows[ifname] || if_rows[replace(ifname, /[-.]link[0-9]+$/, '')]) : null;
+	if (length(mapped) == 1)
+		return mapped[0];
+	const has_5gh = length(filter(radios, (r) => r.subband == '5gh')) > 0;
+	const want_sub = (band_key == '5g' && ch > 0 && has_5gh) ? ((ch >= 100) ? '5gh' : '5g') : band_key;
+	const pool = mapped || radios;
+	return filter(pool, (r) => r.subband == want_sub && !r.disabled && !r.live)[0] ||
+	       filter(pool, (r) => r.subband == want_sub && !r.live)[0] ||
+	       filter(pool, (r) => r.band == band_key && !r.disabled && !r.live)[0] ||
+	       filter(pool, (r) => r.band == band_key && !r.live)[0] ||
+	       filter(pool, (r) => r.band == band_key)[0] || null;
+}
+
 /* One row per wifi-device, also for radios that are off or still starting */
-function read_local_wireless(net_maps, g, client_meta, acl_mode, acl_set, ov) {
+function read_local_wireless(net_maps, g, client_meta, acl_mode, acl_set, ov, live_status) {
 	const radios = [];
 	const wifi_clients = [];
 	const uci = cursor();
@@ -1736,20 +1806,18 @@ function read_local_wireless(net_maps, g, client_meta, acl_mode, acl_set, ov) {
 	}
 
 	const seen_ruid = {};
-	for (let obj in list_hostapd_objects()) {
+	const hapd_objs = list_hostapd_objects();
+	for (let obj in hapd_objs) {
 		const ifname = substr(obj, 8);
 		const st = call_hostapd(obj, 'get_status');
 		if (type(st) != 'object')
 			continue;
 		const freq = +(st.freq || 0);
 		const band_key = freq ? freq_band(freq) : '';
-		/* An MLO interface belongs to several radios: take the one of this link's band */
-		const mapped = if_rows[ifname] || if_rows[replace(ifname, /[-.]link[0-9]+$/, '')];
-		let row = (length(mapped) == 1) ? mapped[0] : null;
-		if (!row) {
-			const same = filter(mapped || radios, (r) => r.band == band_key);
-			row = filter(same, (r) => !r.live)[0] || same[0];
-		}
+		const ch_cur = +(st.channel || 0) || (freq ? freq_chan(freq) : 0);
+		const parent_dev = trim_file(`/sys/class/net/${ifname}/parent`);
+		/* An MLO interface belongs to several radios: prefer parent, then subband */
+		let row = match_local_radio_row(radios, if_rows, ifname, parent_dev, band_key, ch_cur);
 		const band = { '2g': '2.4G', '5g': '5G', '6g': '6G' }[row?.band || band_key] || '';
 		const bssid = lc(st.bssid || trim_file(`/sys/class/net/${ifname}/address`));
 		const ssid = st.ssid || '';
@@ -1854,6 +1922,112 @@ function read_local_wireless(net_maps, g, client_meta, acl_mode, acl_set, ov) {
 					online_sec: +(info.connected_time || 0)
 				});
 			}
+		}
+	}
+
+	if (length(hapd_objs) == 0 && type(live_status?.local_hapd) == 'object') {
+		const lh = live_status.local_hapd;
+		const bssid_to_radio = {};
+		for (let lr in (lh.radios || [])) {
+			if (type(lr) != 'object')
+				continue;
+			const ifname = trim('' + (lr.ifname || ''));
+			const parent_dev = trim('' + (lr.parent || '')) ||
+				(length(ifname) ? trim_file(`/sys/class/net/${ifname}/parent`) : '');
+			const ch = +(lr.channel || 0);
+			const band_key = (+lr.band == 2) ? '6g' : ((+lr.band == 1) ? '5g' : '2g');
+			const row = match_local_radio_row(radios, if_rows, ifname, parent_dev, band_key, ch);
+			const bssid = lc(trim('' + (lr.bssid || '')));
+			const ssid = '' + (lr.ssid || '');
+			const bw = +(lr.bw_mhz || 0) || null;
+			if (row && !row.live) {
+				let drv = length(ifname) ? detect_wifi_driver(ifname) : 'nl80211';
+				if (drv == 'nl80211' && length(parent_dev))
+					drv = detect_wifi_driver(parent_dev);
+				if (drv == 'nl80211') {
+					const wt = lc('' + (uci.get('wireless', row.section || parent_dev, 'type') || ''));
+					if (index(wt, 'qcawifi') == 0)
+						drv = 'qcawifi';
+				}
+				if (primary_driver == 'nl80211' && drv != 'nl80211')
+					primary_driver = drv;
+				const phy_mac = length(ifname) ? lc(trim_file(`/sys/class/net/${ifname}/phy80211/macaddress`)) : '';
+				row.live = row.up = true;
+				row.disabled = false;
+				row.starting = false;
+				row.ruid = (length(phy_mac) && !seen_ruid[phy_mac]) ? phy_mac : (bssid || row.section);
+				seen_ruid[row.ruid] = true;
+				row.bssid = bssid;
+				row.ifname = ifname;
+				row.ssid = ssid;
+				row.driver = drv;
+				row.channel = ch || null;
+				row.bw_mhz = bw;
+				row.htmode = (type(lr.htmode) == 'string' && length(lr.htmode)) ? lr.htmode : null;
+				row.txpower = (+(lr.txpower || 0) > 0) ? +lr.txpower : (row.cfg_txpower > 0 ? row.cfg_txpower : null);
+				row.chan_util_pct = (lr.chan_util_pct != null && +lr.chan_util_pct >= 0) ? +lr.chan_util_pct : null;
+				row.sta_count = +(lr.sta_count || 0);
+				row.noise_floor_dbm = null;
+				const noise_floor = length(ifname) ? read_wifi_noise_dbm(ifname) : null;
+				if (noise_floor != null)
+					row.noise_floor_dbm = noise_floor;
+			}
+			if (row && valid_mac(bssid))
+				bssid_to_radio[bssid] = row;
+		}
+		for (let lc_cli in (lh.clients || [])) {
+			if (type(lc_cli) != 'object')
+				continue;
+			const lmac = lc(trim('' + (lc_cli.mac || '')));
+			if (!valid_mac(lmac))
+				continue;
+			const cm = client_meta[lmac] || {};
+			const bssid = lc(trim('' + (lc_cli.bssid || '')));
+			const rad = bssid_to_radio[bssid];
+			const ssid = '' + (lc_cli.ssid || rad?.ssid || '');
+			const ifname = '' + (lc_cli.ifname || rad?.ifname || '');
+			const band = '' + (lc_cli.band || ({ '2g': '2.4G', '5g': '5G', '6g': '6G' }[rad?.band] || ''));
+			const phy_mode = type(lc_cli.phy_mode) == 'string' ? trim(lc_cli.phy_mode) : '';
+			const sig_v = (lc_cli.signal != null && +lc_cli.signal < 0) ? +lc_cli.signal : null;
+			const cli_noise = (lc_cli.noise_dbm != null && +lc_cli.noise_dbm >= -110 && +lc_cli.noise_dbm <= -40) ?
+				+lc_cli.noise_dbm : (rad?.noise_floor_dbm != null ? +rad.noise_floor_dbm : null);
+			const cli_snr = (lc_cli.assoc_snr != null && +lc_cli.assoc_snr >= 0 && +lc_cli.assoc_snr <= 90) ?
+				int(+lc_cli.assoc_snr + 0.5) : calc_snr_db(sig_v, cli_noise);
+			let vap_role = 'main';
+			if (g.guest_enabled == '1' && length(ssid) > 0 && ssid == guest_ssid)
+				vap_role = 'guest';
+			else if (g.iot_enabled == '1' && length(ssid) > 0 && ssid == iot_ssid)
+				vap_role = 'iot';
+			const cli = {
+				mac: lmac,
+				ip: net_maps.ip_by_mac[lmac] || '',
+				hostname: net_maps.host_by_mac[lmac] || '',
+				alias: cm.alias || '',
+				pinned_node: cm.pinned_node || '',
+				pinned_band: cm.pinned_band || '',
+				blocked: client_is_blocked(lmac, acl_mode, acl_set),
+				conn_type: 'wifi',
+				band: band,
+				vap_role: vap_role,
+				ifname: ifname,
+				bssid: bssid,
+				ssid: ssid,
+				phy_mode: phy_mode,
+				wifi_gen: (lc_cli.wifi_gen in [ 4, 5, 6, 7 ]) ? lc_cli.wifi_gen : infer_wifi_gen(phy_mode),
+				signal: sig_v,
+				noise_dbm: cli_noise,
+				assoc_snr: cli_snr,
+				tx_mbps: (+(lc_cli.tx_mbps || 0) > 0) ? +lc_cli.tx_mbps : null,
+				rx_mbps: (+(lc_cli.rx_mbps || 0) > 0) ? +lc_cli.rx_mbps : null,
+				online_sec: +(lc_cli.online_sec || 0)
+			};
+			if (type(lc_cli.kv_11k) == 'bool')
+				cli.kv_11k = lc_cli.kv_11k;
+			if (type(lc_cli.kv_11v) == 'bool')
+				cli.kv_11v = lc_cli.kv_11v;
+			if (type(lc_cli.kv_11r) == 'bool')
+				cli.kv_11r = lc_cli.kv_11r;
+			push(wifi_clients, cli);
 		}
 	}
 
@@ -1975,10 +2149,12 @@ function normalize_backhaul(bh) {
 	const b = lc(trim('' + (bh ?? '')));
 	if (b == 'wired' || b == 'ethernet' || b == 'lan' || b == 'eth')
 		return 'wired';
-	if (b == 'mwds' || b == 'wds' || b == 'local')
+	if (b == 'mwds' || b == 'wds' || b == 'l2tun' || b == 'local')
 		return b;
 	if (b == 'wifi_4addr')
 		return 'wds';
+	if (b == 'wifi_ie')
+		return 'mwds';
 	if (b == 'wireless' || b == 'wifi' || b == '80211s')
 		return '80211s';
 	return 'wired';
@@ -2166,6 +2342,22 @@ function read_mesh_backhaul_stats(ifname, peer_owner) {
 	return out;
 }
 
+/* zx201 emits four uppercase vendor letters and eight hex digits, or
+ * the full eight-byte GPON serial. Never compare just the low bytes. */
+function fttr_sn_key(value) {
+	const s = lc(trim('' + (value || '')));
+	if (!match(s, /^[0-9a-f]{16}$/))
+		return s;
+	let vendor = '';
+	for (let i = 0; i < 8; i += 2) {
+		const b = hex(substr(s, i, 2));
+		if (b < 65 || b > 90)
+			return s;
+		vendor += chr(b);
+	}
+	return lc(vendor) + substr(s, 8);
+}
+
 function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list, agent_info) {
 	const bridge = g.bridge || 'br-lan';
 	const net_maps = read_dhcp_arp_maps();
@@ -2177,7 +2369,7 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 	const overrides = read_node_overrides(uci);
 	const ctrl_mac = get_local_controller_id(g, live_status);
 	const ctrl_ov = lookup_override(overrides, ctrl_mac);
-	const wifi_info = read_local_wireless(net_maps, g, client_meta, acl_mode, acl_set, ctrl_ov);
+	const wifi_info = read_local_wireless(net_maps, g, client_meta, acl_mode, acl_set, ctrl_ov, live_status);
 
 	uci.load('system');
 	let sys_host = 'OpenWrt';
@@ -2363,6 +2555,8 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 				client.kv_11k = rc.kv_11k;
 			if (wireless && type(rc.kv_11v) == 'bool')
 				client.kv_11v = rc.kv_11v;
+			if (wireless && type(rc.kv_11r) == 'bool')
+				client.kv_11r = rc.kv_11r;
 			push(r_clients, client);
 		}
 
@@ -2579,26 +2773,64 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 		if (type(fst) == 'object' && type(fst.onus) == 'array') {
 			fttr_summary.olt_active = !!fst.running || length(fst.onus) > 0;
 			fttr_summary.onu_count = length(fst.onus);
+			const is_wireless = (mn) => mn.backhaul_type in [ '80211s', 'wds', 'mwds', 'l2tun' ];
+			const can_infer = (po) => po.is_on && !po.o.blocked && !po.conflict &&
+				po.o.service_open !== false && po.o.service_open !== 0;
+			/* Reserve complete serials before matching weaker management MAC hints. */
+			const sn_count = {}, mac_count = {}, reserved = {};
+			for (let o in fst.onus) {
+				if (type(o) != 'object' || !o.sn)
+					continue;
+				const key = fttr_sn_key(o.sn);
+				sn_count[key] = (sn_count[key] || 0) + 1;
+				const mac = normalize_unicast_mac(o.mac || o.mgmt_mac);
+				if (mac)
+					mac_count[mac] = (mac_count[mac] || 0) + 1;
+			}
 			const mesh_by_sn = {};
 			const mesh_by_mac = {};
 			const merged_ids = {};
 			for (let mn in nodes) {
 				if (mn.node_id == ctrl_mac)
 					continue;
-				const sn = lc(trim('' + (mn.gpon_sn || mn.serial_number || '')));
-				if (length(sn) >= 8) {
-					mesh_by_sn[sn] = mn;
-					const sn_m = match(sn, /([a-z]{4}[0-9a-f]{8})/);
-					if (sn_m && sn_m[1] && !mesh_by_sn[sn_m[1]])
-						mesh_by_sn[sn_m[1]] = mn;
+				const identities = {};
+				for (let raw in [ mn.gpon_sn, mn.serial_number ]) {
+					const sn = fttr_sn_key(raw);
+					if (length(sn) < 8)
+						continue;
+					if (sn_count[sn]) {
+						identities[sn] = true;
+						continue;
+					}
+					/* A longer hex ESN may contain a GPON-looking suffix. */
+					for (let token in split(sn, /[^a-z0-9]+/)) {
+						const m = match(token, /([a-z]{4}[0-9a-f]{8})$/);
+						if (match(token, /^[0-9a-f]{16}$/))
+							identities[fttr_sn_key(token)] = true;
+						else if (m && (token === m[1] || (sn_count[m[1]] && !match(token, /[0-9a-f]{13}$/))))
+							identities[m[1]] = true;
+					}
 				}
-				const am_lc = lc(trim('' + (mn.al_mac || mn.node_id || '')));
-				if (length(am_lc) >= 12)
-					mesh_by_mac[am_lc] = mn;
+				const sns = keys(identities);
+				if (length(sns))
+					reserved[mn.node_id] = true;
+				if (length(sns) == 1)
+					mesh_by_sn[sns[0]] = exists(mesh_by_sn, sns[0]) ? null : mn;
+				const mac = normalize_unicast_mac(mn.al_mac || mn.node_id);
+				if (mac) {
+					if (exists(mesh_by_mac, mac))
+						reserved[mac] = true;
+					mesh_by_mac[mac] = exists(mesh_by_mac, mac) ? null : mn;
+				}
 			}
 			let pending_onus = [];
 			const apply_fttr_match = function(matched, o, sn_clean, is_on, onu_rx, onu_tx, olt_rx, health, raw_unis, build_fttr_ports) {
 				merged_ids[matched.node_id] = true;
+				/* Remember the identity without copying isolation or optical status onto a live alternate link. */
+				if (!is_on && matched.online &&
+				    (is_wireless(matched) ||
+				     (matched.backhaul_type == 'wired' && lc('' + (matched.backhaul_port || '')) != 'fttr0')))
+					return;
 				matched.fttr_merged = true;
 				matched.fttr_sn = sn_clean;
 				matched.fttr_onu_id = o.onu_id;
@@ -2622,12 +2854,6 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 				matched.distance_m = o.distance_m;
 				matched.optical_health = health;
 				matched.fttr_unis = raw_unis;
-				/* The fibre is cut and the node is online via another backhaul (WDS/802.11s/wired LAN) */
-				if (!is_on && matched.online &&
-				    (matched.backhaul_type == '80211s' || matched.backhaul_type == 'wds' ||
-				     matched.backhaul_type == 'mwds' ||
-				     (matched.backhaul_type == 'wired' && lc('' + (matched.backhaul_port || '')) != 'fttr0')))
-					return;
 				matched.backhaul_type = 'fttr';
 				matched.backhaul_port = 'FTTR0';
 				matched.rx_ifname = 'fttr0';
@@ -2646,7 +2872,7 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 					continue;
 				const sn_clean = trim('' + o.sn);
 				const sn_lc = lc(sn_clean);
-				const is_on = (o.state == 'ONLINE' || !!o.online);
+				const is_on = !!(o.online ?? (o.state == 'ONLINE'));
 				if (is_on)
 					fttr_summary.online_count++;
 				const onu_rx = (o.onu_rx_dbm != null && +o.onu_rx_dbm > -60 && +o.onu_rx_dbm < 15) ? +o.onu_rx_dbm : null;
@@ -2714,13 +2940,17 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 					return out_ports;
 				};
 
-				const omac_lc = lc(trim('' + (o.mac || o.mgmt_mac || '')));
-				const matched = mesh_by_sn[sn_lc] || (length(omac_lc) >= 12 ? mesh_by_mac[omac_lc] : null) || null;
+				const mac = normalize_unicast_mac(o.mac || o.mgmt_mac);
+				const key = fttr_sn_key(sn_lc);
+				const by_mac = mac && !reserved[mac] && mac_count[mac] == 1 ? mesh_by_mac[mac] : null;
+				const ambiguous = sn_count[key] != 1 || (exists(mesh_by_sn, key) && !mesh_by_sn[key]);
+				const matched = ambiguous ? null : (mesh_by_sn[key] || by_mac);
 				if (matched && !merged_ids[matched.node_id]) {
 					apply_fttr_match(matched, o, sn_clean, is_on, onu_rx, onu_tx, olt_rx, health, raw_unis, build_fttr_ports);
-				} else if (!matched) {
+				} else {
+					const conflict = ambiguous || (mac && (reserved[mac] || mac_count[mac] != 1));
 					push(pending_onus, {
-						o, sn_clean, sn_lc, is_on, onu_rx, onu_tx, olt_rx, health, raw_unis, build_fttr_ports
+						o, sn_clean, sn_lc, is_on, onu_rx, onu_tx, olt_rx, health, raw_unis, build_fttr_ports, conflict
 					});
 				}
 			}
@@ -2728,6 +2958,8 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 			 * online ONU (matching data_gem when known) <-> Mesh AL MAC pair so
 			 * client MACs and cross-ONU conflicts never cause a false merge.
 			 */
+			const observed = {};
+			let complete = true;
 			if (length(pending_onus) > 0) {
 				const fdb_raw = readfile(FTTR_FDB_PATH);
 				if (type(fdb_raw) == 'string' && length(fdb_raw) > 0) {
@@ -2746,9 +2978,35 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 					}
 					const onu_cands = {};
 					const node_cands = {};
+					/* Headerless dumps remain valid. When the driver supplies an
+					 * active count, a short read could hide a second candidate. */
+					let expected = null, rows = 0;
+					const slots = {};
 					for (let line in split(fdb_raw, '\n')) {
+						if (!length(trim(line)))
+							continue;
+						const fields = {};
+						const slot = match(trim(line), /^slot\[ *([0-9]+)\]/);
+						if (slot) {
+							if (slots[+slot[1]])
+								complete = false;
+							slots[+slot[1]] = true;
+						}
 						let fmac = '', fgem = -1, foid = '', fage = -1;
 						for (let tok in split(trim(line), /[ \t]+/)) {
+							const field = split(tok, '=')[0];
+							if (field in [ 'active', 'mac', 'gem', 'onu', 'age_ms' ]) {
+								if (fields[field])
+									complete = false;
+								fields[field] = true;
+							}
+							if (field == 'active') {
+								const count = match(tok, /^active=([0-9]+)$/);
+								if (!count || expected !== null)
+									complete = false;
+								else
+									expected = +count[1];
+							}
 							if (substr(tok, 0, 4) == 'mac=') {
 								const mv = match(substr(tok, 4), /^([0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5})$/);
 								if (mv)
@@ -2767,8 +3025,19 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 									fage = +av[1];
 							}
 						}
-						if (!length(fmac) || fgem < 0 || !length(foid) || fage < 0)
+						if (fields.active) {
+							if (rows || slot || length(keys(fields)) != 1)
+								complete = false;
 							continue;
+						}
+						rows++;
+						if (!normalize_unicast_mac(fmac) || fgem <= 0 || fgem > 0xffff ||
+						    !length(foid) || +foid > 255 || fage < 0) {
+							complete = false;
+							break;
+						}
+						if (mesh_by_mac[fmac])
+							observed[fmac] = true;
 						if (fage > FTTR_FDB_MAX_AGE_MS)
 							continue;
 						const mn = mesh_by_mac[fmac];
@@ -2777,17 +3046,22 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 						/* Only direct hop-1 non-wireless candidates on fttr0 (or unresolved port) */
 						if (+(mn.hops || 1) > 1)
 							continue;
-						if (mn.backhaul_type == '80211s' || mn.backhaul_type == 'wds' || mn.backhaul_type == 'mwds')
+						if (is_wireless(mn))
 							continue;
 						const mn_if = lc(trim('' + (mn.rx_ifname || mn.backhaul_port || '')));
 						if (length(mn_if) > 0 && mn_if != 'fttr0')
 							continue;
 						const po = pending_by_oid[foid];
-						if (!po)
+						if (po)
+							po.observed = true;
+						/* nnp_fttr_gem_to_onu_id() maps 0x100..0x11f. */
+						if (!po || !can_infer(po) || +foid >= 32 || fgem != 0x100 + (+foid) ||
+						    (po.o.data_gem != null && +po.o.data_gem != fgem)) {
+							reserved[mn.node_id] = true;
+							if (po)
+								po.conflict = true;
 							continue;
-						const dgem = +(po.o.data_gem || 0);
-						if (dgem > 0 && fgem != dgem)
-							continue;
+						}
 						if (!onu_cands[foid])
 							onu_cands[foid] = {};
 						onu_cands[foid][mn.node_id] = mn;
@@ -2795,16 +3069,18 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 							node_cands[mn.node_id] = {};
 						node_cands[mn.node_id][foid] = true;
 					}
+					if (expected !== null && expected != rows)
+						complete = false;
 					const still_pending = [];
 					for (let po in pending_onus) {
 						const foid = (po.is_on && po.o.onu_id != null) ? ('' + (+po.o.onu_id)) : '';
 						const oc = length(foid) > 0 ? onu_cands[foid] : null;
 						const okeys = oc ? keys(oc) : [];
-						if (length(okeys) == 1) {
+						if (complete && can_infer(po) && length(okeys) == 1) {
 							const nid = okeys[0];
 							const nc = node_cands[nid];
 							const mn = oc[nid];
-							if (nc && length(keys(nc)) == 1 && mn && !merged_ids[mn.node_id]) {
+							if (nc && length(keys(nc)) == 1 && mn && !reserved[nid] && !merged_ids[nid]) {
 								apply_fttr_match(mn, po.o, po.sn_clean, po.is_on, po.onu_rx, po.onu_tx, po.olt_rx, po.health, po.raw_unis, po.build_fttr_ports);
 								continue;
 							}
@@ -2820,14 +3096,17 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 					continue;
 				if (+(mn.hops || 1) > 1)
 					continue;
-				if (mn.backhaul_type == '80211s' || mn.backhaul_type == 'wds' || mn.backhaul_type == 'mwds')
+				if (is_wireless(mn))
 					continue;
 				if (lc(mn.rx_ifname || '') == 'fttr0' || uc(mn.backhaul_port || '') == 'FTTR0')
 					push(unmatched_fttr_nodes, mn);
 			}
-			/* Without a serial number or MAC: only when there is no other choice */
-			const only_pair = length(unmatched_fttr_nodes) == 1 &&
-				length(filter(pending_onus, (x) => x.is_on)) == 1;
+			/* Keep the remaining-pair fallback for a missing AL. Do not
+			 * reinstate a stale, contradictory or ambiguous observation. */
+			const online = filter(pending_onus, (po) => po.is_on);
+			const sole = length(unmatched_fttr_nodes) == 1 ? unmatched_fttr_nodes[0] : null;
+			const only_pair = complete && sole && !observed[sole.node_id] && !reserved[sole.node_id] &&
+				length(online) == 1 && !online[0].observed && can_infer(online[0]);
 			if (!only_pair && length(pending_onus) > 0)
 				for (let mn in unmatched_fttr_nodes)
 					mn.fttr_unmatched = true;
@@ -3425,6 +3704,146 @@ function read_roam_engine(g) {
 	};
 }
 
+/* Older Quick Setup pages post the whole table even on a main-network edit.
+ * A named section can own VLAN settings and be referenced by an AP group. */
+function quick_bss_flag(v, fallback) {
+	/* Match as_bool() in zmesh-compile-cfg for VLAN-backed profiles. */
+	const value = lc(trim('' + (v ?? '')));
+	if (value in [ '0', 'false', 'off', 'no', 'disabled' ])
+		return false;
+	if (value in [ '1', 'true', 'on', 'yes', 'enabled' ])
+		return true;
+	return fallback;
+}
+
+function quick_bss_enabled(s, legacy) {
+	return !legacy && int(s.vlan_id || 0) ? quick_bss_flag(s.enabled, true) : s.enabled != '0';
+}
+
+function quick_bss_encryption(v, tagged, legacy) {
+	if (!legacy && tagged) {
+		const enc = lc(trim('' + (v || 'psk2')));
+		if (enc in [ 'sae', 'wpa3' ])
+			return 'sae';
+		if (enc in [ 'sae-mixed', 'psk2+sae' ])
+			return 'sae-mixed';
+		if (enc in [ 'none', 'open' ])
+			return 'none';
+		if (enc == 'owe')
+			return 'owe';
+		if (enc == 'psk2' || index(enc, 'psk2+') === 0 || index(enc, 'psk-mixed') === 0)
+			return 'psk2';
+		return 'sae-mixed';
+	}
+	if (!legacy && !tagged && v in [ 'psk-mixed', 'psk2+ccmp' ])
+		return v;
+	return (v in [ 'sae-mixed', 'sae', 'psk2', 'none' ]) ? v : 'psk2';
+}
+
+function quick_bss_rows(u, legacy) {
+	const rows = [];
+	u.foreach('zmesh', 'bss', (s) => {
+		const vid = int(s.vlan_id || 0);
+		const ac = !legacy && vid != 0;
+		push(rows, {
+			section: s['.name'],
+			vlan_id: vid,
+			enabled: quick_bss_enabled(s, legacy),
+			band: (s.band in [ '2g', '5g', 'both' ]) ? s.band : 'both',
+			ssid: s.ssid || '',
+			/* Tagged rows go through zmesh-compile-cfg. Older pages
+			 * always submitted key first, including hidden rows. */
+			key: ac ? (s.passphrase ?? s.key ?? '') : (s.key || s.passphrase || ''),
+			encryption: quick_bss_encryption(s.encryption, vid, legacy),
+			hidden: ac ? quick_bss_flag(s.hidden, false) : s.hidden == '1',
+			isolate: ac ? quick_bss_flag(s.isolate, false) : s.isolate == '1'
+		});
+	});
+	return rows;
+}
+
+function same_quick_bss(row, old) {
+	if (type(row) != 'object' || !old || (row.section && row.section !== old.section) ||
+	    (row.vlan_id != null && row.vlan_id !== old.vlan_id))
+		return false;
+	for (let k in [ 'ssid', 'band', 'enabled', 'key', 'encryption', 'hidden', 'isolate' ])
+		if (row[k] !== old[k])
+			return false;
+	return true;
+}
+
+function plan_quick_bss(u, rows, removed) {
+	if (type(rows) != 'array')
+		return {};
+	const explicit = type(removed) == 'array';
+	const old = quick_bss_rows(u);
+	if (!explicit)
+		removed = [];
+	/* Accept unchanged seven-field rows from previous versions of the page. */
+	if (length(rows) == length(old) && !length(removed)) {
+		const matches = (view) => !length(filter(rows, (r, i) => !same_quick_bss(r, view[i])));
+		/* A cached page can have loaded its values before or after upgrade. */
+		if (matches(old) || (!explicit && !length(filter(rows, (r) => r?.section)) &&
+		                     matches(quick_bss_rows(u, true))))
+			return {};
+	}
+	const invalid = { error: '扩展网络已变化或无法对应原配置，请刷新页面后重试' };
+	if (length(rows) > 4)
+		return { error: '扩展多 SSID 槽位最多支持 4 个' };
+	const bound = [];
+	u.foreach('zmesh', 'ap_group', (g) => {
+		const ids = type(g.profiles) == 'array' ? g.profiles : split(g.profiles || '', /[ \t\r\n]+/);
+		for (let id in ids)
+			if (length(trim(id)))
+				push(bound, trim(id));
+	});
+	const keep = [], unchanged = [], existing = {};
+	for (let r in rows) {
+		if (type(r) != 'object')
+			return invalid;
+		const name = r.section;
+		if (!name) {
+			if (r.vlan_id)
+				return invalid;
+			continue;
+		}
+		const saved = filter(old, (o) => o.section === name)[0];
+		if (!saved || name in keep || name in removed || r.vlan_id !== saved.vlan_id)
+			return invalid;
+		push(keep, name);
+		existing[name] = saved;
+		if (same_quick_bss(r, saved))
+			push(unchanged, name);
+	}
+	const drop = [];
+	for (let o in old) {
+		if (o.section in keep)
+			continue;
+		/* Old clients can replace ordinary numbered slots. Never guess a
+		 * VLAN or a custom section's identity from its row number or SSID. */
+		if (o.section in bound)
+			return { error: '该扩展网络仍绑定 AP 组，请先调整分组再删除' };
+		if ((explicit || o.vlan_id || !match(o.section, /^bss_[1-4]$/)) && !(o.section in removed))
+			return invalid;
+		push(drop, o.section);
+	}
+	const names = [];
+	let next = 1;
+	for (let r in rows) {
+		if (r.section) {
+			push(names, r.section);
+			continue;
+		}
+		while (('bss_' + next) in keep || ('bss_' + next) in bound)
+			next++;
+		const name = 'bss_' + (next++);
+		if (u.get('zmesh', name) && !(name in drop))
+			return { error: '多 SSID 槽位已用于其他配置，请在企业 AC 中调整模板' };
+		push(names, name);
+	}
+	return { names, drop, unchanged, existing };
+}
+
 const methods = {
 	/* Network → Wireless only needs a link decision, never the quick form.
 	 * A standalone controller is enabled even on an untouched installation.
@@ -3513,7 +3932,7 @@ const methods = {
 
 			let extra_bss_count = 0;
 			uci.foreach('zmesh', 'bss', (s) => {
-				if (s.enabled != '0' && length(s.ssid || '') > 0)
+				if (quick_bss_enabled(s) && length(s.ssid || '') > 0)
 					extra_bss_count++;
 			});
 
@@ -3561,7 +3980,7 @@ const methods = {
 				controller_ip: topo.controller_ip,
 				local_node_id: topo.local_node_id,
 				ssid: ssid_base,
-				ssid_5g: g.ssid_5g || (ssid_base + sfx),
+				ssid_5g: g.ssid_5g || derived_5g_ssid(ssid_base, sfx),
 				ssid_5gh: g.ssid_5gh || '',
 				smart_connect: g.smart_connect != '0',
 				essid_suffix: sfx,
@@ -3655,6 +4074,12 @@ const methods = {
 				} catch (e) {}
 			}
 			const sfx = g.essid_suffix || '-5G';
+			const enc_5g = g.encryption_5g || enc_base;
+			const enc_5gh = (g.ssid_5gh && g.encryption_5gh) || enc_5g;
+			/* split_band_resolve() inherits the unmasked 5G candidate on an
+			 * encrypted high band, even when 5G itself is open. */
+			const fallback5 = read_band_passphrase(g, '5g', key_val);
+			const key_5g = enc_5g == 'none' ? '' : fallback5;
 
 			const overrides = read_node_overrides(uci);
 			const acl_macs = read_acl_list(g);
@@ -3668,18 +4093,7 @@ const methods = {
 				? uci_mesh.rssi
 				: ((g.mesh_rssi_threshold != null && trim('' + g.mesh_rssi_threshold) != '') ? +g.mesh_rssi_threshold : -78);
 
-			const extra_bss = [];
-			uci.foreach('zmesh', 'bss', (s) => {
-				push(extra_bss, {
-					enabled: s.enabled != '0',
-					band: (s.band in [ '2g', '5g', 'both' ]) ? s.band : 'both',
-					ssid: s.ssid || '',
-					key: s.key || s.passphrase || '',
-					encryption: (s.encryption in [ 'sae-mixed', 'sae', 'psk2', 'none' ]) ? s.encryption : 'psk2',
-					hidden: s.hidden == '1',
-					isolate: s.isolate == '1'
-				});
-			});
+			const extra_bss = quick_bss_rows(uci);
 
 			/* sync-local-wifi leaves MLO APs alone, the MAC list too */
 			let acl_mlo = false;
@@ -3715,12 +4129,12 @@ const methods = {
 				ssid: ssid_base,
 				key: key_val,
 				encryption: enc_base,
-				ssid_5g: g.ssid_5g || (ssid_base + sfx),
-				key_5g: (g.key_5g != null) ? ('' + g.key_5g) : key_val,
-				encryption_5g: g.encryption_5g || enc_base,
+				ssid_5g: g.ssid_5g || derived_5g_ssid(ssid_base, sfx),
+				key_5g,
+				encryption_5g: enc_5g,
 				ssid_5gh: g.ssid_5gh || '',
-				key_5gh: (g.key_5gh != null) ? ('' + g.key_5gh) : ((g.key_5g != null) ? ('' + g.key_5g) : key_val),
-				encryption_5gh: g.encryption_5gh || g.encryption_5g || enc_base,
+				key_5gh: enc_5gh == 'none' ? '' : (g.ssid_5gh ? read_band_passphrase(g, '5gh', fallback5) : key_5g),
+				encryption_5gh: enc_5gh,
 				hidden: g.hidden == '1',
 				band_2g_disabled: g.band_2g_disabled == '1',
 				band_5g_disabled: g.band_5g_disabled == '1',
@@ -3972,13 +4386,23 @@ const methods = {
 
 			let ssid_5g = clean_text(p.ssid_5g, 0);
 			if (!length(ssid_5g))
-				ssid_5g = substr(ssid, 0, 32 - length(sfx)) + sfx;
+				ssid_5g = derived_5g_ssid(ssid, sfx);
 			const enc_5g = (p.encryption_5g in [ 'sae-mixed', 'sae', 'psk2', 'none' ]) ? p.encryption_5g : enc;
-			const key_5g = (p.key_5g != null) ? ('' + p.key_5g) : key;
+			const uci = cursor();
+			uci.load('zmesh');
+			const prev = uci.get_all('zmesh', 'global') || {};
+			const fallback5 = enc_5g != 'none' && p.key_5g != null ?
+				'' + p.key_5g : read_band_passphrase(prev, '5g', key);
+			const key_5g = enc_5g == 'none' ? '' : fallback5;
 
-			const ssid_5gh = clean_text(p.ssid_5gh, 0);
-			const enc_5gh = (p.encryption_5gh in [ 'sae-mixed', 'sae', 'psk2', 'none' ]) ? p.encryption_5gh : enc_5g;
-			const key_5gh = (p.key_5gh != null) ? ('' + p.key_5gh) : key_5g;
+			/* Older forms omit the high band. Its existing settings must
+			 * also feed the AC profiles. An explicit empty name removes it. */
+			const high = p.ssid_5gh == null ? prev : p;
+			const ssid_5gh = clean_text(high.ssid_5gh, 0);
+			const enc_5gh = (high.encryption_5gh in [ 'sae-mixed', 'sae', 'psk2', 'none' ]) ? high.encryption_5gh : enc_5g;
+			const key_5gh = enc_5gh == 'none' ? '' :
+				(p.ssid_5gh != null && p.key_5gh != null ? '' + p.key_5gh :
+				 (prev.ssid_5gh ? read_band_passphrase(prev, '5gh', fallback5) : fallback5));
 
 			if (!sc) {
 				const err5 = validate_ssid_bytes(ssid_5g, 32, '5G Wi-Fi 名称 (SSID)');
@@ -4022,27 +4446,35 @@ const methods = {
 					return { ok: false, error: '2.4G IoT 专网密码需留空（开放网络）或填写 8..63 个字符' };
 			}
 
+			const bss = plan_quick_bss(uci, p.extra_bss, p.removed_bss);
+			if (bss.error)
+				return { ok: false, error: bss.error };
 			const valid_bss = [];
-			if (type(p.extra_bss) == 'array') {
-				if (length(p.extra_bss) > 4)
-					return { ok: false, error: '扩展多 SSID 槽位最多支持 4 个' };
+			if (bss.names) {
 				let idx = 0;
 				for (let eb in p.extra_bss) {
 					idx++;
-					if (type(eb) != 'object')
+					const section = bss.names[idx - 1];
+					if (section in bss.unchanged)
 						continue;
 					const eb_ssid = clean_text(eb.ssid, 0);
 					const eb_err = validate_ssid_bytes(eb_ssid, 32, `扩展槽位 #${idx} SSID`);
 					if (eb_err)
 						return { ok: false, error: eb_err };
-					const eb_enc = (eb.encryption in [ 'sae-mixed', 'sae', 'psk2', 'none' ]) ? eb.encryption : 'psk2';
+					const original = bss.existing[section];
+					const eb_enc = original && eb.encryption === original.encryption ? original.encryption :
+						((eb.encryption in [ 'sae-mixed', 'sae', 'psk2', 'none' ]) ? eb.encryption : 'psk2');
 					const eb_key = '' + (eb.key ?? eb.passphrase ?? '');
-					if (eb_enc != 'none' && (length(eb_key) < 8 || length(eb_key) > 63))
+					const keep_psk = original && original.key === eb_key &&
+						original.encryption === eb_enc && eb_enc in [ 'psk2', 'psk2+ccmp', 'psk-mixed' ] &&
+						match(eb_key, /^[0-9a-fA-F]{64}$/);
+					if (!(eb_enc in [ 'none', 'owe' ]) && !keep_psk && (length(eb_key) < 8 || length(eb_key) > 63))
 						return { ok: false, error: `扩展槽位 #${idx} 密码长度需为 8..63 个字符` };
 					push(valid_bss, {
+						section,
 						enabled: eb.enabled !== false,
 						band: (eb.band in [ '2g', '5g', 'both' ]) ? eb.band : 'both',
-						ssid: eb_ssid,
+						ssid: original && original.ssid === eb.ssid ? original.ssid : eb_ssid,
 						key: eb_key,
 						encryption: eb_enc,
 						hidden: !!eb.hidden,
@@ -4051,8 +4483,6 @@ const methods = {
 				}
 			}
 
-			const uci = cursor();
-			uci.load('zmesh');
 			const was_en = (uci.get('zmesh', 'global', 'enabled') == '1');
 			if (!uci.get('zmesh', 'global'))
 				uci.set('zmesh', 'global', 'zmesh');
@@ -4107,15 +4537,24 @@ const methods = {
 			uci.set('zmesh', 'global', 'encryption', enc);
 			uci.set('zmesh', 'global', 'ssid_5g', ssid_5g);
 			uci.set('zmesh', 'global', 'key_5g', key_5g);
+			uci.delete('zmesh', 'global', 'passphrase_5g');
 			uci.set('zmesh', 'global', 'encryption_5g', enc_5g);
 			if (p.ssid_5gh != null) {
+				uci.delete('zmesh', 'global', 'passphrase_5gh');
 				if (length(ssid_5gh) > 0) {
 					uci.set('zmesh', 'global', 'ssid_5gh', ssid_5gh);
 					uci.set('zmesh', 'global', 'key_5gh', key_5gh);
 					uci.set('zmesh', 'global', 'encryption_5gh', enc_5gh);
 				} else {
 					uci.delete('zmesh', 'global', 'ssid_5gh');
+					uci.delete('zmesh', 'global', 'key_5gh');
+					uci.delete('zmesh', 'global', 'encryption_5gh');
 				}
+			} else if (enc_5g == 'none' && length(ssid_5gh) && length(key_5gh) &&
+			           !prev.passphrase_5gh && !prev.key_5gh && key_5gh != key) {
+				/* Older forms omit the upper band. Preserve its inherited key
+				 * before a subsequent reload resolves the now-empty 5G option. */
+				uci.set('zmesh', 'global', 'key_5gh', key_5gh);
 			}
 			uci.set('zmesh', 'global', 'hidden', p.hidden ? '1' : '0');
 			uci.set('zmesh', 'global', 'smart_connect', sc ? '1' : '0');
@@ -4144,26 +4583,31 @@ const methods = {
 				uci.delete('zmesh', 'global', 'guest_until');
 			uci.set('zmesh', 'global', 'guest_duration_hours', '' + int(g_dur));
 
-			if (type(p.extra_bss) == 'array') {
-				const stale_bss = [];
-				uci.foreach('zmesh', 'bss', (s) => push(stale_bss, s['.name']));
-				for (let s in stale_bss)
-					uci.delete('zmesh', s);
-				let idx = 0;
+			if (bss.names) {
+				for (let sn in bss.drop)
+					uci.delete('zmesh', sn);
 				for (let eb in valid_bss) {
-					idx++;
-					const sn = `bss_${idx}`;
-					uci.set('zmesh', sn, 'bss');
-					uci.set('zmesh', sn, 'enabled', eb.enabled ? '1' : '0');
-					uci.set('zmesh', sn, 'band', eb.band);
-					uci.set('zmesh', sn, 'ssid', eb.ssid);
-					uci.set('zmesh', sn, 'key', eb.key);
-					uci.set('zmesh', sn, 'encryption', eb.encryption);
-					uci.set('zmesh', sn, 'hidden', eb.hidden ? '1' : '0');
-					uci.set('zmesh', sn, 'isolate', eb.isolate ? '1' : '0');
+					const sn = eb.section;
+					if (!uci.get('zmesh', sn))
+						uci.set('zmesh', sn, 'bss');
+					/* Keep the exact UCI spelling and missing defaults on a rename.
+					 * A reused name after removal is a new section. */
+					const original = bss.existing[sn];
+					for (let field in [ 'enabled', 'hidden', 'isolate', 'band', 'ssid', 'encryption' ]) {
+						const value = eb[field];
+						if (!original || original[field] !== value)
+							uci.set('zmesh', sn, field, type(value) == 'bool' ? (value ? '1' : '0') : value);
+					}
+					if (!original || original.key !== eb.key) {
+						if (uci.get('zmesh', sn, 'passphrase') != null)
+							uci.delete('zmesh', sn, 'passphrase');
+						uci.set('zmesh', sn, 'key', eb.key);
+					}
 				}
 			}
 
+			/* Return only names, including normalized SSIDs, in submission order. */
+			const bss_ssids = bss.names ? map(bss.names, (sn) => uci.get('zmesh', sn, 'ssid') || '') : null;
 			const prev_ht_2g = trim('' + (uci.get('zmesh', 'global', 'band_2g_htmode') || ''));
 			const prev_ht_5g = trim('' + (uci.get('zmesh', 'global', 'band_5g_htmode') || ''));
 			const ht_2g = trim('' + (p.band_2g_htmode ?? ''));
@@ -4180,34 +4624,111 @@ const methods = {
 				else
 					uci.delete('zmesh', 'global', 'band_5g_htmode');
 			}
-			let has_ac_profiles = false;
-			let primary_ac_id = (uci.get('zmesh', 'corp_main') == 'wlan_profile') ? 'corp_main' : null;
+			/* Check all target IDs and capacity before editing AC profiles.
+			 * An agent must leave the local controller's profiles alone. */
+			let ac_count = 0;
+			let primary_ac_id = null;
+			const legacy_main = [];
+			const split_ids = [];
 			uci.foreach('zmesh', 'wlan_profile', (s) => {
-				has_ac_profiles = true;
-				if (!primary_ac_id && clean_text(s.kind || 'primary', 16) == 'primary' && (+(s.vlan_id || 0) == 0))
-					primary_ac_id = s['.name'];
+				if (!want_en || role == 'agent')
+					return;
+				ac_count++;
+				const id = s['.name'];
+				if (clean_text(s.kind || 'primary', 16) != 'primary' || +(s.vlan_id || 0) != 0)
+					return;
+				const disabled = lc(trim(s.enabled ?? '1')) in [ '0', 'false', 'off', 'no', 'disabled' ];
+				if (id == 'corp_5g' || id == 'corp_5gh') {
+					/* Even at zero, the limit and subnet fields distinguish an AC editor
+					 * save from a split created by Quick Setup or legacy migration. */
+					const old_name = id == 'corp_5g' ? prev.ssid_5g : prev.ssid_5gh;
+					if (disabled || s.up_limit_kbps != null || s.down_limit_kbps != null ||
+					    s.auto_subnet != null || s.subnet_cidr != null ||
+					    (length(trim(old_name || '')) && trim(old_name) != trim(s.ssid || '')))
+						return;
+					if (s.kind == 'primary' && (id == 'corp_5g'
+					    ? s.bands in [ '5g', '5g 5gh 6g' ] : s.bands == '5gh 6g'))
+						push(split_ids, id);
+					return;
+				}
+				if (disabled)
+					return;
+				if (id == 'corp_main')
+					primary_ac_id = id;
+				else if (length(prev.ssid || '') && s.ssid == prev.ssid &&
+				         (!s.bands || '2g' in split(trim(s.bands), /[[:space:]]+/)))
+					push(legacy_main, id);
 			});
-			if (has_ac_profiles && primary_ac_id) {
-				const sync_grp_bind = (pid, want_bound) => {
-					const gids = [];
-					uci.foreach('zmesh', 'ap_group', (gs) => push(gids, gs['.name']));
-					for (let gid in gids) {
-						const cur = uci.get('zmesh', gid, 'profiles');
-						if (cur == null)
-							continue;
-						let lst = (type(cur) == 'array') ? [ ...cur ] : split('' + cur, /[ \t]+/);
-						lst = filter(lst, (x) => length(x) > 0);
-						if (want_bound) {
-							if ((primary_ac_id in lst) && !(pid in lst)) {
-								push(lst, pid);
-								uci.set('zmesh', gid, 'profiles', lst);
-							}
-						} else if (pid in lst) {
-							lst = filter(lst, (x) => x != pid);
-							uci.set('zmesh', gid, 'profiles', lst);
-						}
+			/* The AC editor also labels unrelated untagged networks primary.
+			 * Match the old main SSID only when that identifies a single profile. */
+			if (!primary_ac_id && length(legacy_main) == 1)
+				primary_ac_id = legacy_main[0];
+			const has_ac_profiles = ac_count > 0;
+			const flat = want_en && role != 'agent' && !has_ac_profiles;
+			const flat_extras = [];
+			if (flat) {
+				/* Flat profiles still have IDs which an AP group can reference. */
+				if (!opt_bool(prev, 'smart_connect', null, true) && length(trim(prev.ssid || ''))) {
+					push(split_ids, 'corp_5g');
+					if (length(trim(prev.ssid_5gh || '')))
+						push(split_ids, 'corp_5gh');
+				}
+				const g = uci.get_all('zmesh', 'global');
+				if (guest_en && length(trim(g.guest_ssid || '')))
+					push(flat_extras, 'guest_net');
+				if (opt_bool(g, 'iot_enabled', null, false) && length(trim(g.iot_ssid || '')))
+					push(flat_extras, 'iot_net');
+				uci.foreach('zmesh', 'bss', (s) => {
+					if (length(trim(s.ssid || '')))
+						push(flat_extras, s['.name']);
+				});
+				if (!sc && length(ssid_5gh) && 3 + length(flat_extras) > 8)
+					return { ok: false, error: '主网络、访客、IoT 和扩展无线网络合计最多支持 8 个模板' };
+			}
+			if (has_ac_profiles && uci.get('zmesh', 'corp_main') == 'wlan_profile' && primary_ac_id != 'corp_main')
+				return { ok: false, error: 'corp_main 已用于其他无线网络，请在企业 AC 中调整模板' };
+			const group_base = flat ? 'corp_main' : primary_ac_id;
+			if (group_base) {
+				const wanted = sc ? [] : (length(ssid_5gh) ? [ 'corp_5g', 'corp_5gh' ] : [ 'corp_5g' ]);
+				for (let pid in wanted)
+					if (!flat && uci.get('zmesh', pid) && !(pid in split_ids))
+						return { ok: false, error: pid + ' 已被占用，请在企业 AC 中调整模板' };
+				/* Disabled profiles count towards the eight slots too. */
+				if (!flat && ac_count - length(split_ids) + length(wanted) > 8)
+					return { ok: false, error: '最多支持 8 个企业无线网络模板（wlan_profile）' };
+
+				/* Change only added/removed split IDs. A repeat save must preserve
+				 * a group's intentional choice of a single band. */
+				const gids = [];
+				uci.foreach('zmesh', 'ap_group', (gs) => push(gids, gs['.name']));
+				for (let gid in gids) {
+					const cur = uci.get('zmesh', gid, 'profiles');
+					if (cur == null)
+						continue;
+					const ids = type(cur) == 'array' ? map(cur, (x) => trim(x)) : split(trim(cur), /[ \t\r\n]+/);
+					const next = filter(ids, (id) => !(id in split_ids) || (id in wanted));
+					if ('corp_5gh' in split_ids && 'corp_5g' in wanted && !('corp_5gh' in wanted) &&
+					    ('corp_5g' in ids) != ('corp_5gh' in ids))
+						return { ok: false, error: '两个高频网络的 AP 组不同，请先在企业 AC 中调整绑定' };
+					/* Splitting a combined 5 GHz profile must follow that profile's
+					 * bindings. A 2.4 GHz-only group must stay on 2.4 GHz. */
+					for (let pid in wanted) {
+						const base = pid == 'corp_5gh' && 'corp_5g' in split_ids ? 'corp_5g' : group_base;
+						if (base in ids && !(pid in split_ids) && !(pid in next))
+							push(next, pid);
 					}
-				};
+					if (length(next) != length(ids)) {
+						/* Empty means all networks in the default group and no
+						 * networks in other groups. Stale IDs cannot prevent this. */
+						if (!length(filter(next, (id) => id == group_base || (id in wanted) || (id in flat_extras) ||
+						         (uci.get('zmesh', id) == 'wlan_profile' && length(trim(uci.get('zmesh', id, 'ssid') || ''))))))
+							return { ok: false, error: '合并后 AP 组将不再有指定模板，请先在企业 AC 中调整绑定' };
+						uci.set('zmesh', gid, 'profiles', next);
+					}
+				}
+			}
+
+			if (has_ac_profiles && primary_ac_id) {
 				const base_r11k = uci.get('zmesh', primary_ac_id, 'roam_11k') ?? uci.get('zmesh', 'global', 'roam_11k') ?? '1';
 				const base_r11v = uci.get('zmesh', primary_ac_id, 'roam_11v') ?? uci.get('zmesh', 'global', 'roam_11v') ?? '1';
 				const base_r11r = uci.get('zmesh', primary_ac_id, 'roam_11r') ?? uci.get('zmesh', 'global', 'roam_11r') ?? 'auto';
@@ -4241,13 +4762,10 @@ const methods = {
 					uci.set('zmesh', pid, 'roam_11v', '' + base_r11v);
 					uci.set('zmesh', pid, 'roam_11r', '' + base_r11r);
 					uci.set('zmesh', pid, 'kind', 'primary');
-					sync_grp_bind(pid, true);
 				};
 				const drop_split_primary = (pid) => {
-					if (uci.get('zmesh', pid) == 'wlan_profile' && clean_text(uci.get('zmesh', pid, 'kind') || '', 16) == 'primary') {
+					if (pid in split_ids)
 						uci.delete('zmesh', pid);
-						sync_grp_bind(pid, false);
-					}
 				};
 
 				if (!sc) {
@@ -4268,15 +4786,23 @@ const methods = {
 				clear_legacy_user_disabled();
 			if (reset_guest && access('/var/run/zmesh/guest-end'))
 				unlink('/var/run/zmesh/guest-end');
-			if (has_ac_profiles && want_en && getenv('ZMESH_DRY_RUN') != '1' && access('/usr/libexec/zmesh/zmesh-compile-cfg'))
-				system('/usr/libexec/zmesh/zmesh-compile-cfg >/dev/null 2>&1');
+			/* A failed compile leaves the previous desired_ac.json in place.
+			 * Restarting zmeshd now could make it load that stale plan. */
+			if (has_ac_profiles && want_en && getenv('ZMESH_DRY_RUN') != '1' &&
+			    system('/usr/libexec/zmesh/zmesh-compile-cfg >/dev/null 2>&1') !== 0)
+				return { ok: true, enabled: want_en, service_running: call_ctl([ 'dashboard' ]).daemon_online, role,
+				         warning: '设置已保存，生成 AC 配置失败。请检查可用空间后重新保存',
+				         extra_bss_sections: bss.names, extra_bss_ssids: bss_ssids,
+				         wifi_profile_source: quick_wifi_source(uci, ssid, key, false) };
 			if (want_en)
 				sync_local_wifi(true);
 			const running = ensure_zmeshd(want_en, want_en, ssid);
+			const warnings = [];
 			if (has_ac_profiles && want_en) {
 				const rec = call_ctl([ 'reconcile', '--reload' ]);
-				if (!rec.ok && getenv('ZMESH_DRY_RUN') != '1' && access('/usr/libexec/zmesh/apply-local-ac'))
-					system('/usr/libexec/zmesh/apply-local-ac >/dev/null 2>&1');
+				/* Only zmeshd knows whether local_effective_plan.json is current. */
+				if (!rec.ok || rec.result?.ok !== true)
+					push(warnings, '设置已保存，未能确认 AC 同步请求。请检查 Mesh 服务后重新保存');
 			}
 			sched_reload();
 			if (want_en && role != 'agent') {
@@ -4288,10 +4814,12 @@ const methods = {
 				if (length(keys(ht_vals)) > 0)
 					dispatch_global_htmode(uci, null, ht_vals);
 			}
-			let warning = '';
 			if (want_en && role != 'agent' && length(bands_switched))
-				warning = join('；', switch_bands_direct(uci.get_all('zmesh', 'global'), bands_switched));
+				for (let err in switch_bands_direct(uci.get_all('zmesh', 'global'), bands_switched))
+					push(warnings, err);
+			const warning = join('；', warnings);
 			return { ok: true, enabled: want_en, service_running: running, role, warning,
+			         extra_bss_sections: bss.names, extra_bss_ssids: bss_ssids,
 			         wifi_profile_source: quick_wifi_source(uci, ssid, key, false) };
 		}
 	},
@@ -5652,12 +6180,13 @@ const methods = {
 					synthesized: true
 				});
 				if (!smart) {
-					const sfx = clean_text(g.essid_suffix || '-5G', 12) || '-5G';
-					const s5 = clean_text(g.ssid_5g || '', 32) || (substr(clean_text(g.ssid, 32), 0, 32 - length(sfx)) + sfx);
+					const sfx = clean_text(g.essid_suffix || '-5G', 32) || '-5G';
+					const s5 = clean_text(g.ssid_5g || '', 32) || derived_5g_ssid(g.ssid, sfx);
 					const e5 = clean_text(g.encryption_5g || g.encryption || 'sae-mixed', 24);
-					const pw5 = (e5 == 'none') ? '' : ('' + (g.passphrase_5g ?? g.key_5g ?? pw));
+					const fallback5 = read_band_passphrase(g, '5g', pw);
+					const pw5 = (e5 == 'none') ? '' : fallback5;
 					const s5h = clean_text(g.ssid_5gh || '', 32);
-					push(uci_profiles, {
+					const five = {
 						id: 'corp_5g',
 						enabled: true,
 						ssid: s5,
@@ -5676,7 +6205,20 @@ const methods = {
 						subnet_cidr: '',
 						kind: 'primary',
 						synthesized: true
-					});
+					};
+					push(uci_profiles, five);
+					if (length(s5h)) {
+						const e5h = clean_text(g.encryption_5gh || e5, 24);
+						const pw5h = (e5h == 'none') ? '' : read_band_passphrase(g, '5gh', fallback5);
+						push(uci_profiles, {
+							...five,
+							id: 'corp_5gh',
+							ssid: s5h,
+							has_passphrase: length(pw5h) > 0,
+							encryption: e5h,
+							bands: '5gh 6g'
+						});
+					}
 				}
 			}
 
@@ -5876,7 +6418,35 @@ const methods = {
 			if (!exists && cnt >= 8)
 				return { ok: false, error: '最多支持 8 个企业无线网络模板（wlan_profile）' };
 
-			const prev_pw = '' + (uci.get('zmesh', id, 'passphrase') ?? uci.get('zmesh', id, 'key') ?? '');
+			const g = (!cnt && (id in [ 'corp_main', 'corp_5g', 'corp_5gh' ])) ? uci.get_all('zmesh', 'global') : null;
+			const simple = g && length(trim(g.ssid || '')) > 0;
+			/* networks.js sends the original ID even for a synthesized row.
+			 * Editing that row must not create the first wlan_profile: that would
+			 * turn off synthesis for every other network in the simple settings. */
+			let row = null, child = null, key_child = null;
+			if (simple) {
+				const smart = opt_bool(g, 'smart_connect', null, true);
+				const high = !smart && length(trim(g.ssid_5gh || '')) > 0;
+				const key = read_passphrase(g);
+				const e5 = g.encryption_5g || g.encryption || 'sae-mixed';
+				const fallback5 = read_band_passphrase(g, '5g', key);
+				const e5h = g.encryption_5gh || e5;
+				const main = { suffix: '', ssid: g.ssid, encryption: g.encryption || 'sae-mixed',
+					key, bands: smart ? '2g 5g 5gh 6g' : '2g' };
+				const five = smart ? null : { suffix: '_5g', encryption: e5, key: e5 == 'none' ? '' : fallback5,
+					ssid: g.ssid_5g || derived_5g_ssid(g.ssid, clean_text(g.essid_suffix || '-5G', 32) || '-5G'),
+					bands: high ? '5g' : '5g 5gh 6g' };
+				const upper = high ? { suffix: '_5gh', ssid: g.ssid_5gh, encryption: e5h,
+					key: e5h == 'none' ? '' : read_band_passphrase(g, '5gh', fallback5), bands: '5gh 6g' } : null;
+				row = id == 'corp_main' ? main : (id == 'corp_5g' ? five : upper);
+				child = id == 'corp_main' ? five : (id == 'corp_5g' ? upper : null);
+				/* An encrypted upper band can inherit directly from the main
+				 * network through an open 5G band. Never pin a key to an open row. */
+				key_child = id == 'corp_main' && e5 == 'none' && !g.passphrase_5g && !g.key_5g ? upper : child;
+				if (!row || canonical_role(g.role) == 'agent' || g.fttr_slave == '1')
+					return { ok: false, error: '本机无法编辑该频段，请刷新设置或到主控制器修改' };
+			}
+			const prev_pw = row ? row.key : ('' + (uci.get('zmesh', id, 'passphrase') ?? uci.get('zmesh', id, 'key') ?? ''));
 			const keep_pw = (p.keep_passphrase === true || p.keep_passphrase == '1');
 			const pw = (enc == 'none') ? '' : (keep_pw && !length('' + (p.passphrase ?? '')) ? prev_pw : clean_text(p.passphrase ?? '', 63));
 			if (enc != 'none' && (length(pw) < 8 || length(pw) > 63))
@@ -5893,6 +6463,50 @@ const methods = {
 			const cidr = clean_text(p.subnet_cidr || '', 24);
 			if (length(cidr) > 0 && !match(cidr, /^[0-9]{1,3}(\.[0-9]{1,3}){3}\/[0-9]{1,2}$/))
 				return { ok: false, error: '独立网段 CIDR 格式无效（示例: 192.168.20.1/24）' };
+
+			if (row) {
+				/* These attributes cannot be represented per band in a flat config. */
+				const differs = (k, def) => p[k] != null && (p[k] === true || p[k] == '1') != opt_bool(g, k, null, def);
+				if (vid != 0 || (p.bands != null && join(' ', band_tokens) != row.bands) ||
+				    p.enabled === false || p.enabled == '0' || p.l2_isolate === true || p.l2_isolate == '1' ||
+				    p.auto_subnet === true || p.auto_subnet == '1' || length(cidr) ||
+				    +(p.up_limit_kbps || 0) || +(p.down_limit_kbps || 0) || (p.kind && p.kind != 'primary') ||
+				    differs('hidden', false) || differs('roam_11k', true) || differs('roam_11v', true) ||
+				    (p.roam_11r != null && p.roam_11r != (g.roam_11r || 'auto')))
+					return { ok: false, error: '快速设置生成的网络仅支持修改名称、加密和密码。分频请用快速设置，独立策略请使用企业 AC 模板' };
+				if (ssid == row.ssid && enc == row.encryption && pw == row.key)
+					return { ok: true, id, daemon_reconciled: false };
+
+				/* A sibling may still inherit its values from the edited band.
+				 * Pin only values that would actually change in that sibling. */
+				if (child) {
+					const b = child.suffix;
+					if (ssid != row.ssid && !g['ssid' + b])
+						uci.set('zmesh', 'global', 'ssid' + b, child.ssid);
+					if (enc != row.encryption && !g['encryption' + b])
+						uci.set('zmesh', 'global', 'encryption' + b, child.encryption);
+				}
+				const b = row.suffix;
+				if (key_child && length(key_child.key) && !g['key' + key_child.suffix] && !g['passphrase' + key_child.suffix] &&
+				    (pw != row.key || (enc == 'none' && (g['key' + b] || g['passphrase' + b]))))
+					uci.set('zmesh', 'global', 'key' + key_child.suffix, key_child.key);
+				if (ssid != row.ssid)
+					uci.set('zmesh', 'global', 'ssid' + b, ssid);
+				if (enc != row.encryption)
+					uci.set('zmesh', 'global', 'encryption' + b, enc);
+				if (pw != row.key || enc == 'none') {
+					uci.delete('zmesh', 'global', 'passphrase' + b);
+					uci.delete('zmesh', 'global', 'key' + b);
+					if (length(pw))
+						uci.set('zmesh', 'global', b ? 'key' + b : 'passphrase', pw);
+				}
+				if (!uci.commit('zmesh'))
+					return { ok: false, error: '无线网络设置保存失败' };
+				const apply = g.enabled == '1' && getenv('ZMESH_DRY_RUN') != '1';
+				if (apply)
+					sync_local_wifi(true);
+				return { ok: true, id, daemon_reconciled: apply && ensure_zmeshd(true, true, null) };
+			}
 
 			if (!uci.get('zmesh', id))
 				uci.set('zmesh', id, 'wlan_profile');
@@ -5918,7 +6532,11 @@ const methods = {
 				uci.set('zmesh', id, 'subnet_cidr', cidr);
 			else
 				uci.delete('zmesh', id, 'subnet_cidr');
-			const kind = clean_text(p.kind || (vid > 0 ? 'vlan' : 'primary'), 16);
+			/* networks.js omits kind. Guest, IoT and extra roles are independent
+			 * of VLAN tagging, while ordinary networks follow the selected VID. */
+			const old_kind = exists && p.kind == null ? lc(clean_text(uci.get('zmesh', id, 'kind'), 16)) : '';
+			const kind = (old_kind in [ 'guest', 'iot', 'extra' ])
+				? old_kind : clean_text(p.kind || (vid > 0 ? 'vlan' : 'primary'), 16);
 			uci.set('zmesh', id, 'kind', kind);
 
 			/* Keep global primary SSID mirrored so quick.js remains 100% consistent */
@@ -6037,7 +6655,15 @@ const methods = {
 			uci.set('zmesh', id, 'balance_enable', (p.balance_enable === true || p.balance_enable == '1') ? '1' : '0');
 			uci.set('zmesh', id, 'soft_max_sta', '' + max_sta);
 			uci.set('zmesh', id, 'chan_util_limit', '' + util_lim);
-			uci.commit('zmesh');
+			/* A 5g-only selection made with both flat bands available must
+			 * survive the next firmware upgrade, even with no 5gh binding. */
+			if ('corp_5g' in plist && !('corp_5gh' in plist) &&
+			    uci.get_first('zmesh', 'wlan_profile') == null &&
+			    length(trim(uci.get('zmesh', 'global', 'ssid_5gh') || '')) &&
+			    !uci.set('zmesh', 'global', '_split_5gh_groups', '1'))
+				return { ok: false, error: '无法保存高频网络的 AP 组选择' };
+			if (!uci.commit('zmesh'))
+				return { ok: false, error: '无法保存 AP 组' };
 
 			if (getenv('ZMESH_DRY_RUN') != '1' && access('/usr/libexec/zmesh/zmesh-compile-cfg'))
 				system('/usr/libexec/zmesh/zmesh-compile-cfg >/dev/null 2>&1');

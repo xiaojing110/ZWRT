@@ -64,7 +64,7 @@ valid_nppt() {
 	esac
 }
 
-apply_clocks() {
+check_clocks() {
 	local npu="$1" cci="$2" nppt="$3"
 	read_soc_defaults || return 19
 	valid_npu "$npu" || return 22
@@ -80,6 +80,13 @@ apply_clocks() {
 		fi
 	fi
 
+	return 0
+}
+
+apply_clocks() {
+	local npu="$1" cci="$2" nppt="$3"
+	check_clocks "$npu" "$cci" "$nppt" || return $?
+
 	# Pre-select explicit independent CCI (500/400 MHz) before changing the
 	# NPU PLL so there is no transient high-frequency CCI exposure window.
 	if [ "$SOC" = "zx279133" ] && { [ "$cci" = "500" ] || [ "$cci" = "400" ]; }; then
@@ -90,6 +97,31 @@ apply_clocks() {
 	printf '%s\n' "$cci" > "$SYSFS/cci_mode" || return $?
 	printf '%s\n' "$nppt" > "$SYSFS/nppt_freq_mhz" || return $?
 	return 0
+}
+
+# Only the timer or the pending request may consume this snapshot.
+# Never fill in defaults for missing fields or source a partial file.
+claim_trial() {
+	local expires="" line count=0
+	prev_npu=""
+	prev_cci=""
+	prev_nppt=""
+	[ -f "$META" ] || return 1
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+			expires=*) expires="${line#expires=}" ;;
+			prev_npu=*) prev_npu="${line#prev_npu=}" ;;
+			prev_cci=*) prev_cci="${line#prev_cci=}" ;;
+			prev_nppt=*) prev_nppt="${line#prev_nppt=}" ;;
+			*) return 1 ;;
+		esac
+		count=$((count + 1))
+	done < "$META" || return 1
+	[ "$count" -eq 4 ] || return 1
+	case "$expires" in ''|*[!0-9]*) return 1 ;; esac
+	check_clocks "$prev_npu" "$prev_cci" "$prev_nppt" || return 1
+	[ "$expires" -gt "$(date +%s)" ] || return 1
+	rm "$META" 2>/dev/null
 }
 
 cancel_timer() {
@@ -117,7 +149,7 @@ case "$1" in
 		cancel_timer
 		now="$(date +%s)"
 		exp=$((now + timeout))
-		cat > "$META" <<EOF
+		cat > "$META" <<EOF || exit 1
 expires=$exp
 prev_npu=$prev_npu
 prev_cci=$prev_cci
@@ -125,25 +157,27 @@ prev_nppt=$prev_nppt
 EOF
 		(
 			sleep "$timeout"
-			if [ -f "$META" ]; then
+			if rm "$META" 2>/dev/null; then
 				logger -t zte-oc "Confirm timeout (${timeout}s); rolling back to NPU=${prev_npu} CCI=${prev_cci} NPPT=${prev_nppt}"
 				/usr/sbin/zte-oc-apply apply "$prev_npu" "$prev_cci" "$prev_nppt" >/dev/null 2>&1 || \
-					/usr/sbin/zte-oc-apply rollback stock >/dev/null 2>&1
-				rm -f "$META" "$PIDF"
+					/usr/sbin/zte-oc-apply apply "$STOCK_NPU" "$STOCK_CCI" "$STOCK_NPPT" >/dev/null 2>&1
+				rm -f "$PIDF"
 			fi
 		) >/dev/null 2>&1 &
 		echo "$!" > "$PIDF"
 		;;
 	cancel-rollback)
+		claim_trial || exit 62 # ETIME: expired, incomplete or already consumed
 		cancel_timer
 		;;
 	rollback)
-		read_soc_defaults || true
-		prev_npu="$STOCK_NPU"
-		prev_cci="$STOCK_CCI"
-		prev_nppt="$STOCK_NPPT"
-		if [ "$2" != "stock" ] && [ -f "$META" ]; then
-			. "$META"
+		if [ "$2" = "stock" ]; then
+			read_soc_defaults || true
+			prev_npu="$STOCK_NPU"
+			prev_cci="$STOCK_CCI"
+			prev_nppt="$STOCK_NPPT"
+		else
+			claim_trial || exit 62
 		fi
 		cancel_timer
 		apply_clocks "$prev_npu" "$prev_cci" "$prev_nppt"

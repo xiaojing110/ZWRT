@@ -141,8 +141,10 @@ static int cat_debugfs_leaf(const char *def_path, const char *flag_name,
 			    int argc, char **argv)
 {
 	const char *path = def_path;
-	char alt_path[192];
-	char buf[256];
+	union {
+		char alt_path[192];
+		char buf[256];
+	} u;
 	FILE *fp;
 	size_t n;
 
@@ -168,10 +170,10 @@ static int cat_debugfs_leaf(const char *def_path, const char *flag_name,
 			size_t i;
 
 			for (i = 0U; i < 2U && !fp; ++i) {
-				snprintf(alt_path, sizeof(alt_path), "%s/%s", alts[i], leaf);
-				fp = fopen(alt_path, "rb");
+				snprintf(u.alt_path, sizeof(u.alt_path), "%s/%s", alts[i], leaf);
+				fp = fopen(u.alt_path, "rb");
 				if (fp)
-					path = alt_path;
+					path = u.alt_path;
 			}
 		}
 	}
@@ -179,8 +181,8 @@ static int cat_debugfs_leaf(const char *def_path, const char *flag_name,
 		fprintf(stderr, "error: cannot read '%s'\n", path);
 		return 1;
 	}
-	while ((n = fread(buf, 1U, sizeof(buf), fp)) > 0U)
-		(void)fwrite(buf, 1U, n, stdout);
+	while ((n = fread(u.buf, 1U, sizeof(u.buf), fp)) > 0U)
+		(void)fwrite(u.buf, 1U, n, stdout);
 	fclose(fp);
 	return 0;
 }
@@ -1154,17 +1156,27 @@ static const char *ctl_admit_verdict_name(uint8_t v)
 
 static bool ctl_parse_ipv4_host(const char *s, uint32_t *out)
 {
-	unsigned int a = 0U, b = 0U, c = 0U, d = 0U;
-	char trailing = '\0';
+	uint32_t addr = 0U;
+	int i;
 
 	if (!s || !out)
 		return false;
-	if (sscanf(s, "%u.%u.%u.%u%c", &a, &b, &c, &d, &trailing) != 4)
-		return false;
-	if (a > 255U || b > 255U || c > 255U || d > 255U)
-		return false;
-	*out = ((uint32_t)a << 24) | ((uint32_t)b << 16) |
-	       ((uint32_t)c << 8) | (uint32_t)d;
+	for (i = 0; i < 4; ++i) {
+		unsigned int octet = 0U;
+		int digits = 0;
+
+		while (*s >= '0' && *s <= '9') {
+			octet = octet * 10U + (unsigned int)(*s++ - '0');
+			if (++digits > 3 || octet > 255U)
+				return false;
+		}
+		if (!digits || *s != (i == 3 ? '\0' : '.'))
+			return false;
+		addr = (addr << 8) | octet;
+		if (i != 3)
+			s++;
+	}
+	*out = addr;
 	return true;
 }
 
@@ -1205,7 +1217,7 @@ static bool ctl_parse_ipv6_host(const char *s, uint32_t out[4])
 		words[nwords++] = (uint16_t)val;
 		if (*p == '\0')
 			break;
-		if (*p != ':')
+		if (*p != ':' || p[1] == '\0')
 			return false;
 		p++;
 		if (*p == ':') {
@@ -1218,7 +1230,7 @@ static bool ctl_parse_ipv6_host(const char *s, uint32_t out[4])
 	if (compress >= 0) {
 		int zeros = 8 - nwords;
 
-		if (zeros < 0)
+		if (zeros <= 0)
 			return false;
 		for (i = nwords - 1; i >= compress; --i)
 			words[i + zeros] = words[i];
@@ -1390,6 +1402,11 @@ static __attribute__((__noinline__)) int cmd_pipeline(int argc, char **argv)
 		}
 	}
 
+	if (json_mode && force_file) {
+		fprintf(stderr, "nnp-ctl pipeline: --file is text only\n");
+		return 2;
+	}
+
 #ifdef __linux__
 	if (!force_file) {
 		int fd = open("/dev/nnp", O_RDWR);
@@ -1421,16 +1438,51 @@ static __attribute__((__noinline__)) int cmd_pipeline(int argc, char **argv)
 		}
 	}
 #endif
-	(void)force_file;
-	(void)json_mode;
+	/* The debugfs fallback is plain text, even on a successful read. */
+	if (json_mode) {
+		fprintf(stderr, "nnp-ctl pipeline: --json requires a successful /dev/nnp query\n");
+		return 1;
+	}
 	return cat_debugfs_leaf(dbg_p, "--file", 0, NULL);
+}
+
+static bool ctl_trace_set_number(struct ctl_pipeline_query_uapi *req,
+				 const char *opt, const char *arg)
+{
+	uint32_t n;
+
+	if (strcmp(opt, "--proto") == 0 && strcmp(arg, "tcp") == 0)
+		n = 6U;
+	else if (strcmp(opt, "--proto") == 0 && strcmp(arg, "udp") == 0)
+		n = 17U;
+	else if (arg[0] < '0' || arg[0] > '9' || parse_u32_str(arg, &n) != 0)
+		return false;
+
+	/* Validate before narrowing so a different flow key cannot be queried. */
+	if (strcmp(opt, "--in-port") == 0 && n < NNP_SDT0_MAX_PORTS)
+		req->in_port = (uint8_t)n;
+	else if (strcmp(opt, "--proto") == 0 && n <= UINT8_MAX)
+		req->proto = (uint8_t)n;
+	else if (strcmp(opt, "--sport") == 0 && n <= UINT16_MAX)
+		req->sport = (uint16_t)n;
+	else if (strcmp(opt, "--dport") == 0 && n <= UINT16_MAX)
+		req->dport = (uint16_t)n;
+	else if (strcmp(opt, "--vid") == 0 && n <= 0xfffU) {
+		req->in_vid12 = (uint16_t)n;
+		req->flags |= CTL_PIPELINE_F_VID_EXPLICIT;
+	} else if (strcmp(opt, "--dscp") == 0 && n <= 0x3fU)
+		req->dscp6 = (uint8_t)n;
+	else
+		return false;
+	return true;
 }
 
 static __attribute__((__noinline__)) int cmd_trace(int argc, char **argv)
 {
 	struct ctl_pipeline_query_uapi *req;
 	bool json_mode = false;
-	bool has_sip = false, has_dip = false;
+	const char *sip = NULL, *dip = NULL;
+	bool valid_pair;
 	int i;
 
 	req = (struct ctl_pipeline_query_uapi *)calloc(1U, sizeof(*req));
@@ -1446,59 +1498,36 @@ static __attribute__((__noinline__)) int cmd_trace(int argc, char **argv)
 			json_mode = true;
 		} else if (strcmp(argv[i], "--ipv6") == 0) {
 			req->is_ipv6 = 1U;
-		} else if (strcmp(argv[i], "--in-port") == 0 && i + 1 < argc) {
-			req->in_port = (uint8_t)strtoul(argv[++i], NULL, 0);
-		} else if (strcmp(argv[i], "--proto") == 0 && i + 1 < argc) {
-			const char *pv = argv[++i];
-
-			if (strcmp(pv, "tcp") == 0 || strcmp(pv, "6") == 0)
-				req->proto = 6U;
-			else if (strcmp(pv, "udp") == 0 || strcmp(pv, "17") == 0)
-				req->proto = 17U;
-			else
-				req->proto = (uint8_t)strtoul(pv, NULL, 0);
-		} else if (strcmp(argv[i], "--sip") == 0 && i + 1 < argc) {
-			const char *sv = argv[++i];
-
-			if (strchr(sv, ':') != NULL) {
-				req->is_ipv6 = 1U;
-				has_sip = ctl_parse_ipv6_host(sv, req->sip6);
-			} else {
-				has_sip = ctl_parse_ipv4_host(sv, &req->sip4);
-			}
-			if (!has_sip) {
-				free(req);
-				return 2;
-			}
-		} else if (strcmp(argv[i], "--dip") == 0 && i + 1 < argc) {
-			const char *dv = argv[++i];
-
-			if (strchr(dv, ':') != NULL) {
-				req->is_ipv6 = 1U;
-				has_dip = ctl_parse_ipv6_host(dv, req->dip6);
-			} else {
-				has_dip = ctl_parse_ipv4_host(dv, &req->dip4);
-			}
-			if (!has_dip) {
-				free(req);
-				return 2;
-			}
-		} else if (strcmp(argv[i], "--sport") == 0 && i + 1 < argc) {
-			req->sport = (uint16_t)strtoul(argv[++i], NULL, 0);
-		} else if (strcmp(argv[i], "--dport") == 0 && i + 1 < argc) {
-			req->dport = (uint16_t)strtoul(argv[++i], NULL, 0);
-		} else if (strcmp(argv[i], "--vid") == 0 && i + 1 < argc) {
-			req->in_vid12 = (uint16_t)strtoul(argv[++i], NULL, 0);
-			req->flags |= CTL_PIPELINE_F_VID_EXPLICIT;
-		} else if (strcmp(argv[i], "--dscp") == 0 && i + 1 < argc) {
-			req->dscp6 = (uint8_t)(strtoul(argv[++i], NULL, 0) & 63U);
+		} else if (strcmp(argv[i], "--sip") == 0 && !sip && i + 1 < argc) {
+			sip = argv[++i];
+		} else if (strcmp(argv[i], "--dip") == 0 && !dip && i + 1 < argc) {
+			dip = argv[++i];
+		} else if (i + 1 < argc &&
+			   ctl_trace_set_number(req, argv[i], argv[i + 1])) {
+			i++;
 		} else {
+			fprintf(stderr, "nnp-ctl trace: invalid option or value for %s\n", argv[i]);
 			free(req);
 			return 2;
 		}
 	}
-	if (!has_sip || !has_dip) {
-		fprintf(stderr, "Usage: nnp-ctl trace [--ipv6] [--in-port N] [--proto tcp|udp] --sip IP --dip IP [--sport N] [--dport N] [--vid N] [--dscp N] [--json]\n");
+	if (!sip || !dip) {
+		fprintf(stderr, "Usage: nnp-ctl trace [--ipv6] [--in-port N] [--proto tcp|udp|N] --sip IP --dip IP [--sport N] [--dport N] [--vid N] [--dscp N] [--json]\n");
+		free(req);
+		return 2;
+	}
+
+	/* One address family per key, regardless of option order. */
+	if (req->is_ipv6 || strchr(sip, ':') || strchr(dip, ':')) {
+		req->is_ipv6 = 1U;
+		valid_pair = ctl_parse_ipv6_host(sip, req->sip6) &&
+			     ctl_parse_ipv6_host(dip, req->dip6);
+	} else {
+		valid_pair = ctl_parse_ipv4_host(sip, &req->sip4) &&
+			     ctl_parse_ipv4_host(dip, &req->dip4);
+	}
+	if (!valid_pair) {
+		fprintf(stderr, "nnp-ctl trace: expected two addresses of the same family\n");
 		free(req);
 		return 2;
 	}
@@ -1873,6 +1902,10 @@ static void print_usage(void)
 		"  feature <list|enable|disable> [name] [--ports 0x7e] [--debugfs-ctl <path>]\n"
 		"  status [--status-file <path>]\n"
 		"  tables [--file <path>]\n"
+		"  pipeline [--json | --file <path>]\n"
+		"  trace [--ipv6] [--in-port N] [--proto tcp|udp|N] --sip IP --dip IP\n"
+		"        [--sport N] [--dport N] [--vid N] [--dscp N] [--json]\n"
+		"        Numeric arguments accept decimal, leading 0 for octal or 0x for hex.\n"
 		"  hw-snapshot [--file <path>]\n"
 		"  me-stats [--file <path>]\n"
 		"  ft-stats [--file <path>]\n"

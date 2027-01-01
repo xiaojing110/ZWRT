@@ -233,6 +233,26 @@ function validImport(overrides) {
 		await flushMicrotasks();
 	});
 
+	await test('uploaded image follows its floor through import and removal clears old references', () => {
+		const { fp } = loadFloorplan();
+		const [a, b] = fp.listTemplates();
+		fp.replaceFloors([{ planId: a.id }, { planId: b.id }], 1);
+		fp.saveCustomPlan('data:image/png;base64,QUJD', 'Map', 1000, 720);
+		const restored = loadFloorplan().fp;
+		restored.importState(fp.exportState());
+		assert.strictEqual(restored.getPlanId(), 'custom');
+		restored.setActiveFloor(0);
+		assert.strictEqual(restored.getPlanId(), a.id);
+		restored.setActiveFloor(1);
+		assert.strictEqual(restored.getPlanId(), 'custom');
+		restored.setActiveFloor(0);
+		restored.clearCustomPlan();
+		const fallback = restored.listFloors().items[1].planId;
+		assert.notStrictEqual(fallback, 'custom');
+		restored.saveCustomPlan('data:image/png;base64,REVG', 'Another map', 900, 700);
+		assert.deepStrictEqual(restored.listFloors().items.map(f => f.planId), ['custom', fallback]);
+	});
+
 	// 2b. importState rollback restores FLOORS_KEY, MODE_KEY and every tracked key on partial failure.
 	await test('importState mid-write failures roll back all tracked keys and layoutMode completely', async () => {
 		for (const failSpec of [

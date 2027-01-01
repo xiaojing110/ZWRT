@@ -263,6 +263,56 @@ function find_node(nodes, id) {
 		'7. direct mgmt_mac matching merges without fttr_fdb');
 }
 
+/* 8. Missing evidence is not the same as rejected evidence. */
+{
+	const ma = '02:00:00:00:00:aa', mb = '02:00:00:00:00:bb';
+	const a = mk_mesh(ma, '12345abcd01234567'), b = mk_mesh(mb, '');
+	const x = mk_onu(0, '4142434401234567', 256), y = mk_onu(1, 'DEMO89abcdef', 257);
+	const ax = sprintf('slot[0] mac=%s age_ms=300000 onu=0 gem=0x0100\n', ma);
+	const by = sprintf('slot[1] gem=0x0101 onu=1 age_ms=60 mac=%s\n', mb);
+	const run = (agents, onus, rows) => run_case(agents, {}, { running: true, onus }, rows);
+	const peer = { ...a, backhaul_port: '' };
+	check(find_node(run([peer], [x], ax), ma)?.fttr_merged && !find_node(run([peer], [x], ''), ma)?.fttr_merged,
+		'8. an unresolved port needs a fresh matching FDB row');
+
+	for (let kind in [ 'l2tun', 'wifi_ie' ]) {
+		const n = { ...a, backhaul_type: kind };
+		const pair = run([n, b], [x, y], ax + by);
+		check(!find_node(run([n], [x], ''), ma)?.fttr_merged &&
+		      !find_node(pair, ma)?.fttr_merged && find_node(pair, mb)?.fttr_onu_id == 1,
+		      '9. wireless node with stale FTTR port: ' + kind);
+	}
+	for (let flag in [ { blocked: true }, { service_open: false }, { service_open: 0 }, { online: false } ]) {
+		const o = { ...x, ...flag };
+		check(length(run([a], [o], ax)) == 3 && length(run([a], [o], '')) == 3,
+			'10. cannot infer an unavailable ONU: ' + sprintf('%J', flag));
+	}
+	for (let bad in [ 'active=2\n' + ax, ax + 'slot[1] mac=partial\n', ax + ax,
+		replace(ax, 'onu=0', 'onu=1 onu=0'), replace(ax, 'age_ms=300000', 'age_ms=-2 age_ms=1'),
+		replace(ax, 'gem=0x0100', 'gem=0x0101'), replace(ax, 'age_ms=300000', 'age_ms=300001') ])
+		check(length(run([a], [x], bad)) == 3, '11. bad or stale evidence cannot fall back: ' + trim(bad));
+	check(length(run([a, b], [x, y], 'active=3\n' + ax + by)) == 5,
+		'12. a short snapshot could hide a second candidate');
+	const conflict = sprintf('slot[2] mac=%s gem=0x0102 onu=2 age_ms=40\n', ma);
+	check(length(run([a, b], [x, y], ax + by + conflict)) == 4,
+		'13. a second ONU on the same AL vetoes the remaining pair');
+	check(length(run([peer, b], [x], ax + conflict)) == 4,
+		'14. a rejected AL must not donate its ONU to another agent');
+
+	const exact = mk_mesh(ma, 'ABCD01234567');
+	check(length(run([a, b], [{ ...x, sn: exact.gpon_sn }, y], '')) == 5,
+		'15. a 17-digit ESN cannot impersonate its GPON-looking suffix');
+	const direct = run([exact, b], [{ ...y, mgmt_mac: ma }, x], by);
+	check(find_node(direct, ma)?.fttr_onu_id === 0 && length(direct) == 4,
+		'16. a management MAC cannot steal a complete GPON serial');
+	check(length(run([exact], [y], replace(by, mb, ma))) == 3,
+		'17. a different complete serial vetoes both fallbacks');
+	check(length(run([exact, mk_mesh(mb, x.sn)], [x], ax)) == 4,
+		'18. duplicate full serials cannot select the last node');
+	check(length(run([a], [{ ...x, mgmt_mac: ma }, { ...y, mgmt_mac: ma }], '')) == 4,
+		'19. duplicate management MACs cannot hide an ONU');
+}
+
 if (fails > 0) {
 	warn(`FAILED: ${fails} assertion(s)\n`);
 	exit(1);

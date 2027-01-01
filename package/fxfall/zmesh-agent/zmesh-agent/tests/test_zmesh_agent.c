@@ -1169,8 +1169,184 @@ static void test_nr_bssid_information(void)
 	assert(strcmp(nr + 12U, "86000000832500") == 0);
 }
 
+static void test_sta_ft_caps_negotiation(void)
+{
+	static struct zmesh_agent_ctx ag;
+	struct zmesh_ext_caps_msg ec;
+	struct zmesh_cmdu_writer w;
+	uint8_t cmd[256], rep[1500];
+	size_t cmd_len = 0U, rep_len = 0U, plen = 0U;
+	struct zmesh_cmdu_hdr hdr;
+	struct zmesh_tlv_index tl;
+	const uint8_t ctrl_a[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0xA1 };
+	const uint8_t ctrl_b[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0xB2 };
+	const uint8_t *cap_p;
+
+	zmesh_agent_init(&ag, "br-lan", "/tmp/zmesh-ft-test");
+	memcpy(ag.al_mac, (uint8_t[6]){ 0x02, 0, 0, 0, 0, 0x10 }, 6U);
+	ag.sta_count = 1U;
+	memset(&ag.stas[0], 0, sizeof(ag.stas[0]));
+	ag.stas[0].mac[0] = 0x02U; ag.stas[0].mac[5] = 0x55U;
+	ag.stas[0].bssid[0] = 0x02U; ag.stas[0].bssid[5] = 0x11U;
+	ag.stas[0].band = 1U;
+	ag.stas[0].rssi_dbm = -50; ag.stas[0].rcpi = 120U;
+	ag.stas[0].wifi_gen = 6U; ag.stas[0].rrm_capable = true;
+	ag.stas[0].btm_capable = true; ag.stas[0].ft_capable = true;
+
+	/* Controller A advertises ZMESH_EXT_CAP_STA_FT */
+	memset(&ec, 0, sizeof(ec));
+	ec.caps_bitmap = ZMESH_EXT_CAP_CONTROLLER_READY | ZMESH_EXT_CAP_STA_FT;
+	ec.proto_mode = ZMESH_PROTO_MODE_ZMESH_EXT;
+	zmesh_cmdu_init(&w, cmd, sizeof(cmd), ZMESH_CMDU_AP_AUTOCFG_RESP, 1U, ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_ext_put_caps(&w, &ec, 0U) == ZMESH_OK && zmesh_cmdu_finish(&w, &cmd_len) == ZMESH_OK);
+	assert(zmesh_agent_handle_cmdu(&ag, ctrl_a, cmd, cmd_len, rep, sizeof(rep), &rep_len) == ZMESH_OK);
+	assert((ag.controller_ext_caps & ZMESH_EXT_CAP_STA_FT) != 0U);
+
+	/* Query 0x800D -> emits 0x3E (gen=6 | RRM | BTM | FT) */
+	zmesh_cmdu_init(&w, cmd, sizeof(cmd), ZMESH_CMDU_ASSOC_STA_METRICS_Q, 2U, ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_cmdu_finish(&w, &cmd_len) == ZMESH_OK);
+	assert(zmesh_agent_handle_cmdu(&ag, ctrl_a, cmd, cmd_len, rep, sizeof(rep), &rep_len) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(rep, rep_len, &hdr, &tl) == ZMESH_OK);
+	cap_p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+	assert(cap_p && plen == 1U && cap_p[0] == 0x3EU);
+
+	/* While Controller A is pinned with STA_FT, queries from a different/legacy
+	 * src_mac (Controller B) must NOT receive bit 5 (0x1E vs 0x3E). */
+	{
+		unsigned q;
+		for (q = 0U; q < 2U; ++q) {
+			uint16_t qt = (q == 0U) ? ZMESH_CMDU_AP_METRICS_QUERY : ZMESH_CMDU_ASSOC_STA_METRICS_Q;
+			zmesh_cmdu_init(&w, cmd, sizeof(cmd), qt, (uint16_t)(10U + q), ZMESH_1905_FLAG_LAST_FRAG);
+			assert(zmesh_cmdu_finish(&w, &cmd_len) == ZMESH_OK);
+			assert(zmesh_agent_handle_cmdu(&ag, ctrl_b, cmd, cmd_len, rep, sizeof(rep), &rep_len) == ZMESH_OK);
+			assert(zmesh_cmdu_parse(rep, rep_len, &hdr, &tl) == ZMESH_OK);
+			cap_p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+			assert(cap_p && plen == 1U && cap_p[0] == 0x1EU);
+
+			zmesh_cmdu_init(&w, cmd, sizeof(cmd), qt, (uint16_t)(20U + q), ZMESH_1905_FLAG_LAST_FRAG);
+			assert(zmesh_cmdu_finish(&w, &cmd_len) == ZMESH_OK);
+			assert(zmesh_agent_handle_cmdu(&ag, ctrl_a, cmd, cmd_len, rep, sizeof(rep), &rep_len) == ZMESH_OK);
+			assert(zmesh_cmdu_parse(rep, rep_len, &hdr, &tl) == ZMESH_OK);
+			cap_p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+			assert(cap_p && plen == 1U && cap_p[0] == 0x3EU);
+		}
+	}
+
+	/* Same-MAC stale-pin renegotiation without EXT_CAPS clears old capabilities */
+	zmesh_agent_expire_controller_pin(&ag);
+	zmesh_cmdu_init(&w, cmd, sizeof(cmd), ZMESH_CMDU_AP_AUTOCFG_RESP, 30U, ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_cmdu_finish(&w, &cmd_len) == ZMESH_OK);
+	assert(zmesh_agent_handle_cmdu(&ag, ctrl_a, cmd, cmd_len, rep, sizeof(rep), &rep_len) == ZMESH_OK);
+	assert(ag.controller_ext_caps == 0U);
+	zmesh_cmdu_init(&w, cmd, sizeof(cmd), ZMESH_CMDU_ASSOC_STA_METRICS_Q, 31U, ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_cmdu_finish(&w, &cmd_len) == ZMESH_OK);
+	assert(zmesh_agent_handle_cmdu(&ag, ctrl_a, cmd, cmd_len, rep, sizeof(rep), &rep_len) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(rep, rep_len, &hdr, &tl) == ZMESH_OK);
+	cap_p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+	assert(cap_p && plen == 1U && cap_p[0] == 0x1EU);
+	zmesh_cmdu_init(&w, cmd, sizeof(cmd), ZMESH_CMDU_AP_METRICS_QUERY, 32U, ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_cmdu_finish(&w, &cmd_len) == ZMESH_OK);
+	assert(zmesh_agent_handle_cmdu(&ag, ctrl_a, cmd, cmd_len, rep, sizeof(rep), &rep_len) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(rep, rep_len, &hdr, &tl) == ZMESH_OK);
+	cap_p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+	assert(cap_p && plen == 1U && cap_p[0] == 0x1EU);
+
+	/* Re-negotiate Controller A with STA_FT, then verify Controller B takeover */
+	memset(&ec, 0, sizeof(ec));
+	ec.caps_bitmap = ZMESH_EXT_CAP_CONTROLLER_READY | ZMESH_EXT_CAP_STA_FT;
+	ec.proto_mode = ZMESH_PROTO_MODE_ZMESH_EXT;
+	zmesh_cmdu_init(&w, cmd, sizeof(cmd), ZMESH_CMDU_AP_AUTOCFG_RESP, 33U, ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_ext_put_caps(&w, &ec, 0U) == ZMESH_OK && zmesh_cmdu_finish(&w, &cmd_len) == ZMESH_OK);
+	assert(zmesh_agent_handle_cmdu(&ag, ctrl_a, cmd, cmd_len, rep, sizeof(rep), &rep_len) == ZMESH_OK);
+	assert((ag.controller_ext_caps & ZMESH_EXT_CAP_STA_FT) != 0U);
+
+	/* Stale pin takeover by Controller B without STA_FT clears controller_ext_caps */
+	zmesh_agent_expire_controller_pin(&ag);
+	memset(&ec, 0, sizeof(ec));
+	ec.caps_bitmap = ZMESH_EXT_CAP_CONTROLLER_READY;
+	ec.proto_mode = ZMESH_PROTO_MODE_ZMESH_EXT;
+	zmesh_cmdu_init(&w, cmd, sizeof(cmd), ZMESH_CMDU_AP_AUTOCFG_RESP, 3U, ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_cmdu_finish(&w, &cmd_len) == ZMESH_OK);
+	/* Even with NO EXT_CAPS TLV in B's response, caps must be cleared! */
+	assert(zmesh_agent_handle_cmdu(&ag, ctrl_b, cmd, cmd_len, rep, sizeof(rep), &rep_len) == ZMESH_OK);
+	assert(ag.controller_ext_caps == 0U);
+	zmesh_cmdu_init(&w, cmd, sizeof(cmd), ZMESH_CMDU_ASSOC_STA_METRICS_Q, 4U, ZMESH_1905_FLAG_LAST_FRAG);
+	assert(zmesh_cmdu_finish(&w, &cmd_len) == ZMESH_OK);
+	assert(zmesh_agent_handle_cmdu(&ag, ctrl_b, cmd, cmd_len, rep, sizeof(rep), &rep_len) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(rep, rep_len, &hdr, &tl) == ZMESH_OK);
+	cap_p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+	assert(cap_p && plen == 1U && cap_p[0] == 0x1EU);
+	printf("[PASS] STA_FT EXT_CAPS negotiation & stale-pin takeover clear\n");
+}
+
+static void test_sta_caps_mixed_version_matrix(void)
+{
+	static struct zmesh_agent_ctx ag;
+	struct zmesh_ext_caps_msg ec;
+	struct zmesh_cmdu_writer w;
+	uint8_t cmd[256], rep[1500];
+	size_t cmd_len = 0U, rep_len = 0U, plen = 0U;
+	struct zmesh_cmdu_hdr hdr;
+	struct zmesh_tlv_index tl;
+	const uint8_t ctrl[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0xC1 };
+	const uint8_t *cap_p;
+	static const struct {
+		uint32_t ext_caps;
+		uint8_t expected;
+	} cases[] = {
+		{ 0U,                                                      0x0EU },
+		{ ZMESH_EXT_CAP_STA_FT,                                    0x2EU },
+		{ ZMESH_EXT_CAP_STA_BTM_KNOWN,                             0x4EU },
+		{ ZMESH_EXT_CAP_STA_FT | ZMESH_EXT_CAP_STA_BTM_KNOWN,      0x6EU },
+	};
+	size_t i;
+
+	zmesh_agent_init(&ag, "br-lan", "/tmp/zmesh-mixed-caps-test");
+	memcpy(ag.al_mac, (uint8_t[6]){ 0x02, 0, 0, 0, 0, 0x12 }, 6U);
+	ag.sta_count = 1U;
+	memset(&ag.stas[0], 0, sizeof(ag.stas[0]));
+	ag.stas[0].mac[0] = 0x02U; ag.stas[0].mac[5] = 0x66U;
+	ag.stas[0].bssid[0] = 0x02U; ag.stas[0].bssid[5] = 0x22U;
+	ag.stas[0].band = 1U;
+	ag.stas[0].rssi_dbm = -52; ag.stas[0].rcpi = 116U;
+	ag.stas[0].wifi_gen = 6U; ag.stas[0].rrm_capable = true;
+	ag.stas[0].btm_capable = false; ag.stas[0].btm_cap_known = true;
+	ag.stas[0].ft_capable = true;
+
+	for (i = 0U; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+		uint16_t qtypes[2] = { ZMESH_CMDU_AP_METRICS_QUERY,
+				       ZMESH_CMDU_ASSOC_STA_METRICS_Q };
+		size_t q;
+
+		zmesh_agent_expire_controller_pin(&ag);
+		memset(&ec, 0, sizeof(ec));
+		ec.caps_bitmap = ZMESH_EXT_CAP_CONTROLLER_READY | cases[i].ext_caps;
+		ec.proto_mode = ZMESH_PROTO_MODE_ZMESH_EXT;
+		zmesh_cmdu_init(&w, cmd, sizeof(cmd), ZMESH_CMDU_AP_AUTOCFG_RESP,
+				(uint16_t)(40U + i), ZMESH_1905_FLAG_LAST_FRAG);
+		assert(zmesh_ext_put_caps(&w, &ec, 0U) == ZMESH_OK &&
+		       zmesh_cmdu_finish(&w, &cmd_len) == ZMESH_OK);
+		assert(zmesh_agent_handle_cmdu(&ag, ctrl, cmd, cmd_len,
+					       rep, sizeof(rep), &rep_len) == ZMESH_OK);
+
+		for (q = 0U; q < 2U; ++q) {
+			zmesh_cmdu_init(&w, cmd, sizeof(cmd), qtypes[q],
+					(uint16_t)(50U + i * 2U + q), ZMESH_1905_FLAG_LAST_FRAG);
+			assert(zmesh_cmdu_finish(&w, &cmd_len) == ZMESH_OK);
+			assert(zmesh_agent_handle_cmdu(&ag, ctrl, cmd, cmd_len,
+						       rep, sizeof(rep), &rep_len) == ZMESH_OK);
+			assert(zmesh_cmdu_parse(rep, rep_len, &hdr, &tl) == ZMESH_OK);
+			cap_p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+			assert(cap_p && plen == 1U && cap_p[0] == cases[i].expected);
+		}
+	}
+	printf("[PASS] STA_CAPS mixed-version matrix (0 / FT / BTM_KNOWN / FT|BTM_KNOWN)\n");
+}
+
 int main(void)
 {
+	test_sta_ft_caps_negotiation();
+	test_sta_caps_mixed_version_matrix();
 	test_nr_bssid_information();
 	test_zero_backend_base();
 	test_commercial_easymesh_interop();

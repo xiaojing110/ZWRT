@@ -32,11 +32,15 @@ const nodes = [ node('good', true, true), node('bad', false, true), node('gone',
 	assert(!pills('wifi', false).includes('blocked'));
 
 	const badges = c => text(api.renderClientBandPills({ conn_type: 'wifi', band: '5G', ...c }));
+	assert.strictEqual(badges({ wifi_gen: 6, kv_11k: true, kv_11v: true, kv_11r: true }), '5G · Wi-Fi 6 11k/v/r');
 	assert.strictEqual(badges({ wifi_gen: 6, kv_11k: true, kv_11v: true }), '5G · Wi-Fi 6 11k/v');
+	assert.strictEqual(badges({ wifi_gen: 6, kv_11k: true, kv_11r: true }), '5G · Wi-Fi 6 11k/r');
+	assert.strictEqual(badges({ kv_11v: true, kv_11r: true }), '5G 11v/r');
+	assert.strictEqual(badges({ kv_11r: true }), '5G 11r');
 	assert.strictEqual(badges({ wifi_gen: 5, kv_11k: true }), '5G · Wi-Fi 5 11k');
 	assert.strictEqual(badges({ kv_11v: true }), '5G 11v');
 	assert.strictEqual(badges({ tx_mbps: 1201 }), '5G');
-	assert(!/Wi-Fi|11k/.test(badges({ conn_type: 'wired', wifi_gen: 6, kv_11k: true })));
+	assert(!/Wi-Fi|11k|11r/.test(badges({ conn_type: 'wired', wifi_gen: 6, kv_11k: true, kv_11r: true })));
 
 	const dialog = async (list, conn_type) => {
 		shown = null;

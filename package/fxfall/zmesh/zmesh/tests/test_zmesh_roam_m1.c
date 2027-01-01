@@ -588,6 +588,39 @@ static void test_m1_r5_async_hooks_config_and_proto_isolation(void)
 	zmeshd_state_free(st);
 }
 
+
+static void test_m1_ecm_defunct_all_flush(void)
+{
+	struct zmeshd_datapath dp;
+	struct zmeshd_net net;
+	char ecm_path[] = "/tmp/zmesh_ecm_defunct_XXXXXX";
+	uint8_t sta[6] = { 0x46, 0x53, 0x1F, 0x64, 0x65, 0x33 };
+	int fd;
+	char buf[16];
+	ssize_t n;
+
+	fd = mkstemp(ecm_path);
+	assert(fd >= 0);
+	close(fd);
+
+	memset(&net, 0, sizeof(net));
+	zmeshd_datapath_init(&dp, "br-lan", true);
+	(void)snprintf(dp.ecm_defunct_path, sizeof(dp.ecm_defunct_path), "%s", ecm_path);
+	assert(zmeshd_datapath_exec_roam_flush(&dp, &net, sta, NULL, 6U, "ath2", 5U, "eth4.20", 1000ULL));
+	assert(dp.ecm_available);
+	assert(dp.npu_roam_flushes == 1U);
+	assert(dp.npu_flushed_flows == 1U);
+
+	fd = open(ecm_path, O_RDONLY);
+	assert(fd >= 0);
+	n = read(fd, buf, sizeof(buf) - 1U);
+	close(fd);
+	(void)unlink(ecm_path);
+	assert(n == 2);
+	buf[n] = '\0';
+	assert(strcmp(buf, "1\n") == 0);
+}
+
 int main(void)
 {
 	(void)on_signal;
@@ -600,6 +633,7 @@ int main(void)
 	test_m1_r2_r3_datapath_npu_rarp_brforward();
 	test_m1_r4_out_of_order_0x0001_and_same_ifindex_roam();
 	test_m1_r5_async_hooks_config_and_proto_isolation();
+	test_m1_ecm_defunct_all_flush();
 	printf("test_zmesh_roam_m1: ALL M1-R1..R5 POSITIVE & COUNTER-PROOF CHECKS PASSED\n");
 	return 0;
 }

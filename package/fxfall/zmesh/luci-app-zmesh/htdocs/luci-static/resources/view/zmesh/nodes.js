@@ -1045,7 +1045,7 @@ return view.extend({
 					parts.push(Number(n.distance_m).toFixed(1) + ' m');
 				fttrMetaLine = parts.join(' · ');
 			} else if (n.fttr_unmatched) {
-				fttrMetaLine = _('FTTR Optical') + ' · ' + _('not linked to an ONU: the node did not report its serial number');
+				fttrMetaLine = _('FTTR Optical') + ' · ' + _('no unique ONU match');
 			}
 
 			var actions = [];

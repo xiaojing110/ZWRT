@@ -134,7 +134,7 @@ sed -e "s|^import { connect } from 'ubus';|const connect = function() { return n
     -e "s|^const FPGA_STAGE_PATH = .*|const FPGA_STAGE_PATH = '$T/stage_fpga.bin';|" \
     -e "s|^const FPGA_EXTRACT_BIN = .*|const FPGA_EXTRACT_BIN = '$T/bin/zte-fttr-fw-extract';|" \
     -e "s|^function bus_call(obj, method, args) {|function bus_call(obj, method, args) {\n\tif (global.__fake_bus) return global.__fake_bus(obj, method, args);|" \
-    -e "s|^return { 'luci.zte_fttr': methods };|global.__t = { mac_la_add, zwrt_lan_lookup, slaves_of, mgmt_config, query_fpga_sysfs, methods };\n&|" \
+    -e "s|^return { 'luci.zte_fttr': methods };|global.__t = { parse_fttr_fdb, mac_la_add, zwrt_lan_lookup, slaves_of, mgmt_config, query_fpga_sysfs, methods };\n&|" \
     "$RPC" > "$T/luci.zte_fttr"
 
 grep -q "global.__t" "$T/luci.zte_fttr" || { echo "FAIL stub: export not inserted"; exit 1; }

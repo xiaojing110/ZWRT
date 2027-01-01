@@ -168,7 +168,7 @@ NNP_STATIC_ASSERT(offsetof(struct nnp_sdt0_port_cfg_val, profile_epoch16) == 14U
 #define NNP_SDT1_L2_FDB_BASE_OR_CAP_133  256U
 #define NNP_SDT1_L2_FDB_BASE_OR_CAP_132  256U
 #define NNP_SDT1_L2_FDB_DEPTH_ENTRIES    256U
-#define NNP_SDT1_L2_FDB_ABI_HASH64       0xc55bcb5503108c91ULL
+#define NNP_SDT1_L2_FDB_ABI_HASH64       0xe6f606d887b2133eULL
 
 struct nnp_sdt1_l2_fdb_key {
 	uint8_t  dmac[6U];
@@ -183,14 +183,14 @@ struct nnp_sdt1_l2_fdb_val {
 	uint16_t egress_tci16;
 	uint16_t epoch16;
 	uint32_t stat_slot;
-	uint32_t reserved_w3;
+	uint32_t aux_pon_or_mc_w3;
 };
 NNP_STATIC_ASSERT(sizeof(struct nnp_sdt1_l2_fdb_val) == 16U, "nnp_sdt1_l2_fdb_val size mismatch");
 NNP_STATIC_ASSERT(offsetof(struct nnp_sdt1_l2_fdb_val, dst_port_qid_flags31) == 0U, "nnp_sdt1_l2_fdb_val.dst_port_qid_flags31 offset mismatch");
 NNP_STATIC_ASSERT(offsetof(struct nnp_sdt1_l2_fdb_val, egress_tci16) == 4U, "nnp_sdt1_l2_fdb_val.egress_tci16 offset mismatch");
 NNP_STATIC_ASSERT(offsetof(struct nnp_sdt1_l2_fdb_val, epoch16) == 6U, "nnp_sdt1_l2_fdb_val.epoch16 offset mismatch");
 NNP_STATIC_ASSERT(offsetof(struct nnp_sdt1_l2_fdb_val, stat_slot) == 8U, "nnp_sdt1_l2_fdb_val.stat_slot offset mismatch");
-NNP_STATIC_ASSERT(offsetof(struct nnp_sdt1_l2_fdb_val, reserved_w3) == 12U, "nnp_sdt1_l2_fdb_val.reserved_w3 offset mismatch");
+NNP_STATIC_ASSERT(offsetof(struct nnp_sdt1_l2_fdb_val, aux_pon_or_mc_w3) == 12U, "nnp_sdt1_l2_fdb_val.aux_pon_or_mc_w3 offset mismatch");
 
 /* === SDT 2 (`nnp_sdt2_ipv4_flow` — owner: `nat-v4`) === */
 #define NNP_SDT2_IPV4_FLOW_LOGICAL_ID       2U
@@ -1045,7 +1045,7 @@ struct nnp_abi_table_spec {
 #define NNP_CANONICAL_TABLE_COUNT 21U
 static const struct nnp_abi_table_spec NNP_CANONICAL_TABLES[NNP_CANONICAL_TABLE_COUNT] = {
 	{ 0U, 0U, 1U, 4U, 16U, 0xffU, 0x00U, 0x00U, 20480U, 20480U, 64U, 0x5b3ff7494418a5dcULL },
-	{ 1U, 1U, 3U, 8U, 16U, 0x01U, 0x1fU, 0x0fU, 1024U, 1024U, 256U, 0xc55bcb5503108c91ULL },
+	{ 1U, 1U, 3U, 8U, 16U, 0x01U, 0x1fU, 0x0fU, 1024U, 1024U, 256U, 0xe6f606d887b2133eULL },
 	{ 2U, 2U, 3U, 16U, 32U, 0x02U, 0x1fU, 0x0fU, 1408U, 1024U, 256U, 0x9d473c1cabd9c093ULL },
 	{ 3U, 3U, 3U, 40U, 16U, 0x03U, 0x1fU, 0x0fU, 256U, 128U, 256U, 0xbabb0e1ad87928e0ULL },
 	{ 4U, 4U, 3U, 4U, 32U, 0x04U, 0x1fU, 0x0fU, 511U, 511U, 256U, 0x6c33d985bcdc36deULL },
@@ -1069,10 +1069,10 @@ static const struct nnp_abi_table_spec NNP_CANONICAL_TABLES[NNP_CANONICAL_TABLE_
 
 
 static const uint8_t NNP_C11_ABI_HEADER_SHA256[32] = {
-	0xa1U, 0x0dU, 0x68U, 0x39U, 0x78U, 0x07U, 0x1fU, 0x52U,
-	0x47U, 0xe6U, 0x4aU, 0xdfU, 0x3aU, 0x00U, 0xfaU, 0x5dU,
-	0xe4U, 0xb7U, 0x13U, 0xe2U, 0x2cU, 0x1eU, 0x5bU, 0x11U,
-	0xa1U, 0xfaU, 0x86U, 0x1dU, 0x37U, 0x2bU, 0x0fU, 0xfdU
+	0x5aU, 0x69U, 0x8dU, 0x3eU, 0xf6U, 0x9bU, 0xd8U, 0x48U,
+	0x85U, 0xd6U, 0x26U, 0x25U, 0x78U, 0x88U, 0x04U, 0xb7U,
+	0xf9U, 0x9cU, 0x62U, 0x3aU, 0xc4U, 0x13U, 0xacU, 0x6cU,
+	0x07U, 0x7bU, 0x48U, 0x6cU, 0xe4U, 0x97U, 0xf7U, 0x73U
 };
 
 #endif /* NNP_GENERATED_HW_ABI_H */

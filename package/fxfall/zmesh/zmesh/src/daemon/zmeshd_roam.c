@@ -257,16 +257,10 @@ zmeshd_roam_observe_sta(struct zmeshd_roam_engine *eng,
 	}
 
 	band = parse_band_idx(cli->band);
-	if (cli->band[0] && band >= 1U)
-		e->cap_flags |= ZMESH_STA_CAP_DUAL_BAND;
-	if (cli->btm_capable)
-		e->cap_flags |= ZMESH_STA_CAP_BTM;
-	if (cli->rrm_capable)
-		e->cap_flags |= ZMESH_STA_CAP_RRM;
-
 	owner_changed = (!zmesh_mac_is_zero(e->owner_al) &&
 			 memcmp(e->owner_al, owner_al, 6U) != 0);
-	/* Prevent dying ghost STA on old AP from hijacking owner_al back during post-roam window */
+	/* Prevent dying ghost STA on old AP from hijacking owner_al or overwriting
+	 * capabilities during the post-roam protection window. */
 	if (owner_changed && e->has_rssi && cli->signal_dbm != 0 &&
 	    now_ms >= e->assoc_since_ms && (now_ms - e->assoc_since_ms) < 6000ULL) {
 		int8_t cand_norm = zmesh_sanitize_rssi_dbm((int)cli->signal_dbm,
@@ -277,6 +271,22 @@ zmeshd_roam_observe_sta(struct zmeshd_roam_engine *eng,
 			return e;
 		}
 	}
+
+	if (cli->band[0] && band >= 1U)
+		e->cap_flags |= ZMESH_STA_CAP_DUAL_BAND;
+	if (cli->btm_cap_known) {
+		/* Positive capability report: known-supported or known-unsupported.
+		 * Do not leave a stale BTM bit when a later report says unsupported. */
+		e->cap_flags |= ZMESH_STA_CAP_BTM_KNOWN;
+		if (cli->btm_capable)
+			e->cap_flags |= ZMESH_STA_CAP_BTM;
+		else
+			e->cap_flags &= (uint8_t)~ZMESH_STA_CAP_BTM;
+	} else if (cli->btm_capable) {
+		e->cap_flags |= ZMESH_STA_CAP_BTM;
+	}
+	if (cli->rrm_capable)
+		e->cap_flags |= ZMESH_STA_CAP_RRM;
 	if (owner_changed || zmesh_mac_is_zero(e->owner_al)) {
 		if (owner_changed) {
 			memcpy(e->prev_owner_al, e->owner_al, 6U);
@@ -623,6 +633,10 @@ void zmeshd_roam_mark_btm_sent(struct zmeshd_roam_engine *eng,
 		e->btm_inflight = true;
 		e->btm_was_hard = is_hard;
 		e->btm_sent_ms  = now_ms;
+		if (dst_al)
+			memcpy(e->btm_target_al, dst_al, 6U);
+		else
+			memset(e->btm_target_al, 0, 6U);
 		if (dst_bssid)
 			memcpy(e->btm_target_bssid, dst_bssid, 6U);
 		if (e->has_rssi)
@@ -659,7 +673,7 @@ void zmeshd_roam_on_btm_report(struct zmeshd_roam_engine *eng,
 		roam_move_done(eng, e, now_ms);
 		zmeshd_roam_push_trace(eng, now_ms, "btm_accept",
 				       sta_mac, e->owner_al, e->bssid,
-				       e->owner_al,
+				       !zmesh_mac_is_zero(e->btm_target_al) ? e->btm_target_al : e->owner_al,
 				       (opt_target_bssid && !zmesh_mac_is_zero(opt_target_bssid)) ?
 				       opt_target_bssid : e->btm_target_bssid,
 				       zmeshd_roam_smoothed_dbm(e));
@@ -771,7 +785,8 @@ void zmeshd_roam_on_datapath_roam(struct zmeshd_roam_engine *eng,
 	roam_move_done(eng, e, now_ms);
 	zmeshd_roam_push_trace(eng, now_ms, "btm_accept",
 			       sta_mac, e->owner_al, e->bssid,
-			       e->owner_al, e->btm_target_bssid,
+			       !zmesh_mac_is_zero(e->btm_target_al) ? e->btm_target_al : e->owner_al,
+			       e->btm_target_bssid,
 			       zmeshd_roam_smoothed_dbm(e));
 }
 
@@ -1131,6 +1146,15 @@ static bool evaluate_one_sta_plan(const struct zmeshd_roam_engine *eng,
 		  (cur_rssi <= -84) &&
 		  (e->critical_low_since_ms != 0ULL) &&
 		  (now_ms >= e->critical_low_since_ms + ZMESH_ROAM_HARD_DWELL_MS);
+
+	/* Soft BTM (disassoc_imminent=0) to a STA positively known not to support
+	 * 802.11v BSS Transition is pointless: the client rejects it and only
+	 * steering counters grow. Unknown capability (old agents without
+	 * STA_CAPS) must not block normal steering; hard BTM and pin moves stay. */
+	if (!is_hard && !pin_move &&
+	    (e->cap_flags & ZMESH_STA_CAP_BTM_KNOWN) != 0U &&
+	    (e->cap_flags & ZMESH_STA_CAP_BTM) == 0U)
+		return false;
 
 	memset(plan_out, 0, sizeof(*plan_out));
 	plan_out->src_slot         = cur->slot;

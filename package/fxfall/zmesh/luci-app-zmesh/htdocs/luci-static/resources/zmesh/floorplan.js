@@ -380,14 +380,12 @@ function getPlanId() {
 }
 
 function setPlanId(id) {
-	if (id === 'custom') {
-		if (getCustomPlan())
-			storeSet(PLAN_KEY, 'custom');
-		else
-			storeSet(PLAN_KEY, DEFAULT_TEMPLATE_ID);
-		return;
-	}
-	storeSet(PLAN_KEY, findTemplate(id) ? id : DEFAULT_TEMPLATE_ID);
+	var planId = validPlanIdOrDefault(id);
+	/* In a multi-floor layout the floor list also drives switching and import. */
+	if (storeGet(FLOORS_KEY))
+		updateFloor(getActiveFloorIndex(), { planId: planId });
+	else
+		storeSet(PLAN_KEY, planId);
 }
 
 function sanitizeDataUrl(url) {
@@ -447,7 +445,7 @@ function saveCustomPlan(dataUrl, name, imgW, imgH) {
 	if (payload.length > 650000)
 		throw new Error(_('Could not save the floor plan: image is too large for router storage. Try a smaller image.'));
 	storeSet(CUSTOM_KEY, payload);
-	storeSet(PLAN_KEY, 'custom');
+	setPlanId('custom');
 	clearDevicePositions('custom');
 	resetPlanEdits('custom');
 	return getCustomPlan();
@@ -455,6 +453,9 @@ function saveCustomPlan(dataUrl, name, imgW, imgH) {
 
 function clearCustomPlan() {
 	storeRemove(CUSTOM_KEY);
+	/* Drop stale bindings before a different image is uploaded. */
+	if (storeGet(FLOORS_KEY))
+		saveFloors(listFloors());
 	if (storeGet(PLAN_KEY) === 'custom')
 		storeSet(PLAN_KEY, DEFAULT_TEMPLATE_ID);
 	clearDevicePositions('custom');
@@ -2688,8 +2689,7 @@ function sanitizeFloorName(name, fallback) {
 }
 
 function validPlanIdOrDefault(pid, hasCustom) {
-	var customReady = (hasCustom !== undefined) ? !!hasCustom : !!getCustomPlan();
-	if (pid === 'custom' && customReady)
+	if (pid === 'custom' && (hasCustom !== undefined ? hasCustom : getCustomPlan()))
 		return 'custom';
 	return findTemplate(pid) ? pid : DEFAULT_TEMPLATE_ID;
 }
@@ -2742,7 +2742,7 @@ function saveFloors(obj) {
 
 function applyFloorPlan(item) {
 	if (item)
-		setPlanId(item.planId);
+		storeSet(PLAN_KEY, item.planId);
 }
 
 function getActiveFloorIndex() {
@@ -3136,6 +3136,7 @@ return baseclass.extend({
 	setLayoutMode: setLayoutMode,
 	getPlanId: getPlanId,
 	setPlanId: setPlanId,
+	buildPlanById: buildPlanById,
 	getActivePlan: getActivePlan,
 	parseImageDimensions: parseImageDimensions,
 	isImageSizeWithinLimits: isImageSizeWithinLimits,

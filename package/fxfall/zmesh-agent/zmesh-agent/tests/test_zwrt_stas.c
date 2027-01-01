@@ -541,8 +541,8 @@ static __attribute__((noinline)) void check_client_caps(void)
 	zput("hostapd.phy0.0-ap1", reply);
 	sample_clients(st, 2U);
 	assert(zlines("client_calls") == 2U);
-	assert(st[0].wifi_gen == 6U && st[0].rrm_capable && st[0].btm_capable);
-	assert(st[1].wifi_gen == 5U && !st[1].rrm_capable && !st[1].btm_capable);
+	assert(st[0].wifi_gen == 6U && st[0].rrm_capable && st[0].btm_cap_known && st[0].btm_capable);
+	assert(st[1].wifi_gen == 5U && !st[1].rrm_capable && st[1].btm_cap_known && !st[1].btm_capable);
 	assert(zwrt_collect_stas(st, ZMESH_MAX_AGENT_STAS, &n) == ZMESH_OK && n == 2U);
 	assert(zlines("client_calls") == 0U);
 	check_failed_sample();
@@ -554,18 +554,18 @@ static __attribute__((noinline)) void check_client_caps(void)
 		       "\"extended_capabilities\":[0,1,40]}}}", mac);
 	zput("hostapd.phy0.0-ap1", reply);
 	sample_clients(st, 2U);
-	assert(st[0].wifi_gen == 4U && st[0].rrm_capable && !st[0].btm_capable);
-	assert(st[1].wifi_gen == 7U && !st[1].rrm_capable && st[1].btm_capable);
+	assert(st[0].wifi_gen == 4U && st[0].rrm_capable && !st[0].btm_cap_known && !st[0].btm_capable);
+	assert(st[1].wifi_gen == 7U && !st[1].rrm_capable && st[1].btm_cap_known && st[1].btm_capable);
 	(void)zlines("sta.phy0.0-ap1");
 	(void)snprintf(reply, sizeof(reply), "{\"clients\":{\"%s\":{\"he\":true}}}", other);
 	zput("hostapd.phy0.0-ap0", reply);
 	sample_clients(st, 1U);
-	assert(!st[0].wifi_gen && !st[0].rrm_capable && !st[0].btm_capable);
+	assert(!st[0].wifi_gen && !st[0].rrm_capable && !st[0].btm_cap_known && !st[0].btm_capable);
 	for (i = 0U; i < sizeof(bad) / sizeof(bad[0]); ++i) {
 		(void)snprintf(reply, sizeof(reply), "{\"clients\":{\"%s\":{%s}}}", mac, bad[i]);
 		zput("hostapd.phy0.0-ap0", reply);
 		sample_clients(st, 1U);
-		assert(!st[0].wifi_gen && !st[0].rrm_capable && !st[0].btm_capable);
+		assert(!st[0].wifi_gen && !st[0].rrm_capable && !st[0].btm_cap_known && !st[0].btm_capable);
 	}
 	(void)snprintf(reply, sizeof(reply), "{\"clients\":{\"%s\":{\"he\":true}}}", mac);
 	zput("hostapd.phy0.0-ap0", reply);
@@ -600,6 +600,183 @@ static __attribute__((noinline)) void check_client_caps(void)
 	(void)zlines("hang");
 	(void)zlines("sta.phy0.0-ap0");
 	printf("[PASS] client capabilities: per BSS, live association, missing and invalid reports\n");
+}
+
+
+/* Real backend_zwrt ubus parsing -> 1905 STA_CAPS encoding across fixed HE cases,
+ * legacy controller fallback, controller switch reset, and failed iw refresh. */
+static __attribute__((noinline)) void check_btm_known_he_wire(void)
+{
+	static struct zmesh_agent_ctx ag;
+	static struct zmesh_tlv_index tlvs;
+	static uint8_t req[256], reply[ZMESH_1905_MTU];
+	static char rows[256], ubus_js[256];
+	const uint8_t addr[6] = { 2, 0, 0, 0, 1, 12 };
+	const uint8_t ctrl_new[6] = { 2, 0, 0, 0, 0, 1 };
+	const uint8_t ctrl_old[6] = { 2, 0, 0, 0, 0, 2 };
+	char mac[18];
+	struct zmesh_ext_caps_msg ec;
+	struct zmesh_cmdu_hdr hdr;
+	const uint8_t *caps;
+	size_t rlen = 0U, len = 0U, plen = 0U, c;
+	static const struct {
+		const char *label;
+		const char *fields;
+		uint8_t want_gen;
+		bool want_known;
+		bool want_btm;
+		bool want_new_tlv;
+		uint8_t want_new_byte;
+		bool want_old_tlv;
+		uint8_t want_old_byte;
+	} cases[] = {
+		{ "HE missing ext_capab", "\"he\":true",
+		  6U, false, false, true, 6U, true, 6U },
+		{ "HE short ext_capab", "\"he\":true,\"extended_capabilities\":[0,0]",
+		  6U, false, false, true, 6U, true, 6U },
+		{ "HE explicit unsupported", "\"he\":true,\"extended_capabilities\":[0,0,16]",
+		  6U, true, false, true, (uint8_t)(6U | ZMESH_STA_BTM_KNOWN), true, 6U },
+		{ "HE explicit supported", "\"he\":true,\"extended_capabilities\":[0,0,8]",
+		  6U, true, true, true, (uint8_t)(6U | ZMESH_STA_BTM | ZMESH_STA_BTM_KNOWN),
+		  true, (uint8_t)(6U | ZMESH_STA_BTM) },
+		{ "non-HT explicit unsupported", "\"extended_capabilities\":[0,0,0]",
+		  0U, true, false, true, ZMESH_STA_BTM_KNOWN, false, 0U },
+	};
+	unsigned mode;
+
+	zmesh_format_mac(addr, mac);
+	(void)snprintf(rows, sizeof(rows),
+		       "Station %s\n\tauthorized: yes\n\tassociated: yes\n"
+		       "\tsignal: -58 dBm\n\ttx bitrate: 1201.0 MBit/s HE-MCS 11\n"
+		       "\trx bitrate: 864.0 MBit/s\n\tconnected time: 31 seconds\n", mac);
+	zput("sta.phy0.0-ap0", rows);
+	(void)zlines("sta.phy0.0-ap1");
+	(void)zlines("hostapd.phy0.0-ap1");
+
+	for (mode = 0U; mode < 2U; ++mode) {
+		const bool neg = (mode == 0U);
+		const uint8_t *ctrl = neg ? ctrl_new : ctrl_old;
+
+		zmesh_agent_init(&ag, "br-lan", g_zt);
+		assert(zmesh_agent_register_backend(&ag, zmesh_agent_backend_zwrt_ops()) == ZMESH_OK);
+		memset(&ec, 0, sizeof(ec));
+		ec.caps_bitmap = ZMESH_EXT_CAP_CONTROLLER_READY |
+				 (neg ? ZMESH_EXT_CAP_STA_BTM_KNOWN : 0U);
+		ec.role = ZMESH_ROLE_CONTROLLER;
+		ec.proto_mode = ZMESH_PROTO_MODE_ZMESH_EXT;
+		assert(zmesh_1905_build_autocfg_resp(req, sizeof(req), &rlen, 1U,
+						     ZMESH_1905_BAND_5G, &ec) == ZMESH_OK);
+		assert(zmesh_agent_handle_cmdu(&ag, ctrl, req, rlen, reply, sizeof(reply), &len) == ZMESH_OK);
+		if (neg)
+			assert((ag.controller_ext_caps & ZMESH_EXT_CAP_STA_BTM_KNOWN) != 0U);
+		else
+			assert((ag.controller_ext_caps & ZMESH_EXT_CAP_STA_BTM_KNOWN) == 0U);
+
+		for (c = 0U; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+			struct zmesh_cmdu_writer w;
+			unsigned q;
+
+			(void)snprintf(ubus_js, sizeof(ubus_js), "{\"clients\":{\"%s\":{%s}}}",
+				       mac, cases[c].fields);
+			zput("hostapd.phy0.0-ap0", ubus_js);
+			for (q = 0U; q < 2U; ++q) {
+				uint16_t qt = (q == 0U) ? ZMESH_CMDU_AP_METRICS_QUERY : ZMESH_CMDU_ASSOC_STA_METRICS_Q;
+				bool want_tlv = neg ? cases[c].want_new_tlv : cases[c].want_old_tlv;
+				uint8_t want_byte = neg ? cases[c].want_new_byte : cases[c].want_old_byte;
+
+				g_due.sta = 0ULL;
+				zmesh_cmdu_init(&w, req, sizeof(req), qt, (uint16_t)(10U + q),
+						ZMESH_1905_FLAG_LAST_FRAG);
+				assert(zmesh_cmdu_finish(&w, &rlen) == ZMESH_OK);
+				assert(zmesh_agent_handle_cmdu(&ag, ctrl, req, rlen,
+							       reply, sizeof(reply), &len) == ZMESH_OK);
+				assert(ag.sta_count == 1U);
+				assert(ag.stas[0].wifi_gen == cases[c].want_gen);
+				assert(ag.stas[0].btm_cap_known == cases[c].want_known);
+				assert(ag.stas[0].btm_capable == cases[c].want_btm);
+				assert(zmesh_cmdu_parse(reply, len, &hdr, &tlvs) == ZMESH_OK);
+				caps = zmesh_ext_find_sub(&tlvs, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+				if (want_tlv)
+					assert(caps && plen == 1U && caps[0] == want_byte);
+				else
+					assert(!caps);
+			}
+		}
+
+		/* While ctrl_new is pinned with bit 27, queries from a different/legacy
+		 * src_mac must not receive reserved bit 6 (0x06 vs 0x46). */
+		if (neg) {
+			struct zmesh_cmdu_writer w;
+			unsigned q;
+
+			(void)snprintf(ubus_js, sizeof(ubus_js),
+				       "{\"clients\":{\"%s\":{\"he\":true,\"extended_capabilities\":[0,0,16]}}}", mac);
+			zput("hostapd.phy0.0-ap0", ubus_js);
+			for (q = 0U; q < 2U; ++q) {
+				uint16_t qt = (q == 0U) ? ZMESH_CMDU_AP_METRICS_QUERY : ZMESH_CMDU_ASSOC_STA_METRICS_Q;
+
+				g_due.sta = 0ULL;
+				zmesh_cmdu_init(&w, req, sizeof(req), qt, (uint16_t)(60U + q),
+						ZMESH_1905_FLAG_LAST_FRAG);
+				assert(zmesh_cmdu_finish(&w, &rlen) == ZMESH_OK);
+				assert(zmesh_agent_handle_cmdu(&ag, ctrl_old, req, rlen,
+							       reply, sizeof(reply), &len) == ZMESH_OK);
+				assert(zmesh_cmdu_parse(reply, len, &hdr, &tlvs) == ZMESH_OK);
+				caps = zmesh_ext_find_sub(&tlvs, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+				assert(caps && plen == 1U && caps[0] == 6U);
+
+				g_due.sta = 0ULL;
+				zmesh_cmdu_init(&w, req, sizeof(req), qt, (uint16_t)(70U + q),
+						ZMESH_1905_FLAG_LAST_FRAG);
+				assert(zmesh_cmdu_finish(&w, &rlen) == ZMESH_OK);
+				assert(zmesh_agent_handle_cmdu(&ag, ctrl_new, req, rlen,
+							       reply, sizeof(reply), &len) == ZMESH_OK);
+				assert(zmesh_cmdu_parse(reply, len, &hdr, &tlvs) == ZMESH_OK);
+				caps = zmesh_ext_find_sub(&tlvs, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+				assert(caps && plen == 1U && caps[0] == (uint8_t)(6U | ZMESH_STA_BTM_KNOWN));
+			}
+
+			/* Verify failed iw refresh clears btm_cap_known as well. */
+			assert(ag.stas[0].btm_cap_known);
+			zput("iw_error", "");
+			g_due.sta = 0ULL;
+			zmesh_cmdu_init(&w, req, sizeof(req), ZMESH_CMDU_ASSOC_STA_METRICS_Q, 99U,
+					ZMESH_1905_FLAG_LAST_FRAG);
+			assert(zmesh_cmdu_finish(&w, &rlen) == ZMESH_OK);
+			assert(zmesh_agent_handle_cmdu(&ag, ctrl, req, rlen,
+						       reply, sizeof(reply), &len) == ZMESH_OK);
+			assert(!ag.stas[0].btm_cap_known && !ag.stas[0].btm_capable && !ag.stas[0].wifi_gen);
+			(void)zlines("iw_error");
+
+			/* Switching/releasing controller clears negotiated EXT_CAPS. */
+			zmesh_agent_release_controller(&ag);
+			assert(ag.controller_ext_caps == 0U);
+			memset(&ec, 0, sizeof(ec));
+			ec.caps_bitmap = ZMESH_EXT_CAP_CONTROLLER_READY;
+			ec.role = ZMESH_ROLE_CONTROLLER;
+			ec.proto_mode = ZMESH_PROTO_MODE_ZMESH_EXT;
+			assert(zmesh_1905_build_autocfg_resp(req, sizeof(req), &rlen, 2U,
+							     ZMESH_1905_BAND_5G, &ec) == ZMESH_OK);
+			assert(zmesh_agent_handle_cmdu(&ag, ctrl_old, req, rlen,
+						       reply, sizeof(reply), &len) == ZMESH_OK);
+			assert((ag.controller_ext_caps & ZMESH_EXT_CAP_STA_BTM_KNOWN) == 0U);
+			(void)snprintf(ubus_js, sizeof(ubus_js),
+				       "{\"clients\":{\"%s\":{\"he\":true,\"extended_capabilities\":[0,0,16]}}}", mac);
+			zput("hostapd.phy0.0-ap0", ubus_js);
+			g_due.sta = 0ULL;
+			zmesh_cmdu_init(&w, req, sizeof(req), ZMESH_CMDU_ASSOC_STA_METRICS_Q, 100U,
+					ZMESH_1905_FLAG_LAST_FRAG);
+			assert(zmesh_cmdu_finish(&w, &rlen) == ZMESH_OK);
+			assert(zmesh_agent_handle_cmdu(&ag, ctrl_old, req, rlen,
+						       reply, sizeof(reply), &len) == ZMESH_OK);
+			assert(zmesh_cmdu_parse(reply, len, &hdr, &tlvs) == ZMESH_OK);
+			caps = zmesh_ext_find_sub(&tlvs, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+			assert(caps && plen == 1U && caps[0] == 6U);
+		}
+	}
+	(void)zlines("sta.phy0.0-ap0");
+	(void)zlines("hostapd.phy0.0-ap0");
+	printf("[PASS] BTM_KNOWN HE wire matrix: missing/short/unsupported/supported/legacy/release/iw-error\n");
 }
 
 static struct zmesh_radio_cfg_ir *set_radio(struct zmesh_intent_ir *in, uint8_t band, uint8_t set)
@@ -1524,6 +1701,7 @@ static void check_fakes(const char *dir)
 	g_root_commands = true;
 	check_live();
 	check_client_caps();
+	check_btm_known_he_wire();
 	check_btm();
 	if (system("uci -q show wireless >/dev/null") == 0) {
 		check_settings();

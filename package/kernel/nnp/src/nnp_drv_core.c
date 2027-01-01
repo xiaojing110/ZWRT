@@ -755,7 +755,7 @@ int nnp_drv_configure_port_attrs(struct nnp_driver *drv, uint8_t hw_port,
 		flags16 &= (uint16_t)(~NNP_SDT0_W1_FLAG_NAT66_MODE);
 	epoch16 = (uint16_t)(drv_le16(&drv->sdt0_mgr.rows[hw_port][14]) + 1U);
 
-	/* Preserve `word2[19:16]` (`roam_gen4`), `word2[23:22]` (`woe_chip_mode2`), `word2[25:24]` (`xlate_en`), & `word2[29:26]` (`tnl_rss/l2_bridge/non_ip_deny/comp_lan_0703`) */
+	/* Preserve `word2[19:16]` (`roam_gen4`), `word2[23:22]` (`woe_chip_mode2`), `word2[25:24]` (`xlate_en`), & `word2[30:26]` (`tnl_rss/l2_bridge/non_ip_deny/comp_lan_0703/strict_untagged`) */
 	{
 		const uint32_t preserve_w2 = NNP_NNP_SDT0_W2_ROAM_GEN4_MASK |
 					     NNP_XLATE_SDT0_W2_FTTR_PHYS_PORT_MASK |
@@ -765,7 +765,8 @@ int nnp_drv_configure_port_attrs(struct nnp_driver *drv, uint8_t hw_port,
 					     NNP_XLATE_SDT0_W2_TNL_RSS_EN |
 					     NNP_XLATE_SDT0_W2_L2_BRIDGE_EN |
 					     NNP_XLATE_SDT0_W2_L2_NON_IP_DENY |
-					     NNP_XLATE_SDT0_W2_COMP_LAN_0703;
+					     NNP_XLATE_SDT0_W2_COMP_LAN_0703 |
+					     NNP_FW_BF_SDT0_W2_L2_STRICT_UNTAGGED_MASK;
 		uint32_t old_w2 = drv_le32(&drv->sdt0_mgr.rows[hw_port][8]);
 		uint32_t eff_w2 = (old_w2 & preserve_w2) |
 				  (default_policer_id & ~preserve_w2);
@@ -966,20 +967,33 @@ int nnp_drv_set_port_default_vid(struct nnp_driver *drv, uint8_t hw_port,
 				    &default_vid12, false);
 }
 
-int nnp_drv_set_port_l2_config(struct nnp_driver *drv, uint8_t hw_port,
-			       bool enable, bool comp_lan_0703,
-			       uint16_t default_vid12, bool force)
+int nnp_drv_set_port_l2_config_ex(struct nnp_driver *drv, uint8_t hw_port,
+				  bool enable, bool comp_lan_0703,
+				  bool strict_untagged,
+				  uint16_t default_vid12, bool force)
 {
 	uint32_t mask = NNP_FW_BF_SDT0_W2_L2_BRIDGE_EN_MASK |
 			NNP_FW_BF_SDT0_W2_L2_NON_IP_DENY_MASK |
-			NNP_FW_BF_SDT0_W2_COMP_LAN_0703_MASK;
+			NNP_FW_BF_SDT0_W2_COMP_LAN_0703_MASK |
+			NNP_FW_BF_SDT0_W2_L2_STRICT_UNTAGGED_MASK;
 	uint32_t set_m = enable ? nnp_fw_pack_sdt0_w2_l2_bridge_en(1U) :
 				  nnp_fw_pack_sdt0_w2_l2_non_ip_deny(1U);
 
 	if (enable && comp_lan_0703)
 		set_m |= nnp_fw_pack_sdt0_w2_comp_lan_0703(1U);
+	if (enable && strict_untagged)
+		set_m |= nnp_fw_pack_sdt0_w2_l2_strict_untagged(1U);
 	return drv_sdt0_update_port(drv, hw_port, mask, set_m,
 				    &default_vid12, force);
+}
+
+int nnp_drv_set_port_l2_config(struct nnp_driver *drv, uint8_t hw_port,
+			       bool enable, bool comp_lan_0703,
+			       uint16_t default_vid12, bool force)
+{
+	return nnp_drv_set_port_l2_config_ex(drv, hw_port, enable,
+					     comp_lan_0703, false,
+					     default_vid12, force);
 }
 
 int nnp_drv_set_port_comp_lan_0703_enable(struct nnp_driver *drv,

@@ -837,6 +837,30 @@ static void test_t2d_radio_state_and_metrics(void)
 	assert(zmesh_cmdu_parse(buf, len, &hdr, &tl) == ZMESH_OK);
 	assert(!zmesh_tlv_find(&tl, ZMESH_TLV_ASSOC_STA_LINK_METRIC) && !zmesh_tlv_find_vendor(&tl, oui));
 
+	/* ZMESH_STA_FT (0x20) emitted only when allow_ft is negotiated */
+	st[3].ft_capable = true;
+	assert(zmesh_1905_build_sta_metrics_resp(buf, sizeof(buf), &len, 9U, st,
+					 ZMESH_MAX_AGENT_STAS, st[3].mac) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(buf, len, &hdr, &tl) == ZMESH_OK);
+	p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+	assert(p && plen == 1U && *p == 0x1FU);
+	assert(zmesh_1905_build_sta_metrics_resp_ex(buf, sizeof(buf), &len, 10U, st,
+					    ZMESH_MAX_AGENT_STAS, st[3].mac, ZMESH_STA_FT) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(buf, len, &hdr, &tl) == ZMESH_OK);
+	p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+	assert(p && plen == 1U && *p == 0x3FU);
+	assert(zmesh_1905_build_ap_metrics_resp_ex(buf, sizeof(buf), &len, 11U, r, 1U,
+					   &st[3], 1U, ZMESH_STA_FT) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(buf, len, &hdr, &tl) == ZMESH_OK);
+	p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+	assert(p && plen == 1U && *p == 0x3FU);
+	assert(zmesh_1905_build_ap_metrics_resp_ex(buf, sizeof(buf), &len, 12U, r, 1U,
+					   &st[3], 1U, 0U) == ZMESH_OK);
+	assert(zmesh_cmdu_parse(buf, len, &hdr, &tl) == ZMESH_OK);
+	p = zmesh_ext_find_sub(&tl, ZMESH_EXT_SUB_STA_CAPS, NULL, &plen);
+	assert(p && plen == 1U && *p == 0x1FU);
+	st[3].ft_capable = false;
+
 	/* A backend without live state: no such TLV */
 	r[0].valid = 0U;
 	assert(zmesh_1905_build_ap_metrics_resp(buf, sizeof(buf), &len, 3U, r, 1U,
@@ -1399,6 +1423,93 @@ static void test_t6_isp_wan_guard_mgmt_vlan(const char *root)
 	printf("[PASS] T6: ISP-WAN guard ignores the FTTR management VLAN, blocks a routed PON WAN\n");
 }
 
+static void test_t7_yield_decoupled_from_auto_adopt(const char *root)
+{
+	static struct zmesh_fttr_adopt_ctx fc;
+	char zm[256], zt[256], ft[256], fts[256], ftd[256], reason[96];
+
+	(void)snprintf(zm, sizeof(zm), "%s/etc/config/zmesh", root);
+	(void)snprintf(zt, sizeof(zt), "%s/etc/config/zte_mesh", root);
+	(void)snprintf(ft, sizeof(ft), "%s/etc/config/zte_fttr", root);
+	(void)snprintf(fts, sizeof(fts), "%s/tmp/zte-fttr-status.json", root);
+	(void)snprintf(ftd, sizeof(ftd), "%s/sys/class/net/fttr0", root);
+
+	(void)unlink(zt);
+	(void)unlink(ft);
+	(void)unlink(fts);
+	(void)rmdir(ftd);
+
+	/* fc->enabled = false simulates auto_adopt_fttr=0 (no --fttr-adopt) */
+	zmesh_fttr_adopt_init(&fc, "br-lan", false, true, false);
+	zmesh_fttr_adopt_set_paths(&fc, root, "/tmp/nonexistent-pond.sock");
+
+	/* 1. Local zmesh controller yields even when fc->enabled == false */
+	write_text(zm,
+		   "config zmesh 'global'\n"
+		   "\toption enabled '1'\n"
+		   "\toption role 'controller'\n"
+		   "\toption passphrase 'secret-psk'\n"
+		   "\toption auto_adopt_fttr '0'\n");
+	assert(zmesh_fttr_should_yield(&fc, reason, sizeof(reason)));
+	assert(zmesh_fttr_yield_tick(&fc, 10000ULL));
+	assert(fc.state == ZMESH_FTTR_ST_YIELDED);
+	assert(strstr(fc.last_reason, "role=controller") != NULL);
+
+	/* 2. Switching to role=agent un-yields cleanly on next yield tick */
+	write_text(zm,
+		   "config zmesh 'global'\n"
+		   "\toption enabled '0'\n"
+		   "\toption role 'agent'\n"
+		   "\toption auto_adopt_fttr '0'\n");
+	assert(!zmesh_fttr_yield_tick(&fc, 15000ULL));
+	assert(fc.state == ZMESH_FTTR_ST_IDLE);
+	assert(fc.last_reason[0] == '\0');
+
+	/* 3. Legacy zte_mesh controller yields with fc->enabled == false */
+	write_text(zt, "config mesh 'global'\n\toption enabled '1'\n\toption role 'controller'\n");
+	assert(zmesh_fttr_yield_tick(&fc, 20000ULL));
+	assert(fc.state == ZMESH_FTTR_ST_YIELDED);
+	(void)unlink(zt);
+
+	/* 4. Active zte-fttrd master yields with fc->enabled == false */
+	write_text(fts, "{\"laser_on\":true,\"online_count\":1}\n");
+	assert(zmesh_fttr_yield_tick(&fc, 25000ULL));
+	assert(fc.state == ZMESH_FTTR_ST_YIELDED);
+	(void)unlink(fts);
+
+	/* 5. Boot-order race: zte_fttr enabled=1 + fttr0 present yields before zte-fttrd starts */
+	mkdir_p(ftd);
+	write_text(ft, "config fttr 'global'\n\toption enabled '1'\n");
+	assert(zmesh_fttr_yield_tick(&fc, 30000ULL));
+	assert(fc.state == ZMESH_FTTR_ST_YIELDED);
+
+	/* 5b. fttr_cascade=1 still allows daisy-chain agent */
+	write_text(zm,
+		   "config zmesh 'global'\n"
+		   "\toption enabled '0'\n"
+		   "\toption role 'agent'\n"
+		   "\toption auto_adopt_fttr '0'\n"
+		   "\toption fttr_cascade '1'\n");
+	assert(!zmesh_fttr_yield_tick(&fc, 35000ULL));
+	assert(fc.state == ZMESH_FTTR_ST_IDLE);
+
+	/* 5c. zte_fttr disabled does not yield even if fttr0 exists */
+	write_text(zm,
+		   "config zmesh 'global'\n"
+		   "\toption enabled '0'\n"
+		   "\toption role 'agent'\n"
+		   "\toption auto_adopt_fttr '0'\n");
+	write_text(ft, "config fttr 'global'\n\toption enabled '0'\n");
+	assert(!zmesh_fttr_yield_tick(&fc, 40000ULL));
+	assert(fc.state == ZMESH_FTTR_ST_IDLE);
+
+	(void)unlink(ft);
+	(void)unlink(zm);
+	(void)rmdir(ftd);
+	zmesh_fttr_adopt_close(&fc);
+	printf("[PASS] T7: #976 controller/FTTR yield stays active with auto_adopt_fttr=0 & boot-order guard\n");
+}
+
 int main(void)
 {
 	char root[96];
@@ -1418,6 +1529,7 @@ int main(void)
 	test_t5_fttr_hardening_and_slave_yield_fix(root);
 	test_fttr_disable_flags(root);
 	test_t6_isp_wan_guard_mgmt_vlan(root);
+	test_t7_yield_decoupled_from_auto_adopt(root);
 
 	printf("[PASS] All ZWRT + FTTR Scheme A counter-proof tests passed!\n");
 	return 0;
