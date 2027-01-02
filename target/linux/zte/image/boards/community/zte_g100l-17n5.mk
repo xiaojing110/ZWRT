@@ -29,6 +29,7 @@ define Device/zte_g100l-17n5
   KERNEL_SIZE := 16384k
   DEVICE_PACKAGES += \
 	kmod-zte-zx279201 \
+	kmod-jl4201 \
 	kmod-mt7996e \
 	kmod-mt7990-firmware \
 	kmod-zte-nnp-wed \
