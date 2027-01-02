@@ -927,9 +927,17 @@ static int jl4201_config_init(struct phy_device *phydev)
 	if (ret)
 		phydev_warn(phydev, "SRAM patch load failed: %d\n", ret);
 
-	/* set the serdes interface option */
+	/* set the serdes interface option: vendor interface_mode_set
+	 * = enable_set(0) [BMCR power-down] -> option write -> enable_set(1)
+	 */
+	ret = genphy_suspend(phydev);
+	if (ret)
+		return ret;
 	ret = jl4201_serdes_option_apply(phydev,
 					 JL4201_SERDES_OPT_2500BX_SGMII);
+	if (ret)
+		return ret;
+	ret = genphy_resume(phydev);
 	if (ret)
 		return ret;
 
