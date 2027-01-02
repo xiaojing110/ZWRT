@@ -784,7 +784,7 @@ static int jl4201_serdes_option_apply(struct phy_device *phydev, int opt)
 
 static int jl4201_sram_patch_load(struct phy_device *phydev)
 {
-	int val, i, ret;
+	int val, idx, ret;
 	int nwords = JL4201_SRAM_PATCH_WORDS;
 
 	/* proxy window: mode 0 */
@@ -812,50 +812,78 @@ static int jl4201_sram_patch_load(struct phy_device *phydev)
 		return -EIO;
 	}
 
-	/* write patch records: 9 words each to MMD31 regs 0xfff1-0xfff8 + 0xfff0 */
-	for (i = 0; i + JL4201_RECORD_WORDS <= nwords; i += JL4201_RECORD_WORDS) {
-		const u16 *rec = &jl4201_sram_patch[i];
+	/*
+	 * Vendor write loop (jl_phy_4201_patch_load 0x3d4..0x4e0):
+	 *   first: 0xfff1 = w[0] | 0x8000, 0xfff0 = w[1]; check w[2]
+	 *   then:  idx += 9; if w[idx] == 0xBEEF stop;
+	 *          0xfff1 = w[idx]       0xfff2 = w[idx-8] ..
+	 *          0xfff8 = w[idx-2]     0xfff0 = w[idx-1]
+	 * Only the very first word is OR'ed with 0x8000.
+	 */
+	ret = phy_write_mmd(phydev, JL4201_DEV_PROXY, JL4201_PROXY_REG_DATA1,
+			    jl4201_sram_patch[0] | 0x8000);
+	if (ret)
+		return ret;
+	ret = phy_write_mmd(phydev, JL4201_DEV_PROXY, JL4201_PROXY_REG_DATA0,
+			    jl4201_sram_patch[1]);
+	if (ret)
+		return ret;
 
-		/* 0xBEEF is at an even word index: the record's first word */
-		if (rec[0] == 0xBEEF)
-			break;
+	if (jl4201_sram_patch[2] != 0xBEEF) {
+		idx = 2;
+		for (;;) {
+			idx += 9;
+			if (idx >= nwords)
+				break;
+			if (jl4201_sram_patch[idx] == 0xBEEF)
+				break;
 
-		ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
-				    JL4201_PROXY_REG_DATA1, rec[0] | 0x8000);
-		if (ret)
-			return ret;
-		ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
-				    JL4201_PROXY_REG_DATA0, rec[1]);
-		if (ret)
-			return ret;
-		ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
-				    JL4201_PROXY_REG_DATA2, rec[2]);
-		if (ret)
-			return ret;
-		ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
-				    JL4201_PROXY_REG_DATA3, rec[3]);
-		if (ret)
-			return ret;
-		ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
-				    JL4201_PROXY_REG_DATA4, rec[4]);
-		if (ret)
-			return ret;
-		ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
-				    JL4201_PROXY_REG_DATA5, rec[5]);
-		if (ret)
-			return ret;
-		ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
-				    JL4201_PROXY_REG_DATA6, rec[6]);
-		if (ret)
-			return ret;
-		ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
-				    JL4201_PROXY_REG_DATA7, rec[7]);
-		if (ret)
-			return ret;
-		ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
-				    JL4201_PROXY_REG_DATA8, rec[8]);
-		if (ret)
-			return ret;
+			ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
+					    JL4201_PROXY_REG_DATA1,
+					    jl4201_sram_patch[idx - 9]);
+			if (ret)
+				return ret;
+			ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
+					    JL4201_PROXY_REG_DATA2,
+					    jl4201_sram_patch[idx - 8]);
+			if (ret)
+				return ret;
+			ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
+					    JL4201_PROXY_REG_DATA3,
+					    jl4201_sram_patch[idx - 7]);
+			if (ret)
+				return ret;
+			ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
+					    JL4201_PROXY_REG_DATA4,
+					    jl4201_sram_patch[idx - 6]);
+			if (ret)
+				return ret;
+			ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
+					    JL4201_PROXY_REG_DATA5,
+					    jl4201_sram_patch[idx - 5]);
+			if (ret)
+				return ret;
+			ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
+					    JL4201_PROXY_REG_DATA6,
+					    jl4201_sram_patch[idx - 4]);
+			if (ret)
+				return ret;
+			ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
+					    JL4201_PROXY_REG_DATA7,
+					    jl4201_sram_patch[idx - 3]);
+			if (ret)
+				return ret;
+			ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
+					    JL4201_PROXY_REG_DATA8,
+					    jl4201_sram_patch[idx - 2]);
+			if (ret)
+				return ret;
+			ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
+					    JL4201_PROXY_REG_DATA0,
+					    jl4201_sram_patch[idx - 1]);
+			if (ret)
+				return ret;
+		}
 	}
 
 	/* final command: MMD31 0xfff0 = 0x1000 */
@@ -865,15 +893,23 @@ static int jl4201_sram_patch_load(struct phy_device *phydev)
 		return ret;
 	mdelay(10);
 
-	/* verify loaded: MMD31 0xfff7 must be non-zero */
+	/* verify: vendor compares 0xfff7 -> 0x62d9 and 0xfff8 -> 0x5087
+	 * (constants from the chip descriptor .data[0xa..0xc])
+	 */
 	val = phy_read_mmd(phydev, JL4201_DEV_PROXY, 0xfff7);
-	if (val == 0) {
-		phydev_err(phydev, "SRAM patch verify failed\n");
+	if (val != 0x62d9) {
+		phydev_err(phydev, "SRAM patch verify failed (fff7=0x%04x)\n",
+			   val & 0xffff);
+		return -EIO;
+	}
+	val = phy_read_mmd(phydev, JL4201_DEV_PROXY, 0xfff8);
+	if (val != 0x5087) {
+		phydev_err(phydev, "SRAM patch verify failed (fff8=0x%04x)\n",
+			   val & 0xffff);
 		return -EIO;
 	}
 
-	phydev_info(phydev, "SRAM patch loaded (%d records)\n",
-		    i / JL4201_RECORD_WORDS);
+	phydev_info(phydev, "SRAM patch loaded\n");
 	return 0;
 }
 
