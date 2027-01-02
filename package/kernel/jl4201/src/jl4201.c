@@ -816,7 +816,8 @@ static int jl4201_sram_patch_load(struct phy_device *phydev)
 	for (i = 0; i + JL4201_RECORD_WORDS <= nwords; i += JL4201_RECORD_WORDS) {
 		const u16 *rec = &jl4201_sram_patch[i];
 
-		if (rec[1] == 0xBEEF)
+		/* 0xBEEF is at an even word index: the record's first word */
+		if (rec[0] == 0xBEEF)
 			break;
 
 		ret = phy_write_mmd(phydev, JL4201_DEV_PROXY,
