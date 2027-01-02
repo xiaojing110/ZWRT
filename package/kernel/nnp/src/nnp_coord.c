@@ -38,6 +38,7 @@
 #include "nnp_ext_internal.h"
 #include "nnp_uapi.h"
 #include "nnp_coord.h"
+#include "nnp_soe_ipsec.h"
 
 static_assert(sizeof(struct nnp_pipeline_sdt_uapi) == 16U,
 	      "nnp_pipeline_sdt_uapi must be 16 bytes");
@@ -75,6 +76,11 @@ struct nnp_coord_state {
 	struct nnp_coord_brief brief;
 
 	atomic64_t policy_epoch;
+	atomic64_t soe_outer_epoch;
+	atomic64_t soe_sa_epoch;
+	atomic64_t soe_inval_cnt;
+	atomic_t   soe_active_tunnels;
+	nnp_coord_soe_inval_fn soe_inval_cb;
 	atomic64_t snap_gen;
 	atomic64_t inval_events_total;
 	atomic64_t inval_evicted_total;
@@ -108,6 +114,7 @@ struct nnp_coord_state {
 	u8   q_count;
 	bool overflow_resync;
 	bool overflow_pon_l2b;
+	bool overflow_soe_tunnel;
 	u64  overflow_port_mask;
 	bool stopping;
 
@@ -658,6 +665,16 @@ enum nnp_admit_verdict nnp_coord_eval_admit(struct nnp_kmod_priv *vpriv,
 		return NNP_ADMIT_ALLOW;
 
 	memset(&merged, 0, sizeof(merged));
+	if (unlikely(atomic_read(&coord->soe_active_tunnels) > 0 &&
+		     (ctx->proto == IPPROTO_ESP ||
+		      (ctx->proto == IPPROTO_UDP &&
+		       (ctx->dport == 4500U || ctx->sport == 4500U))))) {
+		if (out_reason)
+			*out_reason = NNP_ADMIT_REASON_SOE_TUNNEL;
+		if (!dry_run)
+			atomic64_inc(&coord->admit_deny_cnt);
+		return NNP_ADMIT_DENY;
+	}
 	mode = READ_ONCE(coord->tun_guard_mode);
 	if (mode != NNP_COORD_TUN_GUARD_OFF) {
 		tun_reason = nnp_coord_check_tun_shadow_ro(vpriv, coord, ctx);
@@ -1002,6 +1019,7 @@ u32 nnp_coord_inval_locked(struct nnp_kmod_priv *vpriv,
 	switch (ev->kind) {
 	case NNP_COORD_INVAL_PORT_MASK:
 		if (ev->port_mask != 0ULL) {
+			nnp_coord_bump_soe_outer_epoch(vpriv);
 			evicted += nnp_flow_offload_flush_port_mask_bidir_locked(
 				vpriv, ev->port_mask);
 			evicted += nnp_xlate_offload_flush_ports_mask_count_locked(
@@ -1020,6 +1038,7 @@ u32 nnp_coord_inval_locked(struct nnp_kmod_priv *vpriv,
 		break;
 	}
 	case NNP_COORD_INVAL_IP4:
+		nnp_coord_bump_soe_outer_epoch(vpriv);
 		evicted += nnp_flow_offload_flush_ip4_locked(vpriv, ev->ip4_h);
 		evicted += nnp_xlate_offload_flush_ip4_locked(vpriv, ev->ip4_h);
 		/* Hybrid SDT 6 VXLAN: warn/log only, never delete static TEP */
@@ -1031,6 +1050,7 @@ u32 nnp_coord_inval_locked(struct nnp_kmod_priv *vpriv,
 		need_resync = true;
 		break;
 	case NNP_COORD_INVAL_IP6:
+		nnp_coord_bump_soe_outer_epoch(vpriv);
 		evicted += nnp_flow_offload_flush_ip6_locked(vpriv, ev->ip6_h);
 		evicted += nnp_xlate_offload_flush_ip6_locked(vpriv, ev->ip6_h);
 		need_resync = true;
@@ -1052,6 +1072,26 @@ u32 nnp_coord_inval_locked(struct nnp_kmod_priv *vpriv,
 		if (coord)
 			atomic64_inc(&coord->pon_l2b_inval_gen);
 		need_resync = false;
+		break;
+	}
+	case NNP_COORD_INVAL_SOE_TUNNEL: {
+		struct nnp_coord_state *coord = READ_ONCE(vpriv->coord);
+		nnp_coord_soe_inval_fn cb = NULL;
+
+		if (coord) {
+			atomic64_inc(&coord->soe_inval_cnt);
+			cb = READ_ONCE(coord->soe_inval_cb);
+		}
+		if (ev->flags & NNP_COORD_INVAL_F_SOE_SA) {
+			evicted += nnp_flow_offload_flush_port_mask_bidir_locked(
+				vpriv, BIT_ULL(NNP_FW_SOE_TX_VPORT));
+			nnp_soe_ipsec_untrack_rx_all();
+			need_resync = true;
+		}
+		if (cb)
+			cb(vpriv, ev->flags);
+		if (ev->flags & NNP_COORD_INVAL_F_RESYNC_FT)
+			need_resync = true;
 		break;
 	}
 	default:
@@ -1093,6 +1133,8 @@ void nnp_coord_inval_async(struct nnp_kmod_priv *vpriv,
 			coord->overflow_port_mask |= ev->port_mask;
 		else if (ev->kind == NNP_COORD_INVAL_PON_L2B)
 			coord->overflow_pon_l2b = true;
+		else if (ev->kind == NNP_COORD_INVAL_SOE_TUNNEL)
+			coord->overflow_soe_tunnel = true;
 		coord->overflow_resync = true;
 		atomic64_inc(&coord->inval_overflow_cnt);
 		should_queue = true;
@@ -1126,6 +1168,95 @@ u64 nnp_coord_get_pon_l2b_inval_gen(const struct nnp_kmod_priv *vpriv)
 	return (u64)atomic64_read(&coord->pon_l2b_inval_gen);
 }
 
+u64 nnp_coord_bump_soe_outer_epoch(struct nnp_kmod_priv *vpriv)
+{
+	struct nnp_coord_state *coord;
+
+	if (!vpriv)
+		return 0ULL;
+	coord = READ_ONCE(vpriv->coord);
+	if (!coord)
+		return 0ULL;
+	return (u64)atomic64_inc_return(&coord->soe_outer_epoch);
+}
+
+u64 nnp_coord_get_soe_outer_epoch(const struct nnp_kmod_priv *vpriv)
+{
+	const struct nnp_coord_state *coord;
+
+	if (!vpriv)
+		return 0ULL;
+	coord = READ_ONCE(vpriv->coord);
+	if (!coord)
+		return 0ULL;
+	return (u64)atomic64_read(&coord->soe_outer_epoch);
+}
+
+u64 nnp_coord_bump_soe_sa_epoch(struct nnp_kmod_priv *vpriv)
+{
+	struct nnp_coord_state *coord;
+
+	if (!vpriv)
+		return 0ULL;
+	coord = READ_ONCE(vpriv->coord);
+	if (!coord)
+		return 0ULL;
+	return (u64)atomic64_inc_return(&coord->soe_sa_epoch);
+}
+
+u64 nnp_coord_get_soe_sa_epoch(const struct nnp_kmod_priv *vpriv)
+{
+	const struct nnp_coord_state *coord;
+
+	if (!vpriv)
+		return 0ULL;
+	coord = READ_ONCE(vpriv->coord);
+	if (!coord)
+		return 0ULL;
+	return (u64)atomic64_read(&coord->soe_sa_epoch);
+}
+
+void nnp_coord_inval_soe_async(struct nnp_kmod_priv *vpriv, u8 flags)
+{
+	struct nnp_coord_inval_ev ev;
+
+	if (!vpriv)
+		return;
+	if ((flags & NNP_COORD_INVAL_F_SOE_OUTER) || !flags)
+		nnp_coord_bump_soe_outer_epoch(vpriv);
+	if (flags & NNP_COORD_INVAL_F_SOE_SA)
+		nnp_coord_bump_soe_sa_epoch(vpriv);
+	memset(&ev, 0, sizeof(ev));
+	ev.kind = NNP_COORD_INVAL_SOE_TUNNEL;
+	ev.flags = flags;
+	nnp_coord_inval_async(vpriv, &ev);
+}
+
+void nnp_coord_set_soe_active_tunnels(struct nnp_kmod_priv *vpriv, int count)
+{
+	struct nnp_coord_state *coord;
+
+	if (!vpriv)
+		return;
+	coord = READ_ONCE(vpriv->coord);
+	if (!coord)
+		return;
+	atomic_set(&coord->soe_active_tunnels, count < 0 ? 0 : count);
+}
+
+void nnp_coord_register_soe_inval_cb(struct nnp_kmod_priv *vpriv,
+				     nnp_coord_soe_inval_fn fn)
+{
+	struct nnp_coord_state *coord;
+
+	if (!vpriv)
+		return;
+	coord = READ_ONCE(vpriv->coord);
+	if (!coord)
+		return;
+	WRITE_ONCE(coord->soe_inval_cb, fn);
+}
+
 static void nnp_coord_inval_work_fn(struct work_struct *work)
 {
 	struct nnp_coord_state *coord =
@@ -1143,6 +1274,7 @@ static void nnp_coord_inval_work_fn(struct work_struct *work)
 		bool has_ev = false;
 		bool ovf_resync = false;
 		bool ovf_pon_l2b = false;
+		bool ovf_soe_tunnel = false;
 		u64 ovf_pmask = 0ULL;
 		bool need_resync = false;
 		unsigned long flags;
@@ -1156,12 +1288,15 @@ static void nnp_coord_inval_work_fn(struct work_struct *work)
 			has_ev = true;
 		} else if (coord->overflow_resync ||
 			   coord->overflow_pon_l2b ||
+			   coord->overflow_soe_tunnel ||
 			   coord->overflow_port_mask != 0ULL) {
 			ovf_resync = coord->overflow_resync;
 			ovf_pon_l2b = coord->overflow_pon_l2b;
+			ovf_soe_tunnel = coord->overflow_soe_tunnel;
 			ovf_pmask = coord->overflow_port_mask;
 			coord->overflow_resync = false;
 			coord->overflow_pon_l2b = false;
+			coord->overflow_soe_tunnel = false;
 			coord->overflow_port_mask = 0ULL;
 		}
 		spin_unlock_irqrestore(&coord->q_lock, flags);
@@ -1175,6 +1310,17 @@ static void nnp_coord_inval_work_fn(struct work_struct *work)
 				any_pon_l2b = true;
 			any_processed = true;
 			continue;
+		}
+		if (ovf_soe_tunnel) {
+			memset(&ev, 0, sizeof(ev));
+			ev.kind = NNP_COORD_INVAL_SOE_TUNNEL;
+			ev.flags = NNP_COORD_INVAL_F_SOE_OUTER |
+				   NNP_COORD_INVAL_F_SOE_SA;
+			mutex_lock(&vpriv->base.datapath_lock);
+			(void)nnp_coord_inval_locked(vpriv, &ev, &need_resync);
+			mutex_unlock(&vpriv->base.datapath_lock);
+			any_resync |= need_resync;
+			any_processed = true;
 		}
 		if (ovf_pon_l2b) {
 			memset(&ev, 0, sizeof(ev));

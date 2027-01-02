@@ -599,15 +599,42 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  #include <linux/moduleparam.h>
  #include <linux/seq_file.h>
  #include <linux/init.h>
-@@ -21,6 +22,7 @@
+@@ -21,6 +22,34 @@
  #include <net/netfilter/nf_conntrack_tuple.h>
  #include <linux/if_arp.h>
  #include <linux/if_vlan.h>
 +#include <linux/ppp_defs.h>
++#if IS_ENABLED(CONFIG_XFRM_OFFLOAD)
++#include <net/xfrm.h>
++#endif
++
++#define NF_FLOW_SOE_ENCAP_MAGIC_PORT	0x534fU
++
++#if IS_ENABLED(CONFIG_XFRM_OFFLOAD)
++static struct xfrm_state *
++nf_flow_xfrm_hw_state(const struct flow_offload_tuple *t)
++{
++	struct xfrm_state *x;
++
++	if (!t || t->xmit_type != FLOW_OFFLOAD_XMIT_XFRM || !t->dst_cache)
++		return NULL;
++	x = dst_xfrm(t->dst_cache);
++	if (!x || x->xso.dir != XFRM_DEV_OFFLOAD_OUT ||
++	    !READ_ONCE(x->xso.offload_handle) || !READ_ONCE(x->xso.dev))
++		return NULL;
++	return x;
++}
++#else
++static struct xfrm_state *
++nf_flow_xfrm_hw_state(const struct flow_offload_tuple *t)
++{
++	return NULL;
++}
++#endif
  
  #define NF_FLOW_RULE_ACTION_MAX	32
  #define NF_FLOW_HW_RETRY_MAX_SHIFT 5
-@@ -47,6 +49,8 @@
+@@ -47,6 +76,8 @@
  static atomic_t nf_ft_cps_cur_sec = ATOMIC_INIT(0);
  static unsigned long nf_ft_cps_window_jiffies;
  static bool nf_ft_soft_park_state __read_mostly;
@@ -616,7 +643,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  static DEFINE_SPINLOCK(nf_ft_cps_lock);
  
  struct flow_offload_work {
-@@ -126,7 +130,8 @@
+@@ -126,7 +157,8 @@
  	struct nf_flow_key *mask = &match->mask;
  	struct nf_flow_key *key = &match->key;
  	struct ip_tunnel_info *tun_info;
@@ -626,7 +653,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  
  	NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_META, meta);
  	NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_CONTROL, control);
-@@ -148,32 +153,49 @@
+@@ -148,32 +180,49 @@
  
  	mask->meta.ingress_ifindex = 0xffffffff;
  
@@ -702,7 +729,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		}
  	}
  
-@@ -287,6 +309,10 @@
+@@ -287,6 +336,10 @@
  		dev = dev_get_by_index(net, other_tuple->iifidx);
  		if (!dev)
  			return -ENOENT;
@@ -713,7 +740,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  
  		addr = dev->dev_addr;
  		break;
-@@ -339,6 +365,10 @@
+@@ -339,6 +392,10 @@
  		other_tuple = &flow->tuplehash[!dir].tuple;
  		daddr = &other_tuple->src_v4;
  		dst_cache = this_tuple->dst_cache;
@@ -724,7 +751,69 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		n = dst_neigh_lookup(dst_cache, daddr);
  		if (!n)
  			return -ENOENT;
-@@ -766,15 +796,18 @@
+@@ -647,6 +704,24 @@
+ 		other_tuple = &flow->tuplehash[!dir].tuple;
+ 		ifindex = other_tuple->iifidx;
+ 		break;
++	case FLOW_OFFLOAD_XMIT_XFRM: {
++#if IS_ENABLED(CONFIG_XFRM_OFFLOAD)
++		struct xfrm_state *x = nf_flow_xfrm_hw_state(this_tuple);
++		struct net_device *xdev;
++
++		if (!x)
++			return -EOPNOTSUPP;
++		rcu_read_lock();
++		xdev = READ_ONCE(x->xso.dev);
++		ifindex = xdev ? xdev->ifindex : 0;
++		rcu_read_unlock();
++		if (!ifindex)
++			return -ENODEV;
++		break;
++#else
++		return -EOPNOTSUPP;
++#endif
++	}
+ 	default:
+ 		return -EOPNOTSUPP;
+ 	}
+@@ -701,6 +776,36 @@
+ 	if (this_tuple->xmit_type == FLOW_OFFLOAD_XMIT_DIRECT)
+ 		return 0;
+ 
++	if (this_tuple->xmit_type == FLOW_OFFLOAD_XMIT_XFRM) {
++#if IS_ENABLED(CONFIG_XFRM_OFFLOAD)
++		struct xfrm_state *x = nf_flow_xfrm_hw_state(this_tuple);
++		u64 handle;
++
++		if (!x)
++			return -EOPNOTSUPP;
++		handle = (u64)READ_ONCE(x->xso.offload_handle);
++		if (!handle)
++			return -EOPNOTSUPP;
++		memset(&flow_rule->tun_info, 0, sizeof(flow_rule->tun_info));
++		flow_rule->tun_info.mode = IP_TUNNEL_INFO_TX;
++		flow_rule->tun_info.key.tp_src = htons(IPPROTO_ESP);
++		flow_rule->tun_info.key.tp_dst =
++			htons(NF_FLOW_SOE_ENCAP_MAGIC_PORT);
++		flow_rule->tun_info.key.tun_id = cpu_to_be64(handle);
++		__set_bit(IP_TUNNEL_KEY_BIT,
++			  flow_rule->tun_info.key.tun_flags);
++
++		entry = flow_action_entry_next(flow_rule);
++		if (!entry)
++			return -E2BIG;
++		entry->id = FLOW_ACTION_TUNNEL_ENCAP;
++		entry->tunnel = &flow_rule->tun_info;
++		return 0;
++#else
++		return -EOPNOTSUPP;
++#endif
++	}
++
+ 	dst = this_tuple->dst_cache;
+ 	if (dst && dst->lwtstate) {
+ 		struct ip_tunnel_info *tun_info;
+@@ -766,17 +871,22 @@
  {
  	const struct flow_offload_tuple *other_tuple;
  	const struct flow_offload_tuple *tuple;
@@ -738,16 +827,21 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 -	if (flow_offload_eth_src(net, flow, dir, flow_rule) < 0 ||
 -	    flow_offload_eth_dst(net, flow, dir, flow_rule) < 0)
 -		return -1;
-+	err = flow_offload_eth_src(net, flow, dir, flow_rule);
-+	if (err < 0)
-+		return err == -EOPNOTSUPP ? -EOPNOTSUPP : -1;
-+	err = flow_offload_eth_dst(net, flow, dir, flow_rule);
-+	if (err < 0)
-+		return err == -EOPNOTSUPP ? -EOPNOTSUPP : -1;
- 
+-
  	tuple = &flow->tuplehash[dir].tuple;
++
++	if (tuple->xmit_type != FLOW_OFFLOAD_XMIT_XFRM) {
++		err = flow_offload_eth_src(net, flow, dir, flow_rule);
++		if (err < 0)
++			return err == -EOPNOTSUPP ? -EOPNOTSUPP : -1;
++		err = flow_offload_eth_dst(net, flow, dir, flow_rule);
++		if (err < 0)
++			return err == -EOPNOTSUPP ? -EOPNOTSUPP : -1;
++	}
  
-@@ -1180,6 +1213,17 @@
+ 	for (i = 0; i < tuple->encap_num; i++) {
+ 		struct flow_action_entry *entry;
+@@ -1180,6 +1290,17 @@
  			/* Cached only until this flow is destroyed/re-admitted. */
  			WRITE_ONCE(hw->state, NF_FLOW_HW_UNSUPPORTED);
  			WRITE_ONCE(hw->retry_at, 0);
@@ -765,7 +859,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		} else {
  			WRITE_ONCE(hw->state, NF_FLOW_HW_RETRY);
  			delay = HZ << (hw->failures - 1);
-@@ -1250,27 +1294,40 @@
+@@ -1250,27 +1371,40 @@
  	if (exit_th >= enter_th)
  		exit_th = enter_th / 2U;
  
@@ -824,7 +918,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			spin_unlock_bh(&nf_ft_cps_lock);
  		}
  	}
-@@ -1284,7 +1341,8 @@
+@@ -1284,7 +1418,8 @@
  
  	spin_lock_bh(&flow->hw_lock);
  	for (dir = 0; dir < FLOW_OFFLOAD_DIR_MAX; dir++) {
@@ -834,7 +928,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			WRITE_ONCE(flow->hw[dir].retry_at,
  				   nf_flowtable_time_stamp);
  	}
-@@ -1309,7 +1367,7 @@
+@@ -1309,7 +1444,7 @@
  		.error = -ENODEV,
  		.reason = "no hardware offload callback",
  	};
@@ -843,7 +937,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	int err, i = 0;
  
  	nf_flow_offload_init(&cls_flow, proto, priority, cmd,
-@@ -1364,11 +1422,16 @@
+@@ -1364,11 +1499,16 @@
  		if (err < 0) {
  			/*
  			 * One transiently unavailable backend must not be hidden
@@ -862,7 +956,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  				strscpy(failure.reason,
  					extack._msg ?: nf_flow_hw_error_message(err),
  					sizeof(failure.reason));
-@@ -1747,32 +1810,42 @@
+@@ -1747,32 +1887,42 @@
  							   &del_stats);
  			}
  			spin_lock_bh(&flow->hw_lock);
@@ -914,7 +1008,16 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		return;
  	}
  
-@@ -1993,9 +2066,27 @@
+@@ -1942,7 +2092,7 @@
+ static bool nf_flow_offload_tuple_tun_supported(const struct flow_offload_tuple *t)
+ {
+ 	if (t->xmit_type == FLOW_OFFLOAD_XMIT_XFRM)
+-		return false;
++		return nf_flow_xfrm_hw_state(t) != NULL;
+ 	if (t->xmit_type == FLOW_OFFLOAD_XMIT_DIRECT &&
+ 	    is_zero_ether_addr(t->out.h_dest))
+ 		return false;
+@@ -1993,9 +2143,27 @@
  void nf_flow_offload_add(struct nf_flowtable *flowtable,
  			 struct flow_offload *flow)
  {
@@ -944,7 +1047,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  
  	set_bit(NF_FLOW_HW, &flow->flags);
  	nf_flow_offload_refresh(flowtable, flow);
-@@ -2052,6 +2143,8 @@
+@@ -2052,6 +2220,8 @@
  #ifdef CONFIG_NF_FLOW_TABLE_SQM
  		if (READ_ONCE(flow->sqm_hw_probe))
  			interval = min_t(u64, interval, HZ);

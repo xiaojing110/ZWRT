@@ -30,10 +30,14 @@ enum nnp_coord_inval_kind {
 	NNP_COORD_INVAL_POLICY_TUN = 5,
 	NNP_COORD_INVAL_POLICY_QOS = 6,
 	NNP_COORD_INVAL_PON_L2B = 7,
+	NNP_COORD_INVAL_SOE_TUNNEL = 8,
 };
 
 #define NNP_COORD_INVAL_F_FLUSH_ALL	(1U << 0)
 #define NNP_COORD_INVAL_F_RESYNC_FT	(1U << 1)
+#define NNP_COORD_INVAL_F_SOE_OUTER	(1U << 2)
+#define NNP_COORD_INVAL_F_SOE_SA	(1U << 3)
+#define NNP_COORD_INVAL_F_SOE_OUTER_SOFT (1U << 4)
 
 struct nnp_coord_inval_ev {
 	u8  kind;
@@ -69,6 +73,16 @@ void nnp_coord_inval_async(struct nnp_kmod_priv *vpriv,
 void nnp_coord_inval_pon_l2b_async(struct nnp_kmod_priv *vpriv);
 u64 nnp_coord_get_pon_l2b_inval_gen(const struct nnp_kmod_priv *vpriv);
 
+typedef void (*nnp_coord_soe_inval_fn)(struct nnp_kmod_priv *vpriv, u8 flags);
+u64 nnp_coord_bump_soe_outer_epoch(struct nnp_kmod_priv *vpriv);
+u64 nnp_coord_get_soe_outer_epoch(const struct nnp_kmod_priv *vpriv);
+u64 nnp_coord_bump_soe_sa_epoch(struct nnp_kmod_priv *vpriv);
+u64 nnp_coord_get_soe_sa_epoch(const struct nnp_kmod_priv *vpriv);
+void nnp_coord_inval_soe_async(struct nnp_kmod_priv *vpriv, u8 flags);
+void nnp_coord_set_soe_active_tunnels(struct nnp_kmod_priv *vpriv, int count);
+void nnp_coord_register_soe_inval_cb(struct nnp_kmod_priv *vpriv,
+				     nnp_coord_soe_inval_fn fn);
+
 /* Synchronous invalidation dispatch; caller holds `vpriv->base.datapath_lock`. */
 u32 nnp_coord_inval_locked(struct nnp_kmod_priv *vpriv,
 			   const struct nnp_coord_inval_ev *ev,
@@ -81,6 +95,7 @@ void nnp_coord_record_inval_stats(struct nnp_kmod_priv *vpriv, u32 evicted);
 #define NNP_ADMIT_REASON_TUN_FAKEIP	1U
 #define NNP_ADMIT_REASON_TUN_DPORT	2U
 #define NNP_ADMIT_REASON_EXT_HOOK	3U
+#define NNP_ADMIT_REASON_SOE_TUNNEL	4U
 
 enum nnp_admit_verdict nnp_coord_eval_admit(struct nnp_kmod_priv *vpriv,
 					    const struct nnp_admit_flow_ctx *ctx,

@@ -1044,6 +1044,80 @@ int nnp_drv_tnl_4in6_peer_set(struct nnp_driver *drv, uint8_t peer_id6,
 					    row_dst);
 }
 
+int nnp_drv_soe_tnl_set(struct nnp_driver *drv, uint16_t slot_idx9,
+			uint8_t tnl_type3, uint8_t backend_id4,
+			uint8_t rx_q4, uint8_t rss_mode4,
+			uint8_t flags4, uint16_t tunnel_id12,
+			uint32_t match_key_lo, uint32_t match_key_hi,
+			uint32_t aux_meta)
+{
+	const struct nnp_logical_table_entry *te;
+	uint8_t row[16];
+	uint32_t w0;
+
+	if (!drv || !drv->fw_loaded || slot_idx9 >= NNP_SDT23_SOE_TNL_DEPTH)
+		return -EINVAL;
+	te = nnp_find_logical_table(&drv->manifest,
+				    NNP_SDT23_SOE_TNL_LOGICAL_ID);
+	if (!te || te->storage_type != NNP_STORAGE_SMMU0_ERAM)
+		return -EOPNOTSUPP;
+	if (!drv->hw_ops.eram_write_row16)
+		return 0;
+
+	w0 = nnp_fw_encode_sdt23_w0(tnl_type3, backend_id4, rx_q4,
+				    rss_mode4, flags4, tunnel_id12);
+	drv_put_le32(&row[0], w0);
+	drv_put_le32(&row[4], match_key_lo);
+	drv_put_le32(&row[8], match_key_hi);
+	drv_put_le32(&row[12], aux_meta);
+	return drv_commit_and_verify_eram_row(drv, te->base_blk_or_cap,
+					      slot_idx9, row);
+}
+
+int nnp_drv_soe_tnl_clear(struct nnp_driver *drv, uint16_t slot_idx9)
+{
+	const struct nnp_logical_table_entry *te;
+	static const uint8_t zero16[16] = { 0 };
+
+	if (!drv || !drv->fw_loaded || slot_idx9 >= NNP_SDT23_SOE_TNL_DEPTH)
+		return -EINVAL;
+	te = nnp_find_logical_table(&drv->manifest,
+				    NNP_SDT23_SOE_TNL_LOGICAL_ID);
+	if (!te || te->storage_type != NNP_STORAGE_SMMU0_ERAM)
+		return -EOPNOTSUPP;
+	if (!drv->hw_ops.eram_write_row16)
+		return 0;
+
+	return drv->hw_ops.eram_write_row16(drv->hw_ctx, te->base_blk_or_cap,
+					    slot_idx9, zero16);
+}
+
+int nnp_drv_soe_tnl_flush_all(struct nnp_driver *drv)
+{
+	const struct nnp_logical_table_entry *te;
+	static const uint8_t zero16[16] = { 0 };
+	uint32_t i;
+	int rc;
+
+	if (!drv || !drv->fw_loaded)
+		return -EINVAL;
+	te = nnp_find_logical_table(&drv->manifest,
+				    NNP_SDT23_SOE_TNL_LOGICAL_ID);
+	if (!te || te->storage_type != NNP_STORAGE_SMMU0_ERAM)
+		return -EOPNOTSUPP;
+	if (!drv->hw_ops.eram_write_row16)
+		return 0;
+
+	for (i = 0U; i < te->depth_entries && i < NNP_SDT23_SOE_TNL_DEPTH; ++i) {
+		rc = drv->hw_ops.eram_write_row16(drv->hw_ctx,
+						  te->base_blk_or_cap,
+						  i, zero16);
+		if (rc != 0)
+			return rc;
+	}
+	return 0;
+}
+
 static int drv_pack_sdt10_4in6_key(uint32_t sip_be, uint32_t dip_be,
 				   uint16_t sport_be, uint16_t dport_be,
 				   uint8_t proto, uint16_t ingress_vid12,

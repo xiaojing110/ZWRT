@@ -728,6 +728,14 @@ int nnp_compile_sdt4_nh(uint16_t nh_idx9, const struct nnp_nh_spec *spec,
 		return -EINVAL;
 	if (spec->pon_uplink && spec->woe_routed)
 		return -EINVAL;
+	if (spec->soe_redirect &&
+	    (spec->dst_port6 != NNP_FW_SOE_TX_VPORT ||
+	     spec->pon_uplink || spec->woe_routed ||
+	     spec->soe_backend_id4 == 0U || spec->soe_backend_id4 > 15U ||
+	     spec->soe_rss_mode2 > 2U || spec->soe_tunnel_id12 > 0x0fffU))
+		return -EINVAL;
+	if (!spec->soe_redirect && spec->dst_port6 == NNP_FW_SOE_TX_VPORT)
+		return -EINVAL;
 	if (spec->pon_uplink &&
 	    ((spec->dst_port6 != 6U && spec->dst_port6 != 0U) ||
 	     spec->pon_qid9 > 0x01ffU ||
@@ -757,13 +765,23 @@ int nnp_compile_sdt4_nh(uint16_t nh_idx9, const struct nnp_nh_spec *spec,
 		return rc;
 	memcpy(out_key_rw4, rw_tmp, 4U);
 
-	w0 = nnp_fw_nh_w0_encode(spec->dst_port6, spec->rewrite_mac,
-				 spec->vlan_op == 1U, spec->vlan_op == 2U,
-				 spec->vlan_op == 3U, spec->pppoe_push,
-				 spec->qinq_push, spec->pon_uplink,
-				 spec->pon_qid9, spec->pon_llid0,
-				 spec->woe_routed, spec->woe_use_dscp_tid,
-				 spec->woe_default_tid3, spec->woe_ba_mask8);
+	if (spec->soe_redirect) {
+		w0 = nnp_fw_encode_nh_w0_soe(spec->soe_base_q4,
+					     spec->soe_rss_mode2,
+					     spec->soe_backend_id4,
+					     spec->soe_tunnel_id12);
+	} else {
+		w0 = nnp_fw_nh_w0_encode(spec->dst_port6, spec->rewrite_mac,
+					 spec->vlan_op == 1U,
+					 spec->vlan_op == 2U,
+					 spec->vlan_op == 3U,
+					 spec->pppoe_push, spec->qinq_push,
+					 spec->pon_uplink, spec->pon_qid9,
+					 spec->pon_llid0, spec->woe_routed,
+					 spec->woe_use_dscp_tid,
+					 spec->woe_default_tid3,
+					 spec->woe_ba_mask8);
+	}
 
 	mtu = spec->mtu16 ? spec->mtu16 : (spec->pppoe_push ? 1492U : 1500U);
 	memset(&v, 0, sizeof(v));

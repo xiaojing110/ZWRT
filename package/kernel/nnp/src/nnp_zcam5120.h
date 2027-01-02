@@ -107,6 +107,11 @@ struct nnp_nh_spec {
 	uint8_t  woe_bss6;          /* ABI 2.3: SDT 4.w7[5:0] primary BSS index */
 	uint8_t  pon_llid0;         /* Live EPON LLID index 0, not an unset GEM */
 	uint32_t woe_mlo_ext32;     /* ABI 2.3: SDT 4.w6 31-bit 0-ERAM MLO & chip_gen2 */
+	uint8_t  soe_redirect;      /* 1 on SOE TX redirect (dst_port6 == 62) */
+	uint8_t  soe_base_q4;       /* IDM RX queue (e.g. 14=CPU0, 8=CPU1) */
+	uint8_t  soe_rss_mode2;     /* 0=fixed base_q4, 1=2Q {14,8}, 2=4Q */
+	uint8_t  soe_backend_id4;   /* SOE protocol plugin id (1..15) */
+	uint16_t soe_tunnel_id12;   /* 0..4095 SOE tunnel/SA identifier */
 };
 
 #define NNP_WOE_MAX_WCID_V23         4095U

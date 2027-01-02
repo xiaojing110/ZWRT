@@ -387,8 +387,18 @@
 #define NNP_IDM_TX_SELECTOR		0x0fU
 #define NNP_MAX_GE_PORTS		4U
 #define NNP_RX_BUF_BYTES		2048U
+#define NNP_RX_HEADROOM			128U
+#define NNP_RX_ALLOC_BYTES		(NNP_RX_BUF_BYTES + NNP_RX_HEADROOM)
+#define NNP_RX_CHUNK_ORDER		8U	/* 1 MiB = 256 * 4 KiB buffers */
+#define NNP_RX_CHUNK_STRIDE		4096U
+#define NNP_RX_CHUNK_BUFS		256U
+#define NNP_RX_CHUNK_COUNT		(NNP_IDM_RX_BUF_COUNT / NNP_RX_CHUNK_BUFS)
 static_assert((NNP_RX_BUF_BYTES & 63U) == 0U,
 	      "IDM RX buffer size must be 64B-cacheline aligned");
+static_assert((NNP_RX_HEADROOM & 63U) == 0U,
+	      "IDM RX headroom must be 64B-cacheline aligned");
+static_assert(NNP_RX_CHUNK_COUNT * NNP_RX_CHUNK_BUFS == NNP_IDM_RX_BUF_COUNT,
+	      "RX chunk count must exactly cover NNP_IDM_RX_BUF_COUNT");
 
 /* 32-byte IDM DMA Buffer Descriptor (`1 BD = 1 Contiguous Frame`, FG-002) */
 struct nnp_idm_desc {
@@ -441,13 +451,22 @@ struct nnp_hw_snapshot {
 struct nnp_rx_buf {
 	void *virt;
 	dma_addr_t dma;
+	void *base_virt;
+	dma_addr_t base_dma;
 	bool in_hw;
 };
+
+#define NNP_TX_SLOT_SKB		0U
+#define NNP_TX_SLOT_SOE_SLAB	1U
+#define NNP_TX_SLOT_SOE_RX_POOL	2U
 
 struct nnp_tx_slot {
 	struct sk_buff *skb;
 	dma_addr_t dma;
 	u32 len;
+	u16 soe_slab_idx;
+	u8  slot_type;
+	u8  soe_idm_q;
 };
 
 /* IDM queue 0 is shared by OMCI and EPON OAM. Protected by q0_tx_lock. */
@@ -652,6 +671,10 @@ struct nnp_priv {
 	u8 *q0_tx_buf;
 	dma_addr_t q0_tx_dma;
 	struct nnp_rx_buf rx_pool[NNP_IDM_RX_BUF_COUNT];
+	void *rx_chunk_virt[NNP_RX_CHUNK_COUNT];
+	dma_addr_t rx_chunk_dma_base[NNP_RX_CHUNK_COUNT];
+	u32 rx_chunk_dma[NNP_RX_CHUNK_COUNT];
+	bool rx_chunks_ok;
 	u16 rx_dma_ht[NNP_RX_DMA_HT_SIZE];
 	struct nnp_tx_slot tx_slots[NNP_IDM_TX_DEPTH];
 	u16 rx_cons[NNP_IDM_RX_QUEUES];

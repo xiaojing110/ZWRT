@@ -9,6 +9,8 @@ nnp-objs := \
 	nnp_flow_offload.o \
 	nnp_xlate_offload.o \
 	nnp_coord.o \
+	nnp_soe_core.o \
+	nnp_soe_ipsec.o \
 	nnp_hw.o \
 	nnp_xmac.o \
 	nnp_pon_hw.o \
@@ -34,6 +36,8 @@ CFLAGS_nnp_wifi_accel.o += -fstack-usage
 CFLAGS_nnp_flow_offload.o += -fstack-usage
 CFLAGS_nnp_xlate_offload.o += -fstack-usage
 CFLAGS_nnp_coord.o += -fstack-usage
+CFLAGS_nnp_soe_core.o += -fstack-usage
+CFLAGS_nnp_soe_ipsec.o += -fstack-usage
 CFLAGS_nnp_hw.o += -fstack-usage
 CFLAGS_nnp_xmac.o += -fstack-usage
 CFLAGS_nnp_pon_hw.o += -fstack-usage

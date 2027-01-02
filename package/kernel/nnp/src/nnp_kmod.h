@@ -81,6 +81,10 @@ struct nnp_ft_parsed_acts {
 	bool has_police;
 	bool is_4in6_encap;
 	bool is_4in6_decap;
+	bool is_soe_tx;
+	u8   soe_base_q4;
+	u16  soe_tunnel_id;
+	u16  soe_mtu16;
 	u32  police_cir_kbps;
 	u32  police_cbs_bytes;
 	u32  tnl_src6[4];
@@ -650,6 +654,7 @@ struct nnp_kmod_priv {
 		u16  pon_uc_vid;
 		u16  pon_mc_vid;
 		bool mixed_subif_vid;
+		bool vlan_filtering;
 		u64  direct_hp_mask;
 		u64  subif_hp_mask;
 	} l2_sync_cands[NNP_MAX_L2_BRIDGES * 2U];
@@ -695,6 +700,7 @@ struct nnp_kmod_priv {
 		bool has_stat;
 		bool ext_learned;
 		bool pon_uplink;
+		bool pon_llid0;
 		u8   flush_failures;
 		u8   vlan_op;
 		u8   dmac[6];
@@ -748,6 +754,9 @@ struct nnp_kmod_priv {
 	bool fttr_onu_mask_set;
 	u32  fttr_onu_mask;
 	u8   fttr_roam_gen4;
+	u16  fttr_onu_gem[32];
+	atomic64_t fttr_hp_drops;
+	atomic64_t fttr_hp_fanout;
 #define NNP_FTTR_FDB_MAX 128U
 	struct {
 		bool active;
@@ -769,7 +778,41 @@ struct nnp_kmod_priv {
 	bool inetaddr_nb_registered;
 	struct notifier_block inet6addr_nb;
 	bool inet6addr_nb_registered;
+	struct notifier_block netevent_nb;
+	bool netevent_nb_registered;
+
+	/* SOE (Smart Offload Engine) zero-sk_buff datapath hooks */
+	void *soe_ctx;
+	bool (*soe_rx_cb)(void *soe_ctx, u8 idm_q, u16 rx_buf_idx,
+			  u32 w1, u32 m3);
+	void (*soe_rx_flush_cb)(void *soe_ctx, u8 idm_q);
+	void (*soe_tx_reclaim_batch_cb)(void *soe_ctx,
+					const u16 *slab_ids, u16 slab_cnt,
+					const u16 *rx_ids, const u8 *rx_qs,
+					u16 rx_cnt);
+	u32 (*soe_napi_poll_cb)(void *soe_ctx, u8 group, u32 budget);
+	bool (*soe_napi_arm_cb)(void *soe_ctx, u8 group);
+	bool rx_irq_fired[3];
+	bool rx_irq_masked[3];
+	u32  rx_hot_mask[3];
 };
+
+struct nnp_soe_tx_desc {
+	dma_addr_t dma;
+	u16 len;
+	u16 slab_idx;
+	u8  dst_port6;
+	u8  is_pon;
+	u8  is_rx_pool;
+	u8  idm_q;
+	u32 meta4;
+};
+
+void nnp_idm_soe_repost_batch(struct nnp_kmod_priv *vpriv,
+			      const u16 *buf_ids, u16 cnt);
+u16 nnp_idm_tx_submit_soe_batch(struct nnp_kmod_priv *vpriv,
+				const struct nnp_soe_tx_desc *descs,
+				u16 count);
 static_assert(offsetof(struct nnp_kmod_priv, base) == 0,
 	      "nnp_kmod_priv.base must be at offset 0");
 

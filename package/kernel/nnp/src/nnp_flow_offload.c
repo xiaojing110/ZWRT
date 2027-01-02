@@ -39,6 +39,7 @@
 #include "nnp_kmod.h"
 #include "nnp_ext_internal.h"
 #include "nnp_coord.h"
+#include "nnp_soe_ipsec.h"
 
 #define NNP_RTL8372N_TRANSPORT_VID_BASE	55U
 #define NNP_RTL8372N_USER_PORT_MIN	4U
@@ -2342,6 +2343,8 @@ static int nnp_flow_evict_cookie_locked(struct nnp_kmod_priv *vpriv,
 {
 	int ret;
 
+	if (unlikely(nnp_soe_ipsec_has_active_rx()))
+		nnp_soe_ipsec_untrack_rx_cookie(cookie);
 	nnp_ft_4in6_decap_peer_release_locked(vpriv, cookie, false);
 	ret = nnp_ft_4in6_flow_del_locked(vpriv, cookie, false);
 	if (ret == -ENOENT)
@@ -2929,9 +2932,31 @@ static int nnp_parse_cls_rule_ctx(struct nnp_kmod_priv *vpriv,
 			}
 			break;
 		case FLOW_ACTION_TUNNEL_ENCAP:
+			if (!act->tunnel)
+				return -EOPNOTSUPP;
+			/* ZWRT-SOE outbound ESP hardware steer (`SDT 4 dst_port6=62`) */
+			if (!(act->tunnel->mode & IP_TUNNEL_INFO_IPV6) &&
+			    act->tunnel->key.tp_src == htons(IPPROTO_ESP) &&
+			    act->tunnel->key.tp_dst == htons(0x534fU) &&
+			    test_bit(IP_TUNNEL_KEY_BIT,
+				     act->tunnel->key.tun_flags)) {
+				u16 soe_tid = 0U, soe_mtu = 0U;
+				u32 soe_ep = 0U;
+				u8 soe_q4 = NNP_FW_SOE_RX_Q0;
+
+				if (nnp_soe_ipsec_lookup_tx_by_handle(
+					    be64_to_cpu(act->tunnel->key.tun_id),
+					    &soe_tid, &soe_mtu, &soe_ep,
+					    &soe_q4) != 0)
+					return -EOPNOTSUPP;
+				pa->is_soe_tx = true;
+				pa->soe_tunnel_id = soe_tid;
+				pa->soe_mtu16 = soe_mtu;
+				pa->soe_base_q4 = soe_q4;
+				break;
+			}
 			/* Native 4in6 / DS-Lite / MAP-E only (IPv4 inner, pure IPv6 outer, no UDP/VNI key) */
-			if (!act->tunnel ||
-			    !(act->tunnel->mode & IP_TUNNEL_INFO_IPV6) ||
+			if (!(act->tunnel->mode & IP_TUNNEL_INFO_IPV6) ||
 			    basic.key->n_proto != htons(ETH_P_IP) ||
 			    act->tunnel->key.tp_dst != 0 ||
 			    test_bit(IP_TUNNEL_KEY_BIT,
@@ -2992,26 +3017,45 @@ static int nnp_parse_cls_rule_ctx(struct nnp_kmod_priv *vpriv,
 		memcpy(pa->l2.smac, eth_bytes + ETH_ALEN, ETH_ALEN);
 	}
 
-	ret = nnp_ft_compile_l2_encap_actions(&pa->l2, pa->out_port,
-					      v1_nh, &needs_nh);
-	if (ret)
-		return ret;
+	if (pa->is_soe_tx) {
+		/* SOE TX steer bypasses L2/NAT rewrite; require pure routed flow */
+		if (pa->is_snat || pa->is_dnat || pa->is_snat66 ||
+		    pa->is_dnat66 || pa->is_4in6_encap || pa->is_4in6_decap)
+			return -EOPNOTSUPP;
+		pa->out_port = NNP_FW_SOE_TX_VPORT;
+		memset(v2_nh, 0, sizeof(*v2_nh));
+		v2_nh->dst_port6 = NNP_FW_SOE_TX_VPORT;
+		v2_nh->soe_redirect = 1U;
+		v2_nh->soe_base_q4 = pa->soe_base_q4;
+		v2_nh->soe_rss_mode2 = 0U;
+		v2_nh->soe_backend_id4 = NNP_FW_SOE_BACKEND_IPSEC_SEC;
+		v2_nh->soe_tunnel_id12 = pa->soe_tunnel_id;
+		v2_nh->mtu16 = pa->soe_mtu16;
+		needs_nh = true;
+	} else {
+		ret = nnp_ft_compile_l2_encap_actions(&pa->l2, pa->out_port,
+						      v1_nh, &needs_nh);
+		if (ret)
+			return ret;
 
-	memset(v2_nh, 0, sizeof(*v2_nh));
-	v2_nh->dst_port6 = v1_nh->dst_hw_port;
-	v2_nh->rewrite_mac = v1_nh->rewrite_mac;
-	v2_nh->vlan_op = v1_nh->vlan_op;
-	v2_nh->qinq_push = v1_nh->qinq_push;
-	v2_nh->pppoe_push = v1_nh->pppoe_push;
-	memcpy(v2_nh->dmac, v1_nh->dmac, ETH_ALEN);
-	memcpy(v2_nh->smac, v1_nh->smac, ETH_ALEN);
-	v2_nh->outer_tpid = v1_nh->outer_tpid;
-	v2_nh->outer_tci = v1_nh->outer_tci;
-	v2_nh->inner_tci = v1_nh->inner_tci;
-	v2_nh->pppoe_sid = v1_nh->pppoe_sid;
-	v2_nh->mtu16 = v1_nh->mtu16;
+		memset(v2_nh, 0, sizeof(*v2_nh));
+		v2_nh->dst_port6 = v1_nh->dst_hw_port;
+		v2_nh->rewrite_mac = v1_nh->rewrite_mac;
+		v2_nh->vlan_op = v1_nh->vlan_op;
+		v2_nh->qinq_push = v1_nh->qinq_push;
+		v2_nh->pppoe_push = v1_nh->pppoe_push;
+		memcpy(v2_nh->dmac, v1_nh->dmac, ETH_ALEN);
+		memcpy(v2_nh->smac, v1_nh->smac, ETH_ALEN);
+		v2_nh->outer_tpid = v1_nh->outer_tpid;
+		v2_nh->outer_tci = v1_nh->outer_tci;
+		v2_nh->inner_tci = v1_nh->inner_tci;
+		v2_nh->pppoe_sid = v1_nh->pppoe_sid;
+		v2_nh->mtu16 = v1_nh->mtu16;
+	}
 
 	if (unlikely(in_is_companion_lan || out_is_companion_lan)) {
+		if (pa->is_soe_tx)
+			out_is_companion_lan = false;
 		if (in_is_companion_lan && out_is_companion_lan)
 			return -EOPNOTSUPP;
 		if (in_is_companion_lan) {
@@ -3106,7 +3150,9 @@ static int nnp_parse_cls_rule_ctx(struct nnp_kmod_priv *vpriv,
 
 	if (pa->out_port == 51U && vpriv->base.is_zx279132)
 		return -EOPNOTSUPP;
-	if (nnp_is_wifi_out_hw_port(vpriv, pa->out_port)) {
+	if (pa->is_soe_tx) {
+		/* SOE TX already configured SDT 4 vport=62; skip WOE/PON override */
+	} else if (nnp_is_wifi_out_hw_port(vpriv, pa->out_port)) {
 		u8 pri_vport6 = pa->out_port, pri_bss6 = 0U, ba_mask8 = 0U;
 		u16 pri_wcid12 = 0U, eg_vid = 0U;
 		u32 mlo_ext32 = 0U;
@@ -3378,6 +3424,10 @@ static int nnp_commit_v4_ddr_fast(struct nnp_kmod_priv *vpriv,
 		return ret;
 	}
 	nnp_u32_atomic_inc(&st->installed_v4);
+	if (unlikely(!pa->is_soe_tx && nnp_soe_ipsec_has_active_rx()))
+		nnp_soe_ipsec_track_rx_v4(pa->in_port, pa->ip_proto,
+					  fs->src_ip, fs->dst_ip,
+					  pa->sport, pa->dport, f->cookie);
 	if (st->pcpu)
 		this_cpu_inc(st->pcpu->fast_v4_adds);
 	return 0;
@@ -3705,6 +3755,12 @@ static int nnp_commit_cls_flow_locked(struct nnp_kmod_priv *vpriv,
 			}
 #endif
 			nnp_u32_atomic_inc(&vpriv->v2_ft->installed_v4);
+			if (unlikely(!pa->is_soe_tx &&
+				     nnp_soe_ipsec_has_active_rx()))
+				nnp_soe_ipsec_track_rx_v4(
+					pa->in_port, pa->ip_proto,
+					fs->src_ip, fs->dst_ip,
+					pa->sport, pa->dport, f->cookie);
 		}
 	} else if (pa->is_snat66 || pa->is_dnat66) {
 		struct flow_match_ipv6_addrs v6;
@@ -3851,6 +3907,12 @@ static int nnp_commit_cls_flow_locked(struct nnp_kmod_priv *vpriv,
 			}
 #endif
 			vpriv->v2_ft->installed_v6_exact++;
+			if (unlikely(!pa->is_soe_tx &&
+				     nnp_soe_ipsec_has_active_rx()))
+				nnp_soe_ipsec_track_rx_v6(
+					pa->in_port, pa->ip_proto,
+					fs->sip, fs->dip,
+					pa->sport, pa->dport, f->cookie);
 		}
 	}
 
@@ -3995,6 +4057,8 @@ static int nnp_ft_cls_replace(struct nnp_kmod_priv *vpriv, int in_ifindex,
 	memset(&admit_tags, 0, sizeof(admit_tags));
 	(void)nnp_ft_demote_consume(st, f->cookie);
 	(void)nnp_ft_stale_consume(st, f->cookie);
+	if (unlikely(nnp_soe_ipsec_has_active_rx()))
+		nnp_soe_ipsec_untrack_rx_cookie(f->cookie);
 
 	pctx = nnp_ft_acquire_par_ctx(st);
 	if (likely(pctx != NULL)) {
@@ -4068,6 +4132,8 @@ static int nnp_ft_cls_destroy(struct nnp_kmod_priv *vpriv,
 
 	(void)nnp_ft_demote_consume(st, f->cookie);
 	(void)nnp_ft_stale_consume(st, f->cookie);
+	if (unlikely(nnp_soe_ipsec_has_active_rx()))
+		nnp_soe_ipsec_untrack_rx_cookie(f->cookie);
 
 	if (likely(READ_ONCE(st->ddr_enabled))) {
 		down_read(&st->topology_rwsem);

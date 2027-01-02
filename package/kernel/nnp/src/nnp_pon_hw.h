@@ -380,6 +380,7 @@ int nnp_pon_tx_vlan_fixup(struct nnp_priv *priv, struct sk_buff **pskb);
 int nnp_pon_rx_vlan_fixup(struct nnp_priv *priv, struct sk_buff *skb);
 int nnp_pon_resolve_l2b_uplink(struct nnp_priv *priv, u16 pon_vid,
 			       u16 *out_qid9, u16 *out_gem_id,
-			       u8 *out_pcp, bool *out_rx_only);
+			       u8 *out_pcp, bool *out_rx_only,
+			       bool *out_pon_llid0);
 
 #endif /* __NNP_PON_HW_H__ */

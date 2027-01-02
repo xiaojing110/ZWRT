@@ -325,6 +325,14 @@ struct nnp_tnl_4in6_encap_spec {
 int nnp_drv_tnl_4in6_peer_set(struct nnp_driver *drv, uint8_t peer_id6,
 			      const uint32_t outer_src6_be[4],
 			      const uint32_t outer_dst6_be[4]);
+int nnp_drv_soe_tnl_set(struct nnp_driver *drv, uint16_t slot_idx9,
+			uint8_t tnl_type3, uint8_t backend_id4,
+			uint8_t rx_q4, uint8_t rss_mode4,
+			uint8_t flags4, uint16_t tunnel_id12,
+			uint32_t match_key_lo, uint32_t match_key_hi,
+			uint32_t aux_meta);
+int nnp_drv_soe_tnl_clear(struct nnp_driver *drv, uint16_t slot_idx9);
+int nnp_drv_soe_tnl_flush_all(struct nnp_driver *drv);
 int nnp_compile_sdt10_tnl_4in6_encap(
 	const struct nnp_tnl_4in6_encap_spec *spec,
 	uint8_t out_key_rw16[16], uint8_t out_val32[32]);

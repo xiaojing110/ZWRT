@@ -3037,7 +3037,7 @@ static int nnp_dbg_l2br_show(struct seq_file *m, void *v)
 		     ++i) {
 			if (!vpriv->l2_fdb_shadow[i].active)
 				continue;
-			seq_printf(m, "  fdb[%u] mac=%pM vid=%u raw_vid=%u br=%d port=%u ifidx=%d pon_up=%u vop=%u tci=0x%04x gem=0x%04x qid9=%u stat=%u pkts=%llu ext=%u\n",
+			seq_printf(m, "  fdb[%u] mac=%pM vid=%u raw_vid=%u br=%d port=%u ifidx=%d pon_up=%u vop=%u tci=0x%04x gem=0x%04x qid9=%u stat=%u pkts=%llu ext=%u llid0=%u\n",
 				   i, vpriv->l2_fdb_shadow[i].dmac,
 				   vpriv->l2_fdb_shadow[i].vid12,
 				   vpriv->l2_fdb_shadow[i].br_raw_vid,
@@ -3052,7 +3052,8 @@ static int nnp_dbg_l2br_show(struct seq_file *m, void *v)
 				   vpriv->l2_fdb_shadow[i].has_stat ?
 					vpriv->l2_fdb_shadow[i].stat_id : 0U,
 				   (unsigned long long)vpriv->l2_fdb_shadow[i].last_pkts,
-				   vpriv->l2_fdb_shadow[i].ext_learned ? 1U : 0U);
+				   vpriv->l2_fdb_shadow[i].ext_learned ? 1U : 0U,
+				   vpriv->l2_fdb_shadow[i].pon_llid0 ? 1U : 0U);
 			shown++;
 		}
 		for (i = 0U; i < ARRAY_SIZE(vpriv->mdb_shadow); ++i) {
