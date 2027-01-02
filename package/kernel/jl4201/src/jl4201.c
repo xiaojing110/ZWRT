@@ -67,12 +67,22 @@ static int jl4201_config_init(struct phy_device *phydev)
 
 	phydev->phy_id = JL4201_PHY_ID;
 
+	/*
+	 * The vendor interface_mode_set() power-cycles the PHY around the
+	 * serdes option write (enable_set 0 -> write option -> enable_set 1,
+	 * where enable_set toggles the BMCR power-down bit); replicate that
+	 * with the standard suspend/resume helpers.
+	 */
+	ret = genphy_suspend(phydev);
+	if (ret)
+		return ret;
+
 	ret = jl4201_serdes_option_apply(phydev,
 					 JL4201_SERDES_OPT_2500BX_SGMII);
 	if (ret)
 		return ret;
 
-	return 0;
+	return genphy_resume(phydev);
 }
 
 static int jl4201_read_status(struct phy_device *phydev)
