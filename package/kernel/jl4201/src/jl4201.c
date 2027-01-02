@@ -5,19 +5,30 @@
  * On G100L-17N5 the lan1 2.5G RJ45 port hangs off the ZX279201
  * companion XMAC3, with a JL4201 (0x937c4050) at mdio0 addr 1.
  *
- * Quirks handled here:
- *  - the device never answers C22 frames; phylib created the phy_device
- *    from the c45 DT node, but the boot-time ID read returns 0 because
- *    the chip is still down while the ZX279201 deferred probe brings up
- *    the XMAC3 serdes; match by live C45 ID read instead;
+ * Vendor probe sequence (reverse-engineered from jl4201.ko 0x9540):
+ *   bsp_xgphy_reset(1, 0)         assert reset on GPIO16
+ *   udelay-loop x51 (~0.8s)
+ *   bsp_xgphy_reset(0, 0)         release reset
+ *   udelay-loop x301 (~4.8s)
+ *   then MDIO reads work (ID 0x937c/0x4050)
+ *
+ * The ZWRT mdio driver's 50ms reset pulse is far too short - the chip
+ * needs ~1s assertion and ~5s recovery before MDIO responds.
+ *
+ * Quirks:
+ *  - C45-only: the device never answers C22 frames
+ *  - phylib creates the phy_device from the c45 DT node but the
+ *    boot-time ID read returns 0 (chip still down), so the driver
+ *    matches by live C45 ID read
  *  - the serdes option lives at dev 30 reg 0x697a (low 6 bits); the
- *    vendor plat_132 layer writes option 1 (2500BASE-X + SGMII) before
- *    the copper ANEG runs - without it the link resolves at 100M and
- *    the system-side RX path stays dead.
+ *    vendor writes option 1 (2500BASE-X + SGMII) before the copper
+ *    ANEG runs
  */
 
 #include <linux/module.h>
 #include <linux/phy.h>
+#include <linux/gpio.h>
+#include <linux/delay.h>
 
 #define JL4201_PHY_ID			0x937c4050
 #define JL4201_PHY_ID_MASK		0xffffffff
@@ -25,6 +36,10 @@
 #define JL4201_DEV_SERDES		30
 #define JL4201_SERDES_OPTION		0x697a
 #define JL4201_SERDES_OPT_2500BX_SGMII	1
+
+#define JL4201_RESET_GPIO		16
+#define JL4201_RESET_ASSERT_MS		800
+#define JL4201_RESET_RELEASE_MS		4800
 
 static bool jl4201_id_matches(struct phy_device *phydev)
 {
@@ -44,6 +59,23 @@ static int jl4201_match_phy_device(struct phy_device *phydev,
 				   const struct phy_driver *drv)
 {
 	return jl4201_id_matches(phydev);
+}
+
+static void jl4201_reset_cycle(void)
+{
+	struct gpio_desc *rst;
+
+	rst = gpio_to_desc(JL4201_RESET_GPIO);
+	if (!rst)
+		return;
+
+	/* assert reset (low) */
+	gpiod_set_raw_value_cansleep(rst, 0);
+	msleep(JL4201_RESET_ASSERT_MS);
+
+	/* release reset (high) */
+	gpiod_set_raw_value_cansleep(rst, 1);
+	msleep(JL4201_RESET_RELEASE_MS);
 }
 
 static int jl4201_serdes_option_apply(struct phy_device *phydev, int opt)
@@ -67,22 +99,14 @@ static int jl4201_config_init(struct phy_device *phydev)
 
 	phydev->phy_id = JL4201_PHY_ID;
 
-	/*
-	 * The vendor interface_mode_set() power-cycles the PHY around the
-	 * serdes option write (enable_set 0 -> write option -> enable_set 1,
-	 * where enable_set toggles the BMCR power-down bit); replicate that
-	 * with the standard suspend/resume helpers.
-	 */
-	ret = genphy_suspend(phydev);
-	if (ret)
-		return ret;
+	jl4201_reset_cycle();
 
 	ret = jl4201_serdes_option_apply(phydev,
 					 JL4201_SERDES_OPT_2500BX_SGMII);
 	if (ret)
 		return ret;
 
-	return genphy_resume(phydev);
+	return 0;
 }
 
 static int jl4201_read_status(struct phy_device *phydev)
