@@ -40,7 +40,8 @@ static bool jl4201_id_matches(struct phy_device *phydev)
 	return ((id1 << 16) | id2) == JL4201_PHY_ID;
 }
 
-static int jl4201_match_phy_device(struct phy_device *phydev)
+static int jl4201_match_phy_device(struct phy_device *phydev,
+				   const struct phy_driver *drv)
 {
 	return jl4201_id_matches(phydev);
 }
@@ -71,7 +72,7 @@ static int jl4201_config_init(struct phy_device *phydev)
 	if (ret)
 		return ret;
 
-	return genphy_c45_config_init(phydev);
+	return 0;
 }
 
 static int jl4201_read_status(struct phy_device *phydev)
@@ -79,19 +80,18 @@ static int jl4201_read_status(struct phy_device *phydev)
 	return genphy_c45_read_status(phydev);
 }
 
-static struct phy_driver jl4201_driver = {
+static struct phy_driver jl4201_drivers[] = { {
 	PHY_ID_MATCH_MODEL(JL4201_PHY_ID),
 	.name			= "JLSemi JL4201",
 	.match_phy_device	= jl4201_match_phy_device,
 	.config_init		= jl4201_config_init,
 	.config_aneg		= genphy_config_aneg,
 	.read_status		= jl4201_read_status,
-	.get_features		= genphy_c45_read_abilities,
 	.suspend		= genphy_suspend,
 	.resume			= genphy_resume,
-};
+} };
 
-module_phy_driver(jl4201_driver);
+module_phy_driver(jl4201_drivers);
 
 static struct mdio_device_id __maybe_unused jl4201_tbl[] = {
 	{ JL4201_PHY_ID, JL4201_PHY_ID_MASK },
